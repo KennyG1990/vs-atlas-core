@@ -7,9 +7,11 @@ Ken's direction, 2026-12-24: not a ship physics mod and a snow physics mod, but 
 | Rule | Applies to | State |
 |---|---|---|
 | Weight comes from what a thing is made of | everything | works |
-| A fluid pushes up what sits in it: water, or air around hot gas | boats, airships, later floating logs and ice | works |
-| Solid things do not pass through land or each other | every free body | works; wheeled and hitched bodies still use their own older code |
-| What lies on the ground rubs against it, and air holds back big light things | every free body | works |
+| A fluid pushes up what sits in it: water, or air around hot gas | boats, airships, later floating logs and ice | works, checked against hand calculation |
+| Air and water push against what moves through them, by the angle of every outer face | every free body | works |
+| Water runs into a hull over its lowest rim and weighs it down | hulls | works |
+| Solid things push back where they touch: ground, walls, ceilings and each other | every free body | works; wheeled and hitched bodies still use their own older code |
+| Things tip, heel and roll by where the pushes land | every free body | works |
 | Loose material has an amount, runs downhill and levels out | water, snow, sand | not started |
 | Loose material and solid things push on each other | a hull in a flood, snow on a roof | not started |
 
@@ -19,13 +21,17 @@ Solid things are few, so each is calculated 20 times a second. Water and snow fi
 
 ## Order of work
 
-1. **Solid things.** Move wheeled and hitched bodies onto the same contact rules. Let ships tilt under uneven load.
+1. **Solid things.** Move wheeled and hitched bodies onto the same contact rules.
 2. **Things that come loose.** A felled tree, a cut bridge or a roof without supports becomes a solid body and falls. This reuses what ships already use, so it is the cheapest big change.
 3. **Snow, then sand.** The game already stores snow in layers and lets it pile up. Add three rules: slide off when too steep, drift with the wind and pile up against walls, and weigh on roofs and decks.
-4. **Water with an amount.** Basins fill and drain, dams hold back, floods push things along. This is the biggest and riskiest part. [Realistic Water](https://mods.vintagestory.at/show/mod/47649) already does changing rivers, dams and canals for 1.22.7, so try it first and decide whether to build on it or make our own.
+4. **Water with an amount.** Our own system, planned in [water.md](water.md). Basins fill and drain, dams hold back, floods push things along. This is the biggest and riskiest part.
 5. **Waves.** Drawn on each player's computer, with the same wave height used by the server to lift ships.
 
 [Watershed](https://github.com/KennyG1990/vs-watershed)'s water simulation moves here. Watershed keeps the pumps, sluices and farming.
+
+## Air
+
+Air is 250 times as heavy as real air, so that a bag of a size you can build carries a ship. It is the same air for lift, drag, propellers and wind, so everything still fits together. Its density falls with height and heat by the ordinary gas law. Near the top of the world it gets warm, which ends a climb.
 
 ## The Minecraft Physics Mod as a reference
 
@@ -37,7 +43,8 @@ Its [feature list](https://minecraftphysicsmod.com/features) has ocean waves, sn
 
 - A floating thing pushes aside its own weight, and comes to rest.
 - A ship stops at a wall and never ends up inside it.
-- An airship stops climbing where thinner air just carries its weight.
+- An airship hangs still when its lift equals its weight, and flies fastest where drag equals thrust.
+- An airship stops climbing where thinner, warmer air just carries its weight.
 - Water and snow: the total amount is the same before and after. Joined tanks end level. No pile stays steeper than it should.
 - Nothing gets worse with size: time per step for 1, 4 and 20 bodies, and zero for whatever has settled.
 - Everything is the same after saving and reopening.
