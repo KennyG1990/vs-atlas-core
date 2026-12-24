@@ -1,0 +1,14 @@
+{
+  "type": "code",
+  "modid": "atlasdemo",
+  "name": "Atlas Demo Propulsion",
+  "version": "0.1.0",
+  "description": "Minimal consumer mod demonstrating Atlas Core's public IAtlasPhysicsApi and IForceProvider.",
+  "authors": ["Ken"],
+  "side": "Universal",
+  "iconPath": "modicon.png",
+  "dependencies": {
+    "game": "1.22.7",
+    "atlasphysics": "0.1.0"
+  }
+}
