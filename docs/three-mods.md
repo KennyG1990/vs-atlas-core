@@ -2,6 +2,8 @@
 
 Claude's own answer, 2026-12-24, to the question Gemini was given: which mods could change the whole game for the better, using our live editor?
 
+This answer built on the mods we already had. For one that starts from nothing, see [Fresh ideas](fresh-ideas.md).
+
 The game is already good at surviving, crafting and exploring. Three things stay the same however long you play: **what you build never moves or falls, nobody else lives in the world, and nothing threatens your home.** One mod for each.
 
 ## 1. A world that moves: Atlas Core with airships
