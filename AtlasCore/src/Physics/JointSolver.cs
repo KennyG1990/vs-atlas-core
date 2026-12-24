@@ -388,8 +388,8 @@ namespace AtlasCore.Physics
             var ptVel = a.LinearVelocity + SubGridBody.Cross(a.AngularVelocity, mountW - a.Position);
             double carrierVelY = carrierHit != null ? carrierHit.LinearVelocity.Y : 0.0;
             double vN = ptVel.Dot(upW) - carrierVelY;
-            double k = a.Mass * 7.5 * j.Spec.Stiffness;
-            double c = a.Mass * 6.5 * j.Spec.Damping;
+            double k = a.Mass * 13.6 * j.Spec.Stiffness;
+            double c = a.Mass * 8.8 * j.Spec.Damping;
             double normalForce = System.Math.Max(0.0, k * comp - c * vN);
             a.AddForce(upW * (normalForce * forceScale), mountW);
 

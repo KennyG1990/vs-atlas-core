@@ -4,7 +4,7 @@ Ken's direction, 2026-12-24: realistic water becomes part of the physics mod. It
 
 ## Why not build on Realistic Water
 
-[Realistic Water](https://mods.vintagestory.at/show/mod/47649) 0.4.0 was read, not run. It is a smarter version of the game's spreading water:
+[Realistic Water](https://mods.vintagestory.at/show/mod/47649) 0.4.0 was read, not run ([full study](../research/realistic-water.md)). It is a smarter version of the game's spreading water:
 
 - Water is **copied, not moved**. A spring never empties and a basin never fills, so it can't work a lock, flood a hull or lift a ship.
 - It has **no licence**, so all rights are the author's. We take ideas and no code.

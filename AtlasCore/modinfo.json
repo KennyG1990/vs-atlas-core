@@ -2,7 +2,7 @@
   "type": "code",
   "modid": "atlasphysics",
   "name": "Atlas Core",
-  "version": "0.1.0",
+  "version": "0.1.1-dev.2",
   "description": "Unrestricted movable, walkable, and articulated multi-grid physics engine for Vintage Story.",
   "authors": ["Ken"],
   "side": "Universal",

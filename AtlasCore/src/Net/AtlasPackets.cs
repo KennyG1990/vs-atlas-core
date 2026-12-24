@@ -45,6 +45,9 @@ namespace AtlasCore.Net
         [ProtoMember(17)] public bool Sleeping;
         [ProtoMember(18)] public List<AtlasVoxelDto> Voxels = new();
         [ProtoMember(19)] public List<AtlasTagDto> Tags = new();
+        [ProtoMember(20)] public double[] BagCelsius;
+        [ProtoMember(21)] public double[] BasinWater;
+        [ProtoMember(22)] public Dictionary<string, float> Signals;
     }
 
     [ProtoContract]
@@ -95,7 +98,29 @@ namespace AtlasCore.Net
         [ProtoMember(14)] public double Az;
         [ProtoMember(15)] public bool Anchored;
         [ProtoMember(16)] public bool Sleeping;
-        [ProtoMember(17)] public double LastStepDeltaYaw;
+        /// <summary>Numbers that changed since the last packet: shaft speeds, rudder angles, heat.</summary>
+        [ProtoMember(18)] public Dictionary<string, float> Signals;
+        [ProtoMember(19)] public List<AtlasRiderDto> Riders;
+    }
+
+    /// <summary>Someone aboard, and where they are on the deck.</summary>
+    [ProtoContract]
+    public sealed class AtlasRiderDto
+    {
+        [ProtoMember(1)] public long EntityId;
+        [ProtoMember(2)] public float X;
+        [ProtoMember(3)] public float Y;
+        [ProtoMember(4)] public float Z;
+    }
+
+    /// <summary>A player's own game says where on the deck they stand: it alone knows exactly.</summary>
+    [ProtoContract]
+    public sealed class AtlasAboardPacket
+    {
+        [ProtoMember(1)] public string BodyId;
+        [ProtoMember(2)] public float X;
+        [ProtoMember(3)] public float Y;
+        [ProtoMember(4)] public float Z;
     }
 
     [ProtoContract]
@@ -109,6 +134,8 @@ namespace AtlasCore.Net
     public sealed class AtlasPoseBatchPacket
     {
         [ProtoMember(1)] public List<AtlasPoseDto> Poses = new();
+        /// <summary>The physics time these poses belong to, in seconds.</summary>
+        [ProtoMember(2)] public double Time;
     }
 
     [ProtoContract]
@@ -146,6 +173,7 @@ namespace AtlasCore.Net
             ch.RegisterMessageType<AtlasBodyDeltaPacket>();
             ch.RegisterMessageType<AtlasBodyRemovePacket>();
             ch.RegisterMessageType<AtlasClientActionPacket>();
+            ch.RegisterMessageType<AtlasAboardPacket>();
         }
     }
 }
