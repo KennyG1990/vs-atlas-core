@@ -1,7 +1,7 @@
 {
   "tabname-atlasphysics": "Atlas Core (Dev Rig)",
   "item-dev-wrench": "Atlas Dev Sub-Grid Wrench",
-  "itemdesc-dev-wrench": "Right-click a cluster of world blocks to assemble a movable sub-grid; shift-right-click to wake or toggle anchor.",
+  "itemdesc-dev-wrench": "Right-click a cluster of world blocks to assemble a movable sub-grid; aim at a sub-grid chest to inspect/mutate, or shift-right-click to toggle anchor.",
   "block-dev-part-anchor": "Atlas Dev Anchor Block",
   "block-dev-part-hinge": "Atlas Dev Hinge Pin Block",
   "block-dev-part-wheel": "Atlas Dev Sprung Wheel Block",

@@ -20,14 +20,22 @@ namespace AtlasCore.Runtime
     public sealed class SideRegistry
     {
         public EnumAppSide Side { get; }
-        public AtlasConfig Config { get; } = new();
+        public AtlasConfig Config { get; internal set; } = new();
         public ConcurrentDictionary<Guid, SubGridBody> Bodies { get; } = new();
         public ConcurrentDictionary<long, CarrierState> EntityCarriers { get; } = new();
-        internal JointSolver Joints { get; }
+        internal JointSolver Joints { get; private set; }
 
         public SideRegistry(EnumAppSide side)
         {
             Side = side;
+            Config.Clamp();
+            Joints = new JointSolver(Config);
+        }
+
+        public void ApplyConfig(AtlasConfig cfg)
+        {
+            Config = cfg ?? new AtlasConfig();
+            Config.Clamp();
             Joints = new JointSolver(Config);
         }
 
