@@ -78,7 +78,13 @@ namespace AtlasCore.Physics
             if (spec == null) { error = "JointSpec is null."; return false; }
             var bodyA = lookup(spec.BodyAId);
             if (bodyA == null) { error = $"BodyA {spec.BodyAId} does not exist."; return false; }
-            if (spec.BodyBId != Guid.Empty && spec.BodyBId == spec.BodyAId) { error = "Cannot connect a body to itself."; return false; }
+            SubGridBody bodyB = null;
+            if (spec.BodyBId != Guid.Empty)
+            {
+                if (spec.BodyBId == spec.BodyAId) { error = "Cannot connect a body to itself."; return false; }
+                bodyB = lookup(spec.BodyBId);
+                if (bodyB == null) { error = $"BodyB {spec.BodyBId} does not exist."; return false; }
+            }
 
             lock (gate)
             {
@@ -106,7 +112,7 @@ namespace AtlasCore.Physics
                 handle = state.Handle;
                 error = null;
                 bodyA.Wake();
-                if (spec.BodyBId != Guid.Empty) lookup(spec.BodyBId)?.Wake();
+                bodyB?.Wake();
                 return true;
             }
         }
@@ -306,8 +312,11 @@ namespace AtlasCore.Physics
             var pull = dir * (forceMag * forceScale);
             a.AddForce(pull, hitchW);
 
-            // Track gentle steer alignment angle toward hitch entity.
-            j.Handle.CurrentAngleRad = WrapAngle(System.Math.Atan2(dir.X, dir.Z) - a.RotationQuat.ExtractYawRad());
+            // Track & steer bogie heading toward hitched draft animal without yaw oscillation.
+            double steerErr = WrapAngle(System.Math.Atan2(dir.X, dir.Z) - a.RotationQuat.ExtractYawRad());
+            j.Handle.CurrentAngleRad = steerErr;
+            double yawTorque = System.Math.Clamp(steerErr * a.Mass * 2.2 - a.AngularVelocity.Y * a.Mass * 0.85, -6000.0, 6000.0);
+            a.AddTorque(new Vec3d(0, yawTorque * forceScale, 0));
         }
 
         void SolveSlider(JointState j, SubGridBody a, SubGridBody b, double subDt, double forceScale)

@@ -61,8 +61,7 @@ namespace AtlasCore.Client
 
             var cam = capi.World.Player.Entity.CameraPos;
             var render = capi.Render;
-            double alpha = System.Math.Clamp(deltaTime * 20.0, 0.25, 1.0);
-            alpha = 1.0; // Client tick already updates Prev->Curr smoothly; use latest interpolated snapshot cleanly.
+            long nowMs = capi.ElapsedMilliseconds;
 
             foreach (var body in reg.Bodies.Values)
             {
@@ -70,8 +69,7 @@ namespace AtlasCore.Client
                 var mmr = EnsureMesh(body);
                 if (mmr == null || mmr.Disposed || mmr.meshrefs == null || mmr.meshrefs.Length == 0) continue;
 
-                var pos = SubGridBody.Lerp(body.PrevPosition, body.Position, alpha);
-                var rot = QuaternionD.Slerp(body.PrevRotationQuat, body.RotationQuat, alpha);
+                body.CurrentInterpolatedPose(nowMs, out var pos, out var rot);
                 rot.ToMat4f(rotMat);
 
                 var com = body.LocalCenterOfMass;
@@ -181,10 +179,12 @@ namespace AtlasCore.Client
                 debugLines.Add(new[] { a.X, a.Y, a.Z, b.X, b.Y, b.Z, (double)unchecked((int)argb) });
             }
 
+            long nowMs = capi.ElapsedMilliseconds;
             foreach (var body in reg.Bodies.Values)
             {
                 if (body.BlockCount == 0) continue;
-                var corners = body.WorldObbCorners(1.0);
+                body.CurrentInterpolatedPose(nowMs, out var bPos, out var bRot);
+                var corners = body.WorldObbCornersAt(bPos, bRot);
                 int col = body.IsAnchored ? unchecked((int)0xFF8899FF) : (body.IsSleeping ? unchecked((int)0xFF55AA99) : unchecked((int)0xFF38E8D8));
                 int[][] edges =
                 {
@@ -195,23 +195,27 @@ namespace AtlasCore.Client
                 foreach (var e in edges) AddSeg(corners[e[0]], corners[e[1]], col);
 
                 // CoM marker + velocity ray
-                AddSeg(body.Position - new Vec3d(0.25, 0, 0), body.Position + new Vec3d(0.25, 0, 0), unchecked((int)0xFFFFD844));
-                AddSeg(body.Position - new Vec3d(0, 0.25, 0), body.Position + new Vec3d(0, 0.25, 0), unchecked((int)0xFFFFD844));
+                AddSeg(bPos - new Vec3d(0.25, 0, 0), bPos + new Vec3d(0.25, 0, 0), unchecked((int)0xFFFFD844));
+                AddSeg(bPos - new Vec3d(0, 0.25, 0), bPos + new Vec3d(0, 0.25, 0), unchecked((int)0xFFFFD844));
                 if (body.LinearVelocity.LengthSq() > 1e-4)
-                    AddSeg(body.Position, body.Position + body.LinearVelocity * 0.6, unchecked((int)0xFFFFAA22));
+                    AddSeg(bPos, bPos + body.LinearVelocity * 0.6, unchecked((int)0xFFFFAA22));
             }
 
             foreach (var jSpec in reg.Joints.SnapshotSpecs())
             {
                 if (!reg.Bodies.TryGetValue(jSpec.BodyAId, out var a)) continue;
-                var pA = a.LocalToWorld(jSpec.LocalAnchorA);
+                a.CurrentInterpolatedPose(nowMs, out var aPos, out var aRot);
+                var pA = aPos + aRot.RotateVector(jSpec.LocalAnchorA - a.LocalCenterOfMass);
                 Vec3d pB = null;
                 if (jSpec.BodyBId != Guid.Empty && reg.Bodies.TryGetValue(jSpec.BodyBId, out var b))
-                    pB = b.LocalToWorld(jSpec.LocalAnchorB);
+                {
+                    b.CurrentInterpolatedPose(nowMs, out var bPos, out var bRot);
+                    pB = bPos + bRot.RotateVector(jSpec.LocalAnchorB - b.LocalCenterOfMass);
+                }
                 else if (jSpec.TargetEntityId > 0 && capi.World.GetEntityById(jSpec.TargetEntityId) is { } ent)
                     pB = new Vec3d(ent.Pos.X, ent.Pos.Y + 0.5, ent.Pos.Z);
                 else if (jSpec.Type == JointType.WheelSuspension)
-                    pB = pA + a.RotationQuat.RotateVector(new Vec3d(0, -jSpec.RestLength, 0));
+                    pB = pA + aRot.RotateVector(new Vec3d(0, -jSpec.RestLength, 0));
 
                 if (pB != null)
                 {

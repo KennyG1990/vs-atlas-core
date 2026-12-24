@@ -273,7 +273,7 @@ namespace AtlasCore.Runtime
                 if (world.Side == EnumAppSide.Client && ent is not EntityPlayer) continue;
 
                 var state = kv.Value;
-                var prevW = body.PrevLocalToWorld(state.LastLocalPos);
+                var prevW = body.PrevCarryLocalToWorld(state.LastLocalPos);
                 var currW = body.LocalToWorld(state.LastLocalPos);
                 var delta = currW - prevW;
 

@@ -62,10 +62,14 @@ namespace AtlasCore.Persistence
         public static SubGridBody FromSnapshotDto(AtlasBodySnapshotDto dto, IWorldAccessor world)
         {
             if (dto == null || !Guid.TryParse(dto.Id, out var id)) id = Guid.NewGuid();
+            var q = new QuaternionD(dto.Rx, dto.Ry, dto.Rz, dto.Rw).Normalized();
             var body = new SubGridBody(id, dto.Name, new Vec3d(dto.Px, dto.Py, dto.Pz), world)
             {
-                RotationQuat = new QuaternionD(dto.Rx, dto.Ry, dto.Rz, dto.Rw).Normalized(),
-                PrevRotationQuat = new QuaternionD(dto.Rx, dto.Ry, dto.Rz, dto.Rw).Normalized(),
+                RotationQuat = q,
+                PrevRotationQuat = q,
+                RenderPrevQuat = q,
+                RenderTargetQuat = q,
+                CarryPrevQuat = q,
                 LinearVelocity = new Vec3d(dto.Vx, dto.Vy, dto.Vz),
                 AngularVelocity = new Vec3d(dto.Ax, dto.Ay, dto.Az),
                 IsAnchored = dto.Anchored,
@@ -76,6 +80,9 @@ namespace AtlasCore.Persistence
             foreach (var t in dto.Tags)
                 body.SetTag(t.Key, t.Value);
             body.PrevPosition = body.Position.Clone();
+            body.RenderPrevPos = body.Position.Clone();
+            body.RenderTargetPos = body.Position.Clone();
+            body.CarryPrevPos = body.Position.Clone();
             return body;
         }
 

@@ -9,14 +9,30 @@ namespace AtlasCore.Physics
 {
     public sealed class AtlasConfig
     {
+        public int MaxBodiesTotal { get; set; } = 64;
         public int MaxBlocksPerGrid { get; set; } = 1500;
         public int MaxJointsPerBody { get; set; } = 12;
+        public double MaxInteractRange { get; set; } = 7.0;
         public double MaxLinearSpeed { get; set; } = 35.0;
         public double MaxAngularSpeed { get; set; } = 6.0;
         public double MaxImpulsePerStep { get; set; } = 25000.0;
         public double SleepLinearThreshold { get; set; } = 0.02;
         public double SleepAngularThreshold { get; set; } = 0.02;
         public double SleepDelaySec { get; set; } = 2.0;
+
+        public void Clamp()
+        {
+            MaxBodiesTotal = System.Math.Clamp(MaxBodiesTotal, 1, 512);
+            MaxBlocksPerGrid = System.Math.Clamp(MaxBlocksPerGrid, 1, 8192);
+            MaxJointsPerBody = System.Math.Clamp(MaxJointsPerBody, 1, 64);
+            MaxInteractRange = double.IsFinite(MaxInteractRange) ? System.Math.Clamp(MaxInteractRange, 3.0, 32.0) : 7.0;
+            MaxLinearSpeed = double.IsFinite(MaxLinearSpeed) ? System.Math.Clamp(MaxLinearSpeed, 1.0, 120.0) : 35.0;
+            MaxAngularSpeed = double.IsFinite(MaxAngularSpeed) ? System.Math.Clamp(MaxAngularSpeed, 0.5, 30.0) : 6.0;
+            MaxImpulsePerStep = double.IsFinite(MaxImpulsePerStep) ? System.Math.Clamp(MaxImpulsePerStep, 100.0, 250000.0) : 25000.0;
+            SleepLinearThreshold = double.IsFinite(SleepLinearThreshold) ? System.Math.Clamp(SleepLinearThreshold, 0.001, 1.0) : 0.02;
+            SleepAngularThreshold = double.IsFinite(SleepAngularThreshold) ? System.Math.Clamp(SleepAngularThreshold, 0.001, 1.0) : 0.02;
+            SleepDelaySec = double.IsFinite(SleepDelaySec) ? System.Math.Clamp(SleepDelaySec, 0.25, 30.0) : 2.0;
+        }
     }
 
     public sealed class VoxelCell
@@ -44,6 +60,17 @@ namespace AtlasCore.Physics
         public Vec3d PrevPosition { get; internal set; } = new();
         public QuaternionD RotationQuat { get; internal set; } = QuaternionD.Identity;
         public QuaternionD PrevRotationQuat { get; internal set; } = QuaternionD.Identity;
+
+        // Separated client render-interpolation snapshot vs entity carry step poses (Spike 0.1 / Art & UX).
+        public Vec3d RenderPrevPos { get; internal set; } = new();
+        public QuaternionD RenderPrevQuat { get; internal set; } = QuaternionD.Identity;
+        public Vec3d RenderTargetPos { get; internal set; } = new();
+        public QuaternionD RenderTargetQuat { get; internal set; } = QuaternionD.Identity;
+        public long LastPoseUpdateMs { get; internal set; }
+        public double PoseIntervalMs { get; internal set; } = 50.0;
+        public Vec3d CarryPrevPos { get; internal set; } = new();
+        public QuaternionD CarryPrevQuat { get; internal set; } = QuaternionD.Identity;
+
         public AtlasQuatD Rotation => RotationQuat.ToApi();
 
         public Vec3d LinearVelocity { get; set; } = new();
@@ -75,6 +102,9 @@ namespace AtlasCore.Physics
             Name = string.IsNullOrWhiteSpace(name) ? "subgrid" : name;
             Position = worldPos.Clone();
             PrevPosition = worldPos.Clone();
+            RenderPrevPos = worldPos.Clone();
+            RenderTargetPos = worldPos.Clone();
+            CarryPrevPos = worldPos.Clone();
             world = worldAccessor;
         }
 
@@ -312,6 +342,26 @@ namespace AtlasCore.Physics
             return PrevPosition + PrevRotationQuat.RotateVector(rel);
         }
 
+        public Vec3d PrevCarryLocalToWorld(Vec3d localPos)
+        {
+            var rel = localPos - LocalCenterOfMass;
+            return CarryPrevPos + CarryPrevQuat.RotateVector(rel);
+        }
+
+        public void CurrentInterpolatedPose(long nowMs, out Vec3d pos, out QuaternionD rot)
+        {
+            if (LastPoseUpdateMs <= 0)
+            {
+                pos = Position;
+                rot = RotationQuat;
+                return;
+            }
+            double span = System.Math.Clamp(PoseIntervalMs, 25.0, 150.0);
+            double alpha = System.Math.Clamp((nowMs - LastPoseUpdateMs) / span, 0.0, 1.0);
+            pos = Lerp(RenderPrevPos, RenderTargetPos, alpha);
+            rot = QuaternionD.Slerp(RenderPrevQuat, RenderTargetQuat, alpha);
+        }
+
         public Vec3d WorldToLocal(Vec3d worldPos)
         {
             var rel = worldPos - Position;
@@ -322,6 +372,11 @@ namespace AtlasCore.Physics
         {
             var pos = Lerp(PrevPosition, Position, alpha);
             var rot = QuaternionD.Slerp(PrevRotationQuat, RotationQuat, alpha);
+            return WorldObbCornersAt(pos, rot);
+        }
+
+        public Vec3d[] WorldObbCornersAt(Vec3d pos, QuaternionD rot)
+        {
             Vec3d ToW(double lx, double ly, double lz) => pos + rot.RotateVector(new Vec3d(lx, ly, lz) - LocalCenterOfMass);
             double x0 = LocalMin.X, y0 = LocalMin.Y, z0 = LocalMin.Z;
             double x1 = LocalMax.X, y1 = LocalMax.Y, z1 = LocalMax.Z;

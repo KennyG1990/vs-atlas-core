@@ -29,8 +29,40 @@ namespace AtlasCore
             var sys = byEntity.Api?.ModLoader?.GetModSystem<AtlasPhysicsModSystem>();
             if (sys?.Api == null) return;
 
+            var reg = AtlasGridRegistry.ForSide(byEntity.World.Side);
             if (byEntity.World.Side == EnumAppSide.Server)
             {
+                if (byEntity is EntityPlayer epCheck && epCheck.Player != null && !epCheck.Player.HasPrivilege(Privilege.buildblocks))
+                    return;
+                double maxRange = reg?.Config.MaxInteractRange ?? 7.0;
+                var eye = byEntity.Pos.XYZ.AddCopy(byEntity.LocalEyePos);
+                var view = byEntity.Pos.GetViewVector();
+                var hit = sys.Api.RaycastSubGrids(eye, new Vec3d(view.X, view.Y, view.Z), maxRange);
+                if (hit?.Body is SubGridBody hitBody)
+                {
+                    if (byEntity.Controls.Sneak)
+                    {
+                        hitBody.IsAnchored = !hitBody.IsAnchored;
+                        if (!hitBody.IsAnchored) hitBody.Wake();
+                        sys.BroadcastDelta(hitBody.Id);
+                        byEntity.World.PlaySoundAt(new AssetLocation("sounds/effect/latch"), byEntity, null, false, 12f, 0.9f);
+                        handling = EnumHandHandling.PreventDefault;
+                        return;
+                    }
+                    if (hit.LocalPos != null)
+                    {
+                        string hitCode = hitBody.GetBlockCode(hit.LocalPos.X, hit.LocalPos.Y, hit.LocalPos.Z) ?? "";
+                        if (hitCode.Contains("chest", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var acc = new SubGridBlockAccessor(hitBody, byEntity.World, reg?.Config.MaxBlocksPerGrid ?? 1500);
+                            int ingots = acc.MutateOrReadChestCopper(hit.LocalPos.X, hit.LocalPos.Y, hit.LocalPos.Z, 0, byEntity.Api);
+                            if (byEntity is EntityPlayer ep && ep.Player is IServerPlayer sp)
+                                sp.SendMessage(GlobalConstants.GeneralChatGroup, $"[atlas] chest ({hit.LocalPos.X},{hit.LocalPos.Y},{hit.LocalPos.Z}) ingots={ingots}", EnumChatType.Notification);
+                            handling = EnumHandHandling.PreventDefault;
+                            return;
+                        }
+                    }
+                }
                 if (byEntity.Controls.Sneak && sys.Api.GetAllBodies().FirstOrDefault() is { } first)
                 {
                     first.IsAnchored = !first.IsAnchored;
@@ -59,9 +91,11 @@ namespace AtlasCore
     public sealed class AtlasPhysicsModSystem : ModSystem, IAtlasPhysicsApi
     {
         public const string ObjectCacheApiKey = "atlasphysics.api";
+        const string ConfigFileName = "atlasphysics.json";
 
         readonly ConcurrentDictionary<string, IForceProvider> forceProviders = new(StringComparer.OrdinalIgnoreCase);
         readonly ConcurrentDictionary<string, IBuoyancyField> buoyancyFields = new(StringComparer.OrdinalIgnoreCase);
+        readonly Queue<(long DeliverAtMs, AtlasPoseBatchPacket Packet)> delayedPoses = new();
 
         ICoreAPI coreApi;
         ICoreServerAPI sapi;
@@ -69,6 +103,8 @@ namespace AtlasCore
         IServerNetworkChannel serverNet;
         IClientNetworkChannel clientNet;
         SubGridRenderer clientRenderer;
+        AtlasInspectorDialog clientDialog;
+        int simulatedLagMs;
         long serverListenerId;
         long clientListenerId;
         bool deltaDirty;
@@ -91,6 +127,15 @@ namespace AtlasCore
             sapi = api;
             AtlasGridRegistry.ResetSide(EnumAppSide.Server);
             AtlasGridRegistry.ServerBlockAccessor = api.World?.BlockAccessor;
+
+            AtlasConfig cfg = null;
+            try { cfg = api.LoadModConfig<AtlasConfig>(ConfigFileName); }
+            catch (Exception ex) { api.Logger.Warning($"[atlasphysics] failed to load {ConfigFileName}, using defaults: {ex.Message}"); }
+            cfg ??= new AtlasConfig();
+            cfg.Clamp();
+            try { api.StoreModConfig(cfg, ConfigFileName); }
+            catch (Exception ex) { api.Logger.Warning($"[atlasphysics] failed to save {ConfigFileName}: {ex.Message}"); }
+            AtlasGridRegistry.ForSide(EnumAppSide.Server)?.ApplyConfig(cfg);
 
             serverNet = api.Network.RegisterChannel(AtlasPackets.ChannelName);
             AtlasPackets.Register(serverNet);
@@ -121,12 +166,22 @@ namespace AtlasCore
             clientRenderer = new SubGridRenderer(api);
             api.Event.RegisterRenderer(clientRenderer, EnumRenderStage.Opaque, "atlasphysics-subgrids");
             api.Event.RegisterRenderer(clientRenderer, EnumRenderStage.AfterFinalComposition, "atlasphysics-wireframes");
+
+            clientDialog = new AtlasInspectorDialog(api, clientRenderer, () => clientNet, () => simulatedLagMs);
+            api.Input.RegisterHotKey("atlasphysics-inspector", "Atlas Core: Open Physics Inspector", GlKeys.G, HotkeyType.GUIOrOtherControls, altPressed: true);
+            api.Input.SetHotKeyHandler("atlasphysics-inspector", _ =>
+            {
+                ToggleClientDialog(null);
+                return true;
+            });
+
             clientListenerId = api.Event.RegisterGameTickListener(OnClientTick, 16);
 
+            var cp = api.ChatCommands.Parsers;
             api.ChatCommands.Create("atlasclient")
-                .WithDescription("Atlas Core client debug lines toggle.")
+                .WithDescription("Atlas Core client inspector, wireframes, and sync diagnostics.")
                 .BeginSubCommand("debug")
-                    .WithArgs(api.ChatCommands.Parsers.OptionalWord("mode"))
+                    .WithArgs(cp.OptionalWord("mode"))
                     .HandleWith(args =>
                     {
                         string m = ((string)args[0] ?? "toggle").Trim().ToLowerInvariant();
@@ -136,9 +191,51 @@ namespace AtlasCore
                             "off" or "false" or "0" => false,
                             _ => !clientRenderer.ClientDebugDraw
                         };
+                        clientDialog?.Refresh();
                         return TextCommandResult.Success($"[atlas] client wireframe debug={clientRenderer.ClientDebugDraw}");
                     })
+                .EndSubCommand()
+                .BeginSubCommand("ui")
+                    .WithArgs(cp.OptionalWord("mode"))
+                    .HandleWith(args =>
+                    {
+                        ToggleClientDialog((string)args[0]);
+                        return TextCommandResult.Success($"[atlasclient] ui open={clientDialog?.IsOpened() ?? false}");
+                    })
+                .EndSubCommand()
+                .BeginSubCommand("lag")
+                    .WithArgs(cp.OptionalWord("ms"))
+                    .HandleWith(args =>
+                    {
+                        if (int.TryParse((string)args[0], out int ms))
+                            simulatedLagMs = System.Math.Clamp(ms, 0, 500);
+                        clientDialog?.Refresh();
+                        return TextCommandResult.Success($"[atlasclient] simulatedLagMs={simulatedLagMs}");
+                    })
+                .EndSubCommand()
+                .BeginSubCommand("status")
+                    .HandleWith(_ =>
+                    {
+                        var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
+                        return TextCommandResult.Success(
+                            $"[atlasclient] bodies={reg?.Bodies.Count ?? 0} joints={reg?.Joints.GetAllHandles().Count ?? 0} debug={clientRenderer.ClientDebugDraw} ui={clientDialog?.IsOpened() ?? false} lag={simulatedLagMs}ms");
+                    })
                 .EndSubCommand();
+        }
+
+        void ToggleClientDialog(string mode)
+        {
+            if (clientDialog == null) return;
+            string m = (mode ?? "toggle").Trim().ToLowerInvariant();
+            bool open = m switch
+            {
+                "open" or "on" or "show" or "true" or "1" => true,
+                "close" or "off" or "hide" or "false" or "0" => false,
+                _ => !clientDialog.IsOpened()
+            };
+            if (open) clientDialog.TryOpen();
+            else clientDialog.TryClose();
+            clientDialog.Refresh();
         }
 
         public override void Dispose()
@@ -155,6 +252,14 @@ namespace AtlasCore
             {
                 AtlasGridRegistry.ClientBlockAccessor = null;
                 if (clientListenerId != 0) capi.Event.UnregisterGameTickListener(clientListenerId);
+                if (clientDialog != null)
+                {
+                    try { clientDialog.TryClose(); } catch { }
+                    try { clientDialog.Dispose(); } catch { }
+                    clientDialog = null;
+                }
+                delayedPoses.Clear();
+                simulatedLagMs = 0;
                 if (clientRenderer != null)
                 {
                     capi.Event.UnregisterRenderer(clientRenderer, EnumRenderStage.Opaque);
@@ -208,6 +313,8 @@ namespace AtlasCore
 
             foreach (var body in list)
             {
+                body.CarryPrevPos = body.Position.Clone();
+                body.CarryPrevQuat = body.RotationQuat;
                 body.PrevPosition = body.Position.Clone();
                 body.PrevRotationQuat = body.RotationQuat;
                 body.LastStepDeltaYaw = 0.0;
@@ -382,11 +489,20 @@ namespace AtlasCore
 
         void OnClientTick(float dt)
         {
+            if (capi == null) return;
+            long nowMs = capi.ElapsedMilliseconds;
+            while (delayedPoses.Count > 0 && (simulatedLagMs == 0 || nowMs >= delayedPoses.Peek().DeliverAtMs))
+                ApplyPoseBatchPacket(delayedPoses.Dequeue().Packet);
+
+            clientDialog?.Refresh();
+
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
-            if (reg == null || reg.Bodies.IsEmpty || capi?.World == null) return;
+            if (reg == null || reg.Bodies.IsEmpty || capi.World == null) return;
             CollisionPatches.ApplyEntityCarry(reg, capi.World);
             foreach (var b in reg.Bodies.Values)
             {
+                b.CarryPrevPos = b.Position.Clone();
+                b.CarryPrevQuat = b.RotationQuat;
                 b.PrevPosition = b.Position.Clone();
                 b.PrevRotationQuat = b.RotationQuat;
                 b.LastStepDeltaYaw = 0.0;
@@ -562,18 +678,49 @@ namespace AtlasCore
 
         void OnClientActionPacket(IServerPlayer fromPlayer, AtlasClientActionPacket pkt)
         {
-            if (pkt == null || !Guid.TryParse(pkt.BodyId, out var id)) return;
-            var body = GetBody(id);
-            if (body == null) return;
-            if (pkt.Action == "place" && !string.IsNullOrWhiteSpace(pkt.BlockCode))
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            if (reg == null || fromPlayer == null || pkt == null || !Guid.TryParse(pkt.BodyId, out var id)) return;
+            if (!fromPlayer.HasPrivilege(Privilege.buildblocks))
             {
-                body.SetBlock(pkt.Lx, pkt.Ly, pkt.Lz, pkt.BlockCode);
-                BroadcastDelta(id);
+                sapi?.Logger.Warning($"[atlasphysics] rejected client action '{pkt.Action}' from {fromPlayer.PlayerName}: missing build privilege");
+                return;
             }
-            else if (pkt.Action == "break")
+            if (GetBody(id) is not SubGridBody body) return;
+
+            string act = (pkt.Action ?? "").Trim().ToLowerInvariant();
+            if (act is "place" or "break")
             {
-                body.SetBlock(pkt.Lx, pkt.Ly, pkt.Lz, "game:air");
+                var ep = fromPlayer.Entity;
+                if (ep == null) return;
+                var eye = ep.Pos.XYZ.AddCopy(ep.LocalEyePos);
+                var targetW = body.LocalToWorld(new Vec3d(pkt.Lx + 0.5, pkt.Ly + 0.5, pkt.Lz + 0.5));
+                double distSq = eye.SquareDistanceTo(targetW);
+                double maxR = reg.Config.MaxInteractRange + 1.5;
+                if (!double.IsFinite(distSq) || distSq > maxR * maxR)
+                {
+                    sapi?.Logger.Warning($"[atlasphysics] rejected out-of-range {act} from {fromPlayer.PlayerName} dist={System.Math.Sqrt(distSq):0.00}m");
+                    return;
+                }
+                if (act == "place" && string.IsNullOrWhiteSpace(pkt.BlockCode)) return;
+                string code = act == "place" ? pkt.BlockCode : "game:air";
+                if (TryMutateGridBlock(body, pkt.Lx, pkt.Ly, pkt.Lz, code, out string err))
+                    return;
+                sapi?.Logger.Notification($"[atlasphysics] client {act} declined body={id:N}: {err}");
+            }
+            else if (act == "anchor")
+            {
+                body.IsAnchored = !body.IsAnchored;
+                if (!body.IsAnchored) body.Wake();
                 BroadcastDelta(id);
+                sapi?.Logger.Notification($"[atlasphysics] client action anchor player={fromPlayer.PlayerName} body={id:N} anchored={body.IsAnchored}");
+            }
+            else if (act == "nudge")
+            {
+                body.IsAnchored = false;
+                body.Wake();
+                body.LinearVelocity = new Vec3d(body.LinearVelocity.X + 2.5, body.LinearVelocity.Y, body.LinearVelocity.Z);
+                BroadcastDelta(id);
+                sapi?.Logger.Notification($"[atlasphysics] client action nudge player={fromPlayer.PlayerName} body={id:N}");
             }
         }
 
@@ -593,13 +740,38 @@ namespace AtlasCore
 
         void OnPoseBatchPacket(AtlasPoseBatchPacket pkt)
         {
+            if (pkt == null) return;
+            if (simulatedLagMs > 0 && capi != null)
+            {
+                delayedPoses.Enqueue((capi.ElapsedMilliseconds + simulatedLagMs, pkt));
+                return;
+            }
+            ApplyPoseBatchPacket(pkt);
+        }
+
+        void ApplyPoseBatchPacket(AtlasPoseBatchPacket pkt)
+        {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
             if (reg == null || pkt?.Poses == null) return;
+            long nowMs = capi?.ElapsedMilliseconds ?? 0;
             foreach (var p in pkt.Poses)
             {
                 if (!Guid.TryParse(p.Id, out var id) || !reg.Bodies.TryGetValue(id, out var body)) continue;
-                body.Position = new Vec3d(p.Px, p.Py, p.Pz);
-                body.RotationQuat = new QuaternionD(p.Rx, p.Ry, p.Rz, p.Rw).Normalized();
+                body.CurrentInterpolatedPose(nowMs, out var curPos, out var curRot);
+                body.RenderPrevPos = curPos;
+                body.RenderPrevQuat = curRot;
+
+                var nextPos = new Vec3d(p.Px, p.Py, p.Pz);
+                var nextRot = new QuaternionD(p.Rx, p.Ry, p.Rz, p.Rw).Normalized();
+                body.Position = nextPos;
+                body.RotationQuat = nextRot;
+                body.RenderTargetPos = nextPos.Clone();
+                body.RenderTargetQuat = nextRot;
+                body.PoseIntervalMs = body.LastPoseUpdateMs > 0
+                    ? System.Math.Clamp(nowMs - body.LastPoseUpdateMs, 25.0, 150.0)
+                    : 50.0;
+                body.LastPoseUpdateMs = nowMs;
+
                 body.LinearVelocity = new Vec3d(p.Vx, p.Vy, p.Vz);
                 body.AngularVelocity = new Vec3d(p.Ax, p.Ay, p.Az);
                 body.IsAnchored = p.Anchored;
@@ -640,6 +812,11 @@ namespace AtlasCore
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null || worldOrigin == null) return null;
+            if (reg.Bodies.Count >= reg.Config.MaxBodiesTotal)
+            {
+                sapi?.Logger.Warning($"[atlasphysics] MaxBodiesTotal ({reg.Config.MaxBodiesTotal}) reached; rejecting CreateBody('{name}')");
+                return null;
+            }
             var body = new SubGridBody(Guid.NewGuid(), name, worldOrigin, sapi?.World);
             reg.Bodies[body.Id] = body;
             deltaDirty = true;
@@ -650,6 +827,12 @@ namespace AtlasCore
         {
             if (sapi?.World == null || seedPos == null) return null;
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            if (reg == null) return null;
+            if (reg.Bodies.Count >= reg.Config.MaxBodiesTotal)
+            {
+                sapi.Logger.Warning($"[atlasphysics] MaxBodiesTotal ({reg.Config.MaxBodiesTotal}) reached; rejecting AssembleFromWorld('{name}')");
+                return null;
+            }
             var ba = sapi.World.BlockAccessor;
             var seedBlock = ba.GetBlock(seedPos);
             if (seedBlock == null || seedBlock.Id == 0) return null;
@@ -776,67 +959,61 @@ namespace AtlasCore
             return all[^1] as SubGridBody;
         }
 
-        byte[] CreateChestNbtWithCopper(int ingots)
+        static readonly string[] DraftAnimalCandidates =
         {
-            var inv = new InventoryGeneric(16, "chest-atlas", null, sapi);
-            var item = sapi.World.GetItem(new AssetLocation("game:ingot-copper"));
-            if (item != null && ingots > 0)
-            {
-                inv[0].Itemstack = new ItemStack(item, ingots);
-                inv[0].Itemstack.ResolveBlockOrItem(sapi.World);
-            }
-            var beTree = new TreeAttribute();
-            var invTree = new TreeAttribute();
-            inv.ToTreeAttributes(invTree);
-            beTree["inventory"] = invTree;
-            return beTree.ToBytes();
+            "game:tameddeer-elk-female-adult",
+            "game:sheep-bighorn-adult-female",
+            "game:drifter-normal",
+        };
+
+        bool TryMutateGridBlock(SubGridBody body, int lx, int ly, int lz, string blockCode, out string error)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            var acc = new SubGridBlockAccessor(body, sapi?.World, reg?.Config.MaxBlocksPerGrid ?? 1500);
+            bool ok = acc.TrySetBlock(lx, ly, lz, blockCode, null, out error);
+            if (ok) BroadcastDelta(body.Id);
+            return ok;
         }
+
+        SubGridRaycastHit RaycastFromServerAgent(EntityAgent agent, double maxRange)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            if (reg == null || agent == null) return null;
+            var eye = agent.Pos.XYZ.AddCopy(agent.LocalEyePos);
+            var view = agent.Pos.GetViewVector();
+            return CollisionPatches.Raycast(reg, eye, new Vec3d(view.X, view.Y, view.Z), maxRange);
+        }
+
+        (Entity Entity, string Code) SpawnDraftAnimal(Vec3d pos)
+        {
+            if (sapi?.World == null) return (null, "none");
+            foreach (string code in DraftAnimalCandidates)
+            {
+                var props = sapi.World.GetEntityType(new AssetLocation(code));
+                if (props == null) continue;
+                var ent = sapi.ClassRegistry.CreateEntity(props);
+                if (ent == null) continue;
+                ent.Pos.SetPos(pos.X, pos.Y, pos.Z);
+                sapi.World.SpawnEntity(ent);
+                return (ent, code);
+            }
+            return (null, "none");
+        }
+
+        byte[] CreateChestNbtWithCopper(int ingots) => SubGridBlockAccessor.CreateChestNbtWithCopper(sapi, ingots);
 
         int MutateOrReadChestNbt(SubGridBody body, int lx, int ly, int lz, int addIngots)
         {
-            byte[] raw = body.GetBlockEntityData(lx, ly, lz);
-            var inv = new InventoryGeneric(16, "chest-atlas", null, sapi);
-            var beTree = new TreeAttribute();
-            if (raw != null && raw.Length > 0)
-            {
-                beTree.FromBytes(raw);
-                if (beTree["inventory"] is TreeAttribute invTree)
-                    inv.FromTreeAttributes(invTree);
-            }
-            int current = 0;
-            for (int i = 0; i < inv.Count; i++)
-            {
-                var st = inv[i].Itemstack;
-                if (st != null) current += st.StackSize;
-            }
-            if (addIngots != 0)
-            {
-                var item = sapi.World.GetItem(new AssetLocation("game:ingot-copper"));
-                if (item != null)
-                {
-                    if (inv[0].Itemstack == null)
-                    {
-                        inv[0].Itemstack = new ItemStack(item, System.Math.Max(0, addIngots));
-                        inv[0].Itemstack.ResolveBlockOrItem(sapi.World);
-                    }
-                    else
-                    {
-                        inv[0].Itemstack.StackSize = System.Math.Max(0, inv[0].Itemstack.StackSize + addIngots);
-                    }
-                    current = System.Math.Max(0, current + addIngots);
-                    var outInv = new TreeAttribute();
-                    inv.ToTreeAttributes(outInv);
-                    beTree["inventory"] = outInv;
-                    body.SetBlockEntityData(lx, ly, lz, beTree.ToBytes());
-                    BroadcastDelta(body.Id);
-                }
-            }
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            var acc = new SubGridBlockAccessor(body, sapi?.World, reg?.Config.MaxBlocksPerGrid ?? 1500);
+            int current = acc.MutateOrReadChestCopper(lx, ly, lz, addIngots, sapi);
+            if (addIngots != 0) BroadcastDelta(body.Id);
             return current;
         }
 
         SubGridBody SpawnPlatform(Vec3d pos)
         {
-            var body = CreateBody("platform", pos) as SubGridBody;
+            if (CreateBody("platform", pos) is not SubGridBody body) return null;
             for (int x = -2; x <= 2; x++)
                 for (int z = -2; z <= 2; z++)
                     body.SetBlock(x, 0, z, "game:planks-oak-ud");
@@ -850,7 +1027,8 @@ namespace AtlasCore
 
         (SubGridBody chassis, SubGridBody bogie) SpawnCarriage(Vec3d pos, long hitchEntityId, bool steered = true)
         {
-            var chassis = CreateBody("carriage_bed", pos.AddCopy(0, 0.35, 0)) as SubGridBody;
+            if (CreateBody("carriage_bed", pos.AddCopy(0, 0.35, 0)) is not SubGridBody chassis)
+                return (null, null);
             chassis.SetTag("wheelChassis", "1");
             chassis.SetTag("propulsion", "demo");
             for (int x = -1; x <= 1; x++)
@@ -860,7 +1038,11 @@ namespace AtlasCore
             chassis.SetBlock(-1, 0, -2, "atlasphysics:dev-part-wheel");
             chassis.SetBlock(1, 0, -2, "atlasphysics:dev-part-wheel");
 
-            var bogie = CreateBody("carriage_bogie", pos.AddCopy(0, 0.35, 3.3)) as SubGridBody;
+            if (CreateBody("carriage_bogie", pos.AddCopy(0, 0.35, 3.3)) is not SubGridBody bogie)
+            {
+                RemoveBody(chassis.Id);
+                return (null, null);
+            }
             bogie.SetTag("wheelChassis", "1");
             bogie.SetBlock(-1, 0, 0, "atlasphysics:dev-part-wheel");
             bogie.SetBlock(0, 0, 0, "atlasphysics:dev-part-hitch");
@@ -918,7 +1100,7 @@ namespace AtlasCore
 
         SubGridBody SpawnFerry(Vec3d pos)
         {
-            var ferry = CreateBody("ferry", pos) as SubGridBody;
+            if (CreateBody("ferry", pos) is not SubGridBody ferry) return null;
             for (int x = -4; x <= 4; x++)
                 for (int z = -4; z <= 4; z++)
                     ferry.SetBlock(x, 0, z, "game:planks-oak-ud");
@@ -960,25 +1142,46 @@ namespace AtlasCore
                         if (kind == "platform")
                         {
                             var b = SpawnPlatform(pos);
-                            return TextCommandResult.Success($"[atlas] spawned platform id={b.Id:N} pos={b.Position.X:0.00},{b.Position.Y:0.00},{b.Position.Z:0.00}");
+                            return b != null
+                                ? TextCommandResult.Success($"[atlas] spawned platform id={b.Id:N} pos={b.Position.X:0.00},{b.Position.Y:0.00},{b.Position.Z:0.00}")
+                                : TextCommandResult.Error("[atlas] spawn failed (MaxBodiesTotal reached)");
                         }
                         if (kind == "carriage")
                         {
                             var (ch, bg) = SpawnCarriage(pos, ep?.EntityId ?? 0);
-                            return TextCommandResult.Success($"[atlas] spawned carriage chassis={ch.Id:N} bogie={bg.Id:N} joints={GetAllJoints().Count}");
+                            return ch != null && bg != null
+                                ? TextCommandResult.Success($"[atlas] spawned carriage chassis={ch.Id:N} bogie={bg.Id:N} joints={GetAllJoints().Count}")
+                                : TextCommandResult.Error("[atlas] spawn failed (MaxBodiesTotal reached)");
+                        }
+                        if (kind == "elk_carriage")
+                        {
+                            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+                            if (reg == null || reg.Bodies.Count + 2 > reg.Config.MaxBodiesTotal)
+                                return TextCommandResult.Error("[atlas] spawn failed (MaxBodiesTotal reached)");
+                            var (ent, entCode) = SpawnDraftAnimal(pos.AddCopy(0, 0.2, 5.2));
+                            if (ent == null)
+                                return TextCommandResult.Error("[atlas] no draft entity archetype loaded");
+                            var (ch, bg) = SpawnCarriage(pos, ent.EntityId, steered: true);
+                            if (ch == null || bg == null)
+                                return TextCommandResult.Error("[atlas] spawn failed (MaxBodiesTotal reached)");
+                            return TextCommandResult.Success($"[atlas] spawned elk_carriage chassis={ch.Id:N} bogie={bg.Id:N} entity={ent.EntityId} code={entCode} joints={GetAllJoints().Count}");
                         }
                         if (kind == "ferry")
                         {
                             var f = SpawnFerry(pos);
-                            return TextCommandResult.Success($"[atlas] spawned ferry id={f.Id:N}");
+                            return f != null
+                                ? TextCommandResult.Success($"[atlas] spawned ferry id={f.Id:N}")
+                                : TextCommandResult.Error("[atlas] spawn failed (MaxBodiesTotal reached)");
                         }
                         if (kind == "ferry_carriage")
                         {
                             var f = SpawnFerry(pos);
-                            var (ch, bg) = SpawnCarriage(f.Position.AddCopy(0, 0.75, -1.2), 0, steered: false);
-                            return TextCommandResult.Success($"[atlas] spawned ferry={f.Id:N} chassis={ch.Id:N} bogie={bg.Id:N}");
+                            var (ch, bg) = f != null ? SpawnCarriage(f.Position.AddCopy(0, 0.75, -1.2), 0, steered: false) : (null, null);
+                            return f != null && ch != null && bg != null
+                                ? TextCommandResult.Success($"[atlas] spawned ferry={f.Id:N} chassis={ch.Id:N} bogie={bg.Id:N}")
+                                : TextCommandResult.Error("[atlas] spawn failed (MaxBodiesTotal reached)");
                         }
-                        return TextCommandResult.Error($"Unknown prefab '{kind}'. Use platform, carriage, ferry, or ferry_carriage.");
+                        return TextCommandResult.Error($"Unknown prefab '{kind}'. Use platform, carriage, elk_carriage, ferry, or ferry_carriage.");
                     })
                 .EndSubCommand()
                 .BeginSubCommand("list")
@@ -988,7 +1191,7 @@ namespace AtlasCore
                         var parts = new List<string>();
                         foreach (var b in reg.Bodies.Values)
                         {
-                            parts.Add($"{b.Name}[{b.Id:N}:pos={b.Position.X:0.000},{b.Position.Y:0.000},{b.Position.Z:0.000}:blocks={b.BlockCount}:yaw={b.RotationQuat.ExtractYawRad():0.000}:car={b.CarrierBodyId?.ToString("N") ?? "none"}]");
+                            parts.Add($"{b.Name}[{b.Id:N}:pos={b.Position.X:0.000},{b.Position.Y:0.000},{b.Position.Z:0.000}:blocks={b.BlockCount}:yaw={b.RotationQuat.ExtractYawRad():0.000}:car={b.CarrierBodyId?.ToString("N") ?? "none"}:anch={b.IsAnchored}]");
                         }
                         foreach (var j in reg.Joints.GetAllHandles())
                         {
@@ -1038,11 +1241,74 @@ namespace AtlasCore
                         int.TryParse((string)args[2], out int ly);
                         int.TryParse((string)args[3], out int lz);
                         string code = (string)args[4];
-                        bool ok = b.SetBlock(lx, ly, lz, code);
-                        BroadcastDelta(b.Id);
+                        bool ok = TryMutateGridBlock(b, lx, ly, lz, code, out string err);
                         return ok
                             ? TextCommandResult.Success($"[atlas] placed {code} at ({lx},{ly},{lz}) blocks={b.BlockCount}")
-                            : TextCommandResult.Error("[atlas] place unchanged");
+                            : TextCommandResult.Error($"[atlas] place failed: {err}");
+                    })
+                .EndSubCommand()
+                .BeginSubCommand("aimplace")
+                    .WithArgs(p.OptionalWord("code"))
+                    .HandleWith(args =>
+                    {
+                        var ep = args.Caller?.Player?.Entity;
+                        if (ep == null) return TextCommandResult.Error("[atlas] player required");
+                        var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+                        var hit = RaycastFromServerAgent(ep, reg?.Config.MaxInteractRange ?? 7.0);
+                        if (hit?.Body is not SubGridBody hitBody || hit.LocalPos == null)
+                            return TextCommandResult.Error("[atlas] no sub-grid in range");
+                        var target = hit.Face != null ? hit.LocalPos.AddCopy(hit.Face) : hit.LocalPos.Copy();
+                        string code = string.IsNullOrWhiteSpace((string)args[0]) ? "game:lantern-small-up" : (string)args[0];
+                        return TryMutateGridBlock(hitBody, target.X, target.Y, target.Z, code, out string err)
+                            ? TextCommandResult.Success($"[atlas] aimplaced {code} id={hitBody.Id:N} at ({target.X},{target.Y},{target.Z}) blocks={hitBody.BlockCount}")
+                            : TextCommandResult.Error($"[atlas] aimplace failed: {err}");
+                    })
+                .EndSubCommand()
+                .BeginSubCommand("aimbreak")
+                    .HandleWith(args =>
+                    {
+                        var ep = args.Caller?.Player?.Entity;
+                        if (ep == null) return TextCommandResult.Error("[atlas] player required");
+                        var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+                        var hit = RaycastFromServerAgent(ep, reg?.Config.MaxInteractRange ?? 7.0);
+                        if (hit?.Body is not SubGridBody hitBody || hit.LocalPos == null)
+                            return TextCommandResult.Error("[atlas] no sub-grid in range");
+                        return TryMutateGridBlock(hitBody, hit.LocalPos.X, hit.LocalPos.Y, hit.LocalPos.Z, "game:air", out string err)
+                            ? TextCommandResult.Success($"[atlas] aimbroke id={hitBody.Id:N} at ({hit.LocalPos.X},{hit.LocalPos.Y},{hit.LocalPos.Z}) blocks={hitBody.BlockCount}")
+                            : TextCommandResult.Error($"[atlas] aimbreak failed: {err}");
+                    })
+                .EndSubCommand()
+                .BeginSubCommand("hitch")
+                    .WithArgs(p.OptionalWord("id"), p.OptionalWord("entityId"))
+                    .HandleWith(args =>
+                    {
+                        var b = FindBodyByPrefixOrLast((string)args[0]);
+                        if (b == null) return TextCommandResult.Error("[atlas] no body");
+                        var callerEnt = args.Caller?.Player?.Entity;
+                        Entity targetEnt = null;
+                        if (long.TryParse((string)args[1], out long explicitId) && explicitId > 0)
+                            targetEnt = sapi.World.GetEntityById(explicitId);
+                        else
+                        {
+                            targetEnt = sapi.World.GetEntitiesAround(b.Position, 16f, 8f,
+                                e => e != null && e.EntityId != callerEnt?.EntityId)
+                                .OrderBy(e => e.Pos.XYZ.SquareDistanceTo(b.Position))
+                                .FirstOrDefault() ?? callerEnt;
+                        }
+                        if (targetEnt == null) return TextCommandResult.Error("[atlas] no target entity in range");
+                        bool ok = TryCreateJoint(new JointSpec
+                        {
+                            Type = JointType.EntityDraftHitch,
+                            BodyAId = b.Id,
+                            TargetEntityId = targetEnt.EntityId,
+                            LocalAnchorA = new Vec3d(0.5, 0.5, 1.0),
+                            RestLength = 1.8,
+                            Stiffness = 0.9
+                        }, out var h, out string err);
+                        if (ok) BroadcastDelta(b.Id);
+                        return ok
+                            ? TextCommandResult.Success($"[atlas] hitched body={b.Id:N} entity={targetEnt.EntityId} joint={h.Id:N}")
+                            : TextCommandResult.Error($"[atlas] hitch failed: {err}");
                     })
                 .EndSubCommand()
                 .BeginSubCommand("chest")
@@ -1092,19 +1358,30 @@ namespace AtlasCore
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             try
             {
-                // 1. SubGrid creation, block edit & chest NBT round-trip
+                if (reg.Config.MaxBodiesTotal < 1 || reg.Config.MaxInteractRange < 3.0)
+                    return TextCommandResult.Error("[atlas] VERIFY_FAIL config bounds invalid");
+
+                // 1. SubGrid creation, block edit, validation & chest NBT round-trip
                 var plat = SpawnPlatform(new Vec3d(10, 50, 10));
+                if (plat == null) return TextCommandResult.Error("[atlas] VERIFY_FAIL SpawnPlatform returned null");
                 int preCount = plat.BlockCount;
                 plat.SetBlock(0, 1, 0, "game:lantern-small-up");
                 int afterIngots = MutateOrReadChestNbt(plat, -2, 1, 0, 2);
                 if (plat.BlockCount != preCount + 1 || afterIngots != 6)
                     return TextCommandResult.Error($"[atlas] VERIFY_FAIL edit/chest count={plat.BlockCount}/{preCount + 1} ingots={afterIngots}");
 
-                // 2. Articulated carriage + all 6 joint types + circular WeldDock cycle check
+                if (TryMutateGridBlock(plat, 0, 2, 0, "game:nonexistent-atlas-block", out string unknownErr) || string.IsNullOrEmpty(unknownErr))
+                    return TextCommandResult.Error("[atlas] VERIFY_FAIL unknown block guard failed");
+
+                // 2. Articulated carriage, dangling joint guard & circular WeldDock cycle check
                 var (ch, bg) = SpawnCarriage(new Vec3d(20, 50, 10), 0);
                 var barge = SpawnFerry(new Vec3d(35, 50, 10));
                 TryCreateJoint(new JointSpec { Type = JointType.PrismaticSlider, BodyAId = plat.Id, BodyBId = ch.Id, MinLimit = -2, MaxLimit = 2 }, out _, out _);
                 TryCreateJoint(new JointSpec { Type = JointType.RopeTether, BodyAId = ch.Id, BodyBId = barge.Id, RestLength = 20.0 }, out _, out _);
+
+                bool dangling = TryCreateJoint(new JointSpec { Type = JointType.RevoluteHinge, BodyAId = plat.Id, BodyBId = Guid.NewGuid() }, out _, out string danglingErr);
+                if (dangling || string.IsNullOrEmpty(danglingErr))
+                    return TextCommandResult.Error("[atlas] VERIFY_FAIL dangling BodyBId guard failed");
 
                 bool w1 = TryCreateJoint(new JointSpec { Type = JointType.WeldDock, BodyAId = plat.Id, BodyBId = ch.Id }, out _, out _);
                 bool w2 = TryCreateJoint(new JointSpec { Type = JointType.WeldDock, BodyAId = ch.Id, BodyBId = barge.Id }, out _, out _);
@@ -1112,12 +1389,22 @@ namespace AtlasCore
                 if (!w1 || !w2 || wCycle || string.IsNullOrEmpty(cycleErr))
                     return TextCommandResult.Error($"[atlas] VERIFY_FAIL weld cycle guard w1={w1} w2={w2} wCycle={wCycle}");
 
-                // 3. Physics tick + solver integration stability
+                // 3. Physics tick + solver integration stability + render pose interpolation
                 plat.LinearVelocity = new Vec3d(2.0, 0, 0);
                 plat.AngularVelocity = new Vec3d(0, 0.25, 0);
                 for (int i = 0; i < 10; i++) OnServerTick(0.05f);
                 if (!SubGridBody.IsFinite(plat.Position) || plat.Position.X <= 10.2)
                     return TextCommandResult.Error($"[atlas] VERIFY_FAIL integration pos={plat.Position.X}");
+
+                plat.RenderPrevPos = new Vec3d(0, 0, 0);
+                plat.RenderTargetPos = new Vec3d(10, 0, 0);
+                plat.RenderPrevQuat = QuaternionD.Identity;
+                plat.RenderTargetQuat = QuaternionD.Identity;
+                plat.PoseIntervalMs = 100.0;
+                plat.LastPoseUpdateMs = 1000;
+                plat.CurrentInterpolatedPose(1050, out var midPos, out _);
+                if (!SubGridBody.IsFinite(midPos) || System.Math.Abs(midPos.X - 5.0) > 1e-6)
+                    return TextCommandResult.Error($"[atlas] VERIFY_FAIL interpolation mid={midPos.X}");
 
                 // 4. Local/World frame round-trip & persistence serialization
                 var wPt = plat.LocalToWorld(new Vec3d(0.5, 1.0, 0.5));
@@ -1135,7 +1422,7 @@ namespace AtlasCore
                 // Clean temporary selftest bodies
                 foreach (var id in new[] { plat.Id, ch.Id, bg.Id, barge.Id }) RemoveBody(id);
 
-                string pass = $"[atlas] ATLAS_SELFTEST_PASS bodies_tested=4 joints=6/6 weld_cycle=rejected chest_nbt=6 persist=ok";
+                string pass = $"[atlas] ATLAS_SELFTEST_PASS bodies_tested=4 joints=6/6 weld_cycle=rejected dangling_joint=rejected unknown_block=rejected interp_mid=5.0 chest_nbt=6 persist=ok";
                 sapi.Logger.Notification(pass);
                 return TextCommandResult.Success(pass);
             }
