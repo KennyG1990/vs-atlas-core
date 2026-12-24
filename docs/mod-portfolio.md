@@ -1,5 +1,7 @@
 # Gameplay mod portfolio
 
+**Checked on 2026-12-24.** Each repo now has a `docs/scope-check.md` that compares the pitch with the game and other mods. The outcome is [three mods instead of seven](three-mods.md), which remains undecided.
+
 | Mod | In one line | Board |
 |---|---|---|
 | [Atlas Core](https://github.com/KennyG1990/vs-atlas-core) | Moving, walkable, jointed block structures for the other mods to use. | [Project 70](https://github.com/users/KennyG1990/projects/70) |
