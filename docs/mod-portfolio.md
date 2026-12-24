@@ -5,7 +5,7 @@
 | Mod | In one line | Board |
 |---|---|---|
 | [Atlas Core](https://github.com/KennyG1990/vs-atlas-core) | Moving, walkable, jointed block structures for the other mods to use. | [Project 70](https://github.com/users/KennyG1990/projects/70) |
-| [Horizons & Hulls](https://github.com/KennyG1990/vs-horizons-hulls) | Player-built ships, wagons and airships you can walk on while they move. | [Project 71](https://github.com/users/KennyG1990/projects/71) |
+| [Horizons & Hulls](https://github.com/KennyG1990/vs-horizons-hulls) | Airships you build from blocks, walk around on and fly yourself. | [Project 71](https://github.com/users/KennyG1990/projects/71) |
 | [Iron & Axle](https://github.com/KennyG1990/vs-iron-axle) | Bigger mechanical industry: belts, sawmills, crushers, steam and minecart rails. | [Project 73](https://github.com/users/KennyG1990/projects/73) |
 | [Fracture & Foundry](https://github.com/KennyG1990/vs-fracture-foundry) | Temporal rifts you can enter and clockwork Jonas vaults to solve. | [Project 75](https://github.com/users/KennyG1990/projects/75) |
 | [Edge & Sinew](https://github.com/KennyG1990/vs-edge-sinew) | Directional melee, timed parries, injuries and field medicine. | [Project 76](https://github.com/users/KennyG1990/projects/76) |
