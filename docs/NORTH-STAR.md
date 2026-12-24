@@ -4,7 +4,13 @@
 
 **Atlas Core** is a standalone Layer-0 reusable physics foundation mod (`modid: atlasphysics`) for Vintage Story `1.22.7+`. It provides unrestricted, walkable, mutable, articulated multi-grid physics (`EntitySubGridBody`, `XPBD` multi-body constraints, local-space entity walkability & carry, in-motion block editing/containers, network replication, and save persistence) so players, dedicated servers, and downstream gameplay mods can build sailing ships, airships, steerable horse carriages, coupled trains, drawbridges, cranes, and nested vehicles carried inside other moving vehicles.
 
-- **Notion Spec & Design Portfolio:** [Atlas Core — Movable & Articulated Grid Physics Engine](https://app.notion.com/p/4404618ed15b818dab66ca6008d1acac)
+- **Design** (moved from [Notion](https://app.notion.com/p/4404618ed15b818dab66ca6008d1acac) on 2026-12-24):
+  - [Five Ws](design/five-ws.md): who it is for, what it adds, when, where and why
+  - [Gameplay](design/gameplay.md): what playing it feels like
+  - [Outcomes](design/outcomes.md): targets, benchmarks and when to stop
+  - [Technical](design/technical.md): engine work and unproven assumptions
+  - [Impact](design/impact.md): effects on the rest of the game, balance limits and links to other mods
+- **All seven mods:** [mod portfolio](mod-portfolio.md)
 - **GitHub Project Board:** [Project 70 (`vs-atlas-core`)](https://github.com/users/KennyG1990/projects/70)
 
 ## Non-Negotiable Principles
