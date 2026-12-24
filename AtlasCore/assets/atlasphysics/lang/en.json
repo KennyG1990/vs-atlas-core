@@ -1,0 +1,11 @@
+{
+  "tabname-atlasphysics": "Atlas Core (Dev Rig)",
+  "item-dev-wrench": "Atlas Dev Sub-Grid Wrench",
+  "itemdesc-dev-wrench": "Right-click a cluster of world blocks to assemble a movable sub-grid; shift-right-click to wake or toggle anchor.",
+  "block-dev-part-anchor": "Atlas Dev Anchor Block",
+  "block-dev-part-hinge": "Atlas Dev Hinge Pin Block",
+  "block-dev-part-wheel": "Atlas Dev Sprung Wheel Block",
+  "block-dev-part-hitch": "Atlas Dev Draft Hitch Block",
+  "block-dev-part-thruster": "Atlas Dev Test Thruster Block",
+  "blockdesc-dev-part-*": "Creative/dev physics test rig block for Atlas Core sub-grids."
+}

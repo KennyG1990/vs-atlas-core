@@ -1,0 +1,26 @@
+{
+  "code": "dev-wrench",
+  "class": "AtlasCore.DevWrenchItem",
+  "maxstacksize": 1,
+  "shape": { "base": "item/dev-wrench" },
+  "textures": {
+    "wrench": { "base": "item/dev-wrench" }
+  },
+  "creativeinventory": { "general": ["*"], "atlasphysics": ["*"] },
+  "guiTransform": {
+    "translation": { "x": 0, "y": 0, "z": 0 },
+    "rotation": { "x": -35, "y": 40, "z": -15 },
+    "origin": { "x": 0.5, "y": 0.12, "z": 0.5 },
+    "scale": 1.85
+  },
+  "tpHandTransform": {
+    "translation": { "x": -0.78, "y": -0.1, "z": -0.5 },
+    "rotation": { "x": 90, "y": 0, "z": -90 },
+    "origin": { "x": 0.5, "y": 0.12, "z": 0.5 },
+    "scale": 0.85
+  },
+  "groundTransform": {
+    "rotation": { "x": 0, "y": 0, "z": 90 },
+    "scale": 2.2
+  }
+}

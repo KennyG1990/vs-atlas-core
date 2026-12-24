@@ -1,7 +1,8 @@
 bin/
 obj/
 run/
-dist/*.tmp
+dist/
+*.csproj
 .vs/
 .vscode/
 *.user

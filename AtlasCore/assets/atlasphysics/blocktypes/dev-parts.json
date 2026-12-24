@@ -1,0 +1,19 @@
+{
+  "code": "dev-part",
+  "variantgroups": [
+    { "code": "kind", "states": ["anchor", "hinge", "wheel", "hitch", "thruster"] }
+  ],
+  "shape": { "base": "block/dev-part" },
+  "textures": {
+    "all": { "base": "block/dev-{kind}" }
+  },
+  "blockmaterial": "Wood",
+  "materialDensity": 850,
+  "resistance": 2.0,
+  "creativeinventory": { "general": ["*"], "atlasphysics": ["*"] },
+  "sounds": {
+    "place": "game:block/planks",
+    "hit": "game:block/planks",
+    "break": "game:block/planks"
+  }
+}
