@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using Vintagestory.API.Client;
+using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 
@@ -68,11 +70,27 @@ namespace AtlasCore.Api
         double Mass { get; }
         Vec3d LocalCenterOfMass { get; }
         bool IsSleeping { get; }
+        /// <summary>How many of its blocks' worth of space is under water right now.</summary>
+        double SubmergedBlocks { get; }
+        /// <summary>The cloth bags aboard that can hold hot air.</summary>
+        IReadOnlyList<IGasBag> Bags { get; }
+        /// <summary>How hard the air around it pushes, in kg per block (see Air.Thickness), how warm it is and where it is going.</summary>
+        double AirDensity { get; }
+        double OutsideCelsius { get; }
+        Vec3d Wind { get; }
+        /// <summary>What water and wind hold it back with right now, in newtons.</summary>
+        Vec3d Drag { get; }
+        /// <summary>Goes up whenever a block is added, changed or taken away.</summary>
+        long BlocksVersion { get; }
+        /// <summary>It lies on the ground or on another body.</summary>
+        bool OnGround { get; }
         bool IsAnchored { get; set; }
         int BlockCount { get; }
         IReadOnlyDictionary<string, string> Tags { get; }
 
         void SetTag(string key, string value);
+        /// <summary>Local positions of all blocks of this body.</summary>
+        IReadOnlyList<BlockPos> GetBlockPositions();
         string GetBlockCode(int lx, int ly, int lz);
         bool SetBlock(int lx, int ly, int lz, string blockCode, byte[] blockEntityNbt = null);
         byte[] GetBlockEntityData(int lx, int ly, int lz);
@@ -83,6 +101,82 @@ namespace AtlasCore.Api
         void Wake();
         Vec3d LocalToWorld(Vec3d localPos);
         Vec3d WorldToLocal(Vec3d worldPos);
+        /// <summary>Velocity of the point of this body that is at a world position, turning included.</summary>
+        Vec3d VelocityAt(Vec3d worldPoint);
+        /// <summary>A direction of the body, turned the way it lies in the world, and back.</summary>
+        Vec3d DirectionToWorld(Vec3d local);
+        Vec3d DirectionToLocal(Vec3d world);
+        /// <summary>Numbers that change all the time (a shaft's speed, a rudder's angle). Set on the server, they reach every player's game smoothly, in step with the movement.</summary>
+        void SetSignal(string key, double value);
+        double GetSignal(string key);
+    }
+
+    /// <summary>Cloth that keeps hot air from rising away. What it carries follows from its size and from how hot it is, nothing else.</summary>
+    public interface IGasBag
+    {
+        double Volume { get; }
+        double Celsius { get; }
+        double Outside { get; }
+        double MaxCelsius { get; }
+        double LiftKg { get; }
+        double MostLiftKg { get; }
+        double LiftPerDegreeKg { get; }
+        Vec3d LocalCentre { get; }
+        /// <summary>Every cell it takes up, cloth and hot air alike, in local coordinates.</summary>
+        IReadOnlyCollection<(int X, int Y, int Z)> Space { get; }
+        double JoulesPerDegree { get; }
+        /// <summary>What goes out through the cloth.</summary>
+        double LossWatts { get; }
+        void AddHeat(double joules);
+        void Vent(double share);
+    }
+
+    /// <summary>The blocks around a block, whether it stands in the world or sails on a body.</summary>
+    public interface IGridView
+    {
+        Block GetBlock(int x, int y, int z);
+        /// <summary>The body it is part of, or null in the world.</summary>
+        ISubGridBody Body { get; }
+    }
+
+    /// <summary>A block whose shape depends on its neighbours. Implement it on the Block class; Atlas Core then draws it the same way aboard as in the world.</summary>
+    public interface IGridMeshed { void OnGridMesh(IGridView grid, int x, int y, int z, ref MeshData mesh); }
+
+    /// <summary>A block with parts that move on a body: wheels, propellers, rudders, ropes. Atlas Core draws them, with shadows.</summary>
+    public interface IGridParts
+    {
+        IEnumerable<GridPart> CreateParts(ICoreClientAPI capi, IGridView grid, int x, int y, int z);
+        /// <summary>True when the parts are all there is to see of the block.</summary>
+        bool ReplacesBlock => false;
+    }
+
+    /// <summary>Moving parts for blocks of the game itself, such as its axles and gears.</summary>
+    public static class GridLooks
+    {
+        public static readonly List<(System.Func<Block, bool> Which, IGridParts Parts)> Extra = new();
+        internal static IGridParts Of(Block b)
+        {
+            if (b is IGridParts own) return own;
+            foreach (var (which, parts) in Extra) if (which(b)) return parts;
+            return null;
+        }
+    }
+
+    public sealed class GridPart
+    {
+        /// <summary>In local coordinates of the body.</summary>
+        public MeshData Mesh;
+        /// <summary>Applied to the mesh before it is placed on the body. Update it in <see cref="Update"/>.</summary>
+        public float[] Matrix = Mat4f.Create();
+        public System.Action<GridPart, ISubGridBody, float> Update;
+        public int Glow;
+        public bool Hidden, TwoSided;
+        /// <summary>Hangs out in the open, like a balloon: nothing aboard shades it.</summary>
+        public bool OpenAir;
+        /// <summary>Light it gives off, and where. May change every frame.</summary>
+        public Vec3f Light;
+        public Vec3d LightAt;
+        internal MultiTextureMeshRef Ref;
     }
 
     public interface IForceProvider
@@ -103,7 +197,16 @@ namespace AtlasCore.Api
         IReadOnlyList<ISubGridBody> GetAllBodies();
         ISubGridBody CreateBody(string name, Vec3d worldOrigin);
         ISubGridBody AssembleFromWorld(string name, BlockPos seedPos, int maxRadius = 8);
+        /// <summary>Lists the connected build at a position without changing anything.</summary>
+        bool TryScanBuild(BlockPos seedPos, int maxRadius, out List<BlockPos> blocks, out string error);
+        /// <summary>Assembles the whole connected build, or takes nothing and explains why.</summary>
+        bool TryAssembleFromWorld(string name, BlockPos seedPos, int maxRadius, out ISubGridBody body, out string error);
         bool RemoveBody(Guid id);
+
+        /// <summary>Client only. Works out what these blocks, which still stand in the world, would be as a body: its bags, its weight. Nothing is shown and nothing changes.</summary>
+        ISubGridBody Model(IReadOnlyList<(BlockPos At, Block Block)> blocks);
+        /// <summary>Client only. Draws a model where its blocks stand, the way they would look aboard, until it is taken away again.</summary>
+        void ShowModel(ISubGridBody model, bool show);
 
         bool TryCreateJoint(JointSpec spec, out JointHandle handle, out string error);
         bool RemoveJoint(Guid jointId);

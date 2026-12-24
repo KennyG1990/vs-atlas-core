@@ -56,6 +56,9 @@ namespace AtlasCore.Persistence
             }
             foreach (var kv in body.Tags)
                 dto.Tags.Add(new AtlasTagDto { Key = kv.Key, Value = kv.Value });
+            dto.BagCelsius = body.BagCelsius;
+            dto.BasinWater = body.Map.Basins.ConvertAll(b => b.Water).ToArray();
+            dto.Signals = body.CopySignals();
             return dto;
         }
 
@@ -75,6 +78,12 @@ namespace AtlasCore.Persistence
                 body.SetBlock(v.X, v.Y, v.Z, v.BlockCode, v.BlockEntityNbt);
             foreach (var t in dto.Tags)
                 body.SetTag(t.Key, t.Value);
+            if (dto.Signals != null) foreach (var (k, v) in dto.Signals) body.SetSignal(k, v);
+            if (dto.BagCelsius != null) body.BagCelsius = dto.BagCelsius;
+            if (dto.BasinWater != null)
+                for (int i = 0; i < System.Math.Min(dto.BasinWater.Length, body.Map.Basins.Count); i++) body.Map.Basins[i].Water = dto.BasinWater[i];
+            // The centre of mass is only known once every block is in, and it is what Position stands for.
+            body.Position = new Vec3d(dto.Px, dto.Py, dto.Pz);
             body.PrevPosition = body.Position.Clone();
             return body;
         }

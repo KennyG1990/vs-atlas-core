@@ -9,7 +9,7 @@ namespace AtlasCore.Physics
 {
     public sealed class AtlasConfig
     {
-        public int MaxBlocksPerGrid { get; set; } = 1500;
+        public int MaxBlocksPerGrid { get; set; } = 3000;
         public int MaxJointsPerBody { get; set; } = 12;
         public double MaxLinearSpeed { get; set; } = 35.0;
         public double MaxAngularSpeed { get; set; } = 6.0;
@@ -28,6 +28,14 @@ namespace AtlasCore.Physics
         public int ResolvedBlockId { get; set; }
         public byte[] BlockEntityNbt { get; set; }
         public double CellMassKg { get; set; } = 600.0;
+        /// <summary>Nothing gets past it: neither water nor hot air.</summary>
+        public bool Tight { get; set; }
+        /// <summary>Balloon cloth: whatever it encloses can hold hot air.</summary>
+        public bool Cloth { get; set; }
+        /// <summary>Share of the cell that is really filled, for blocks such as slabs and fences.</summary>
+        public double Fill { get; set; } = 1.0;
+        /// <summary>What an entity bumps into.</summary>
+        public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
     }
 
     public sealed class SubGridBody : ISubGridBody
@@ -62,6 +70,90 @@ namespace AtlasCore.Physics
         public long MeshVersion { get; internal set; } = 1;
         public double LastStepDeltaYaw { get; internal set; }
         public Guid? CarrierBodyId { get; internal set; }
+        internal long SyncedVersion { get; set; }
+
+        public double SubmergedBlocks { get; internal set; }
+        /// <summary>It rested on solid ground or on another body at the end of the last step.</summary>
+        internal bool Grounded { get; set; }
+        public bool OnGround => Grounded;
+
+        HullMap map; long mapVersion = -1;
+        /// <summary>What its shape means for air and water. Rebuilt only when a block changes.</summary>
+        public HullMap Map
+        {
+            get
+            {
+                lock (gate)
+                {
+                    if (map != null && mapVersion == MeshVersion) return map;
+                    map = HullMap.Build(voxels.Values, map);
+                    if (savedCelsius != null) for (int i = 0; i < System.Math.Min(savedCelsius.Length, map.Bags.Count); i++) map.Bags[i].Celsius = savedCelsius[i];
+                    savedCelsius = null;
+                    mapVersion = MeshVersion;
+                    return map;
+                }
+            }
+        }
+        double[] savedCelsius;
+        internal double[] BagCelsius { get => Map.Bags.ConvertAll(b => b.Celsius).ToArray(); set => savedCelsius = value; }
+        public IReadOnlyList<IGasBag> Bags => Map.Bags;
+        public double AirDensity { get; internal set; } = Air.Density(15, 0);
+        public double OutsideCelsius { get; internal set; } = 15;
+        public Vec3d Wind { get; internal set; } = new();
+        public Vec3d Drag { get; internal set; } = new();
+        public long BlocksVersion => MeshVersion;
+        internal double WeatherAge = 99;
+
+        readonly Dictionary<string, float> signals = new();
+        public void SetSignal(string key, double value) { lock (signals) signals[key] = (float)value; }
+        public double GetSignal(string key) { lock (signals) return signals.TryGetValue(key, out float v) ? v : 0; }
+        internal Dictionary<string, float> CopySignals() { lock (signals) return new Dictionary<string, float>(signals); }
+
+        (int X, int Y, int Z)[] cellCache = System.Array.Empty<(int, int, int)>(), outerCache = System.Array.Empty<(int, int, int)>();
+        long cacheVersion = -1;
+
+        /// <summary>All block positions, without copying their contents. Rebuilt only when a block changes.</summary>
+        internal (int X, int Y, int Z)[] Cells() { lock (gate) { RefreshCachesLocked(); return cellCache; } }
+
+        /// <summary>Blocks with an open side or underside: the only ones that can touch land or another body first.</summary>
+        internal (int X, int Y, int Z)[] OuterCells() { lock (gate) { RefreshCachesLocked(); return outerCache; } }
+
+        public IReadOnlyList<BlockPos> GetBlockPositions() => System.Array.ConvertAll(Cells(), c => new BlockPos(c.X, c.Y, c.Z, 0));
+
+        internal bool HasCell(int x, int y, int z) { lock (gate) return voxels.TryGetValue((x, y, z), out var c) && c.Boxes.Length > 0; }
+        static readonly Cuboidf[] Nothing = System.Array.Empty<Cuboidf>();
+        internal Cuboidf[] Boxes(int x, int y, int z) { lock (gate) return voxels.TryGetValue((x, y, z), out var c) ? c.Boxes : Nothing; }
+        /// <summary>Cells with something solid in them: how much of the cell it fills.</summary>
+        internal (int X, int Y, int Z, double Fill, bool Tight)[] Solids()
+        {
+            lock (gate)
+            {
+                if (solidVersion == MeshVersion) return solids;
+                var list = new List<(int, int, int, double, bool)>(voxels.Count);
+                foreach (var c in voxels.Values) list.Add((c.X, c.Y, c.Z, c.Fill, c.Tight));
+                solidVersion = MeshVersion;
+                return solids = list.ToArray();
+            }
+        }
+        (int, int, int, double, bool)[] solids = System.Array.Empty<(int, int, int, double, bool)>(); long solidVersion = -1;
+
+        void RefreshCachesLocked()
+        {
+            if (cacheVersion == MeshVersion && cellCache.Length == voxels.Count) return;
+            cellCache = new (int, int, int)[voxels.Count];
+            voxels.Keys.CopyTo(cellCache, 0);
+            outerCache = System.Array.FindAll(cellCache, c =>
+                !voxels.ContainsKey((c.X + 1, c.Y, c.Z)) || !voxels.ContainsKey((c.X - 1, c.Y, c.Z)) ||
+                !voxels.ContainsKey((c.X, c.Y, c.Z + 1)) || !voxels.ContainsKey((c.X, c.Y, c.Z - 1)) || !voxels.ContainsKey((c.X, c.Y - 1, c.Z)));
+            cacheVersion = MeshVersion;
+        }
+
+        /// <summary>Gravity, water and righting. They act on every awake body, so unlike AddForce they must not wake it.</summary>
+        internal void AddAmbientForce(Vec3d worldForce, Vec3d worldPoint = null)
+        {
+            AccumulatedForce.Add(worldForce);
+            if (worldPoint != null) AccumulatedTorque.Add(Cross(worldPoint - Position, worldForce));
+        }
 
         public Vec3d AccumulatedForce { get; } = new();
         public Vec3d AccumulatedTorque { get; } = new();
@@ -94,6 +186,13 @@ namespace AtlasCore.Physics
             if (changed) MeshVersion++;
         }
 
+        /// <summary>Kilograms per cubic metre for blocks that do not say what their material weighs (the game then says 9999).</summary>
+        static double Usual(EnumBlockMaterial m) => m switch
+        {
+            EnumBlockMaterial.Wood => 600, EnumBlockMaterial.Stone or EnumBlockMaterial.Ceramic or EnumBlockMaterial.Brick or EnumBlockMaterial.Ore => 2500, EnumBlockMaterial.Metal => 7800, EnumBlockMaterial.Glass => 2500,
+            EnumBlockMaterial.Cloth or EnumBlockMaterial.Leaves or EnumBlockMaterial.Plant => 150, EnumBlockMaterial.Soil or EnumBlockMaterial.Sand or EnumBlockMaterial.Gravel => 1500, EnumBlockMaterial.Ice => 920, EnumBlockMaterial.Snow => 200, _ => 600
+        };
+
         bool ResolveCell(VoxelCell cell)
         {
             if (world == null || string.IsNullOrEmpty(cell.BlockCode)) return false;
@@ -101,7 +200,20 @@ namespace AtlasCore.Physics
             if (b == null || b.Id == 0) return false;
             bool idChanged = cell.ResolvedBlockId != b.Id;
             cell.ResolvedBlockId = b.Id;
-            cell.CellMassKg = System.Math.Clamp(System.Math.Max(b.MaterialDensity, 250), 250, 8000);
+            var at = b.Attributes;
+            cell.Boxes = b.CollisionBoxes ?? System.Array.Empty<Cuboidf>();
+            double fill = 0; bool whole = false;
+            foreach (var x in cell.Boxes)
+            {
+                fill += System.Math.Max(0, x.X2 - x.X1) * System.Math.Max(0, x.Y2 - x.Y1) * System.Math.Max(0, x.Z2 - x.Z1);
+                whole |= x.X1 < .01f && x.Y1 < .01f && x.Z1 < .01f && x.X2 > .99f && x.Y2 > .99f && x.Z2 > .99f;
+            }
+            cell.Fill = System.Math.Clamp(fill, 0.03, 1.0);
+            cell.Cloth = at?["atlasCloth"].AsBool(false) == true;
+            cell.Tight = cell.Cloth || whole && b.BlockMaterial != EnumBlockMaterial.Leaves && at?["atlasLeaky"].AsBool(false) != true;
+            // What a cubic metre of its material weighs, for the part of the cell it fills, unless the block says what it weighs.
+            double own = at?["atlasMass"].AsDouble(0) ?? 0;
+            cell.CellMassKg = own > 0 ? own : System.Math.Clamp(b.MaterialDensity is > 0 and < 9000 ? b.MaterialDensity : Usual(b.BlockMaterial), 20, 8000) * cell.Fill;
             return idChanged;
         }
 
@@ -132,7 +244,7 @@ namespace AtlasCore.Physics
                     BlockCode = c.BlockCode,
                     ResolvedBlockId = c.ResolvedBlockId,
                     BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
-                    CellMassKg = c.CellMassKg
+                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Boxes = c.Boxes
                 };
                 return true;
             }
@@ -151,7 +263,7 @@ namespace AtlasCore.Physics
                         BlockCode = c.BlockCode,
                         ResolvedBlockId = c.ResolvedBlockId,
                         BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
-                        CellMassKg = c.CellMassKg
+                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Boxes = c.Boxes
                     });
                 }
                 return list;
@@ -184,6 +296,23 @@ namespace AtlasCore.Physics
             MeshVersion++;
             Wake();
             return true;
+        }
+
+        /// <summary>Many blocks at once: weight and shape are worked out a single time.</summary>
+        internal void SetBlocks(IEnumerable<(int X, int Y, int Z, string Code)> blocks)
+        {
+            lock (gate)
+            {
+                foreach (var (x, y, z, code) in blocks)
+                {
+                    var cell = new VoxelCell { X = x, Y = y, Z = z, BlockCode = code };
+                    ResolveCell(cell);
+                    voxels[(x, y, z)] = cell;
+                }
+                RecomputeMassPropertiesLocked();
+            }
+            Version++;
+            MeshVersion++;
         }
 
         public byte[] GetBlockEntityData(int lx, int ly, int lz)
@@ -242,7 +371,7 @@ namespace AtlasCore.Physics
             LocalMin = new Vec3d(minX, minY, minZ);
             LocalMax = new Vec3d(maxX, maxY, maxZ);
 
-            double ix = 0.0, iy = 0.0, iz = 0.0;
+            double ix = 0.0, iy = 0.0, iz = 0.0, xy = 0.0, xz = 0.0, yz = 0.0;
             double maxR = 1.0;
             foreach (var c in voxels.Values)
             {
@@ -253,12 +382,31 @@ namespace AtlasCore.Physics
                 ix += m * (dy * dy + dz * dz + 1.0 / 6.0);
                 iy += m * (dx * dx + dz * dz + 1.0 / 6.0);
                 iz += m * (dx * dx + dy * dy + 1.0 / 6.0);
+                xy -= m * dx * dy; xz -= m * dx * dz; yz -= m * dy * dz;
                 double r = System.Math.Sqrt(dx * dx + dy * dy + dz * dz) + 0.9;
                 if (r > maxR) maxR = r;
             }
             InertiaDiag = new Vec3d(System.Math.Max(ix, Mass * 0.4), System.Math.Max(iy, Mass * 0.4), System.Math.Max(iz, Mass * 0.4));
             BoundingRadius = maxR;
+            // The full inertia tensor, inverted once.
+            double a = InertiaDiag.X, b = InertiaDiag.Y, g = InertiaDiag.Z;
+            double c00 = b * g - yz * yz, c01 = xz * yz - xy * g, c02 = xy * yz - xz * b;
+            double det = a * c00 + xy * c01 + xz * c02;
+            if (!(det > 1e-6 * a * b * g)) { inv = new[] { 1 / a, 1 / b, 1 / g, 0, 0, 0 }; return; }
+            inv = new[] { c00 / det, (a * g - xz * xz) / det, (a * b - xy * xy) / det, c01 / det, c02 / det, (xy * xz - a * yz) / det };
         }
+
+        double[] inv = { 1e-3, 1e-3, 1e-3, 0, 0, 0 };        // xx yy zz xy xz yz
+        /// <summary>How a turning push (world, newton metres) changes its spin.</summary>
+        internal Vec3d Spin(Vec3d torque)
+        {
+            var t = RotationQuat.UnrotateVector(torque);
+            return RotationQuat.RotateVector(new Vec3d(inv[0] * t.X + inv[3] * t.Y + inv[4] * t.Z, inv[3] * t.X + inv[1] * t.Y + inv[5] * t.Z, inv[4] * t.X + inv[5] * t.Y + inv[2] * t.Z));
+        }
+
+        public Vec3d VelocityAt(Vec3d p) => LinearVelocity + Cross(AngularVelocity, p - Position);
+        public Vec3d DirectionToWorld(Vec3d l) => RotationQuat.RotateVector(l);
+        public Vec3d DirectionToLocal(Vec3d w) => RotationQuat.UnrotateVector(w);
 
         public void AddForce(Vec3d worldForce, Vec3d worldPoint = null)
         {
@@ -281,9 +429,7 @@ namespace AtlasCore.Physics
             {
                 var r = worldPoint - Position;
                 var torq = Cross(r, worldImpulse);
-                var localT = RotationQuat.UnrotateVector(torq);
-                var localAngImp = new Vec3d(localT.X / InertiaDiag.X, localT.Y / InertiaDiag.Y, localT.Z / InertiaDiag.Z);
-                AngularVelocity.Add(RotationQuat.RotateVector(localAngImp));
+                AngularVelocity.Add(Spin(torq));
             }
         }
 
@@ -311,6 +457,9 @@ namespace AtlasCore.Physics
             var rel = localPos - LocalCenterOfMass;
             return PrevPosition + PrevRotationQuat.RotateVector(rel);
         }
+
+        public Vec3d PrevWorldToLocal(Vec3d worldPos) =>
+            PrevRotationQuat.UnrotateVector(worldPos - PrevPosition) + LocalCenterOfMass;
 
         public Vec3d WorldToLocal(Vec3d worldPos)
         {
