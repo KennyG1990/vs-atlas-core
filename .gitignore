@@ -1,0 +1,7 @@
+bin/
+obj/
+run/
+dist/*.tmp
+.vs/
+.vscode/
+*.user
