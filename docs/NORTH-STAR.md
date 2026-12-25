@@ -11,6 +11,7 @@
   - [Technical](design/technical.md): engine work and unproven assumptions
   - [Impact](design/impact.md): effects on the rest of the game, balance limits and links to other mods
   - **[One physics mod](design/one-physics.md): the shared rules, the order of work and how to test them**
+  - Planned: [ropes you can climb, also from a moving ship](design/ropes.md), as a small mod of its own
 - **All seven mods:** [mod portfolio](mod-portfolio.md)
 - **[Three mods instead of seven](three-mods.md): a proposal for which mods to build**
 - **GitHub Project Board:** [Project 70 (`vs-atlas-core`)](https://github.com/users/KennyG1990/projects/70)
