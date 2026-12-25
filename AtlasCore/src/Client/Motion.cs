@@ -20,7 +20,7 @@ namespace AtlasCore.Client
     /// </summary>
     internal sealed class Motion : IDisposable
     {
-        const double Behind = 0.1;
+        const double Behind = 0.1, Ahead = 0.5, Mend = 0.6;      // seconds: played back late, guessed on when messages stay out, taken to correct a wrong guess
 
         struct Pose { public double T; public Vec3d At, V, W; public QuaternionD Rot; }
 
@@ -29,15 +29,21 @@ namespace AtlasCore.Client
             public readonly List<Pose> Poses = new();
             public readonly Dictionary<string, (float From, float To, double T0, double T1)> Signals = new();
             public readonly Dictionary<long, List<(double T, Vec3d L)>> Riders = new();
+            public readonly Dictionary<long, Vec3d> Shown = new();
+            /// <summary>The last guess, and how far the ship is still drawn from where the server has it.</summary>
+            public Pose? Guess; public Vec3d OffAt = new(); public QuaternionD OffRot = QuaternionD.Identity; public double OffSince = double.NegativeInfinity;
         }
 
         readonly ICoreClientAPI capi;
         readonly IClientNetworkChannel net;
         readonly Dictionary<Guid, Track> tracks = new();
-        double now, play = double.NaN, newest = double.NegativeInfinity, newestAt, drift;
+        double play = double.NaN, newest = double.NegativeInfinity, newestAt, drift;
+        /// <summary>Real time. Adding up frame times would take messages that waited out a frozen frame for fresh ones, and run ahead of them.</summary>
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        double now => clock.Elapsed.TotalSeconds;
         FieldInfo cameraFrom, physicsFrom;
         object camera;
-        double sendIn, sinceContact; long lastContact;
+        double sendIn, sinceContact; long lastContact; bool saidAboard;
 
         public Motion(ICoreClientAPI capi, IClientNetworkChannel net)
         {
@@ -47,7 +53,7 @@ namespace AtlasCore.Client
         }
 
         sealed class Early : IRenderer { readonly Motion m; public Early(Motion m) => this.m = m; public double RenderOrder => -0.5; public int RenderRange => 9999; public void OnRenderFrame(float dt, EnumRenderStage s) => m.Frame(dt); public void Dispose() { } }
-        sealed class Late : IRenderer { readonly Motion m; public Late(Motion m) => this.m = m; public double RenderOrder => 0.9; public int RenderRange => 9999; public void OnRenderFrame(float dt, EnumRenderStage s) => m.PlaceRiders(); public void Dispose() { } }
+        sealed class Late : IRenderer { readonly Motion m; public Late(Motion m) => this.m = m; public double RenderOrder => 0.9; public int RenderRange => 9999; public void OnRenderFrame(float dt, EnumRenderStage s) => m.PlaceRiders(dt); public void Dispose() { } }
 
         static Vec3d OriginOf(SubGridBody b) => b.LocalToWorld(new Vec3d());
 
@@ -76,7 +82,7 @@ namespace AtlasCore.Client
                         list.Add((pkt.Time, new Vec3d(r.X, r.Y, r.Z)));
                         if (list.Count > 12) list.RemoveAt(0);
                     }
-                foreach (var gone in new List<long>(t.Riders.Keys)) if (!aboard.Contains(gone)) t.Riders.Remove(gone);
+                foreach (var gone in new List<long>(t.Riders.Keys)) if (!aboard.Contains(gone)) { t.Riders.Remove(gone); t.Shown.Remove(gone); }
             }
         }
 
@@ -84,15 +90,14 @@ namespace AtlasCore.Client
 
         void Frame(float dt)
         {
-            now += dt;
             sinceContact += System.Math.Min(dt, 1 / 30f);              // a frame that hangs for half a second must not throw anyone overboard
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
             if (reg == null || capi.World?.Player?.Entity == null) return;
             foreach (var gone in new List<Guid>(tracks.Keys)) if (!reg.Bodies.ContainsKey(gone)) tracks.Remove(gone);
             if (newest > double.NegativeInfinity)
             {
-                double want = newest + System.Math.Min(now - newestAt, 0.25) - Behind;
-                if (double.IsNaN(play) || System.Math.Abs(want - play) > 0.6) { play = want; drift = 0; }
+                double want = newest + System.Math.Min(now - newestAt, Ahead) - Behind;
+                if (double.IsNaN(play) || System.Math.Abs(want - play) > 0.6) { play = want; drift = 0; foreach (var t in tracks.Values) (t.Guess, t.OffSince) = (null, double.NegativeInfinity); }
                 else
                 {
                     // Messages arrive unevenly. Follow their average, by running at most a few percent fast or slow.
@@ -118,20 +123,16 @@ namespace AtlasCore.Client
         {
             var l = t.Poses;
             while (l.Count > 2 && l[1].T <= play) l.RemoveAt(0);
-            var a = l[0]; Vec3d at, v; QuaternionD rot; Vec3d w;
+            var a = l[0]; Vec3d at, v; QuaternionD rot; Vec3d w; Pose? guess = null;
             if (l.Count == 1 || play <= a.T)
             {
-                double ahead = System.Math.Clamp(play - a.T, 0, 0.25);
-                (at, v, w, rot) = (a.At + a.V * ahead, a.V, a.W, a.Rot.IntegrateAngularVelocity(a.W, ahead));
+                (at, v, w, rot) = On(a, play);
+                if (play > a.T) guess = a;
             }
             else
             {
                 var b = l[1]; double h = b.T - a.T, s = (play - a.T) / h;
-                if (s > 1)                                    // the next message is late: carry on as it was going, a quarter of a second at most
-                {
-                    double ahead = System.Math.Min(play - b.T, 0.25);
-                    (at, v, w, rot) = (b.At + b.V * ahead, b.V, b.W, b.Rot.IntegrateAngularVelocity(b.W, ahead));
-                }
+                if (s > 1) { (at, v, w, rot) = On(b, play); guess = b; }          // the next message is late: carry on as it was going, for a while
                 else if (a.At.SquareDistanceTo(b.At) > 64) (at, v, w, rot) = (b.At, b.V, b.W, b.Rot);
                 else
                 {
@@ -141,10 +142,30 @@ namespace AtlasCore.Client
                     rot = QuaternionD.Slerp(a.Rot, b.Rot, s);
                 }
             }
+            // The late message is here and the ship went another way than guessed: bring it over gently.
+            if (t.Guess is { } old && old.T != guess?.T)
+            {
+                var (thought, _, _, facing) = On(old, play); var (offAt, offRot) = Off(t);
+                if (thought.SquareDistanceTo(at) < 64) (t.OffAt, t.OffRot, t.OffSince) = (offAt + thought - at, QuaternionD.Multiply(offRot, QuaternionD.Multiply(facing, rot.Conjugate())), now);
+            }
+            t.Guess = guess;
+            if (now - t.OffSince < Mend) { var (offAt, offRot) = Off(t); at += offAt; rot = QuaternionD.Multiply(offRot, rot).Normalized(); }
             body.RotationQuat = rot;
             body.Position = at + rot.RotateVector(body.LocalCenterOfMass);      // poses give the corner of block 0,0,0: that never moves when blocks are added
             body.AngularVelocity = w;
             body.LinearVelocity = v + SubGridBody.Cross(w, body.Position - at);
+        }
+
+        static (Vec3d At, Vec3d V, Vec3d W, QuaternionD Rot) On(Pose p, double play)
+        {
+            double ahead = System.Math.Clamp(play - p.T, 0, Ahead);
+            return (p.At + p.V * ahead, p.V, p.W, p.Rot.IntegrateAngularVelocity(p.W, ahead));
+        }
+
+        (Vec3d, QuaternionD) Off(Track t)
+        {
+            double s = System.Math.Clamp((now - t.OffSince) / Mend, 0, 1), left = 1 - s * s * (3 - 2 * s);
+            return (t.OffAt * left, QuaternionD.Slerp(QuaternionD.Identity, t.OffRot, left));
         }
 
         /// <summary>The player's position is kept in three places: the entity, its physics and the camera. All three move with the deck.</summary>
@@ -157,7 +178,7 @@ namespace AtlasCore.Client
             var inv = QuaternionD.Multiply(body.RotationQuat, wasRot.Conjugate());
             Vec3d Move(Vec3d p) => body.Position + inv.RotateVector(p - wasAt);
             var from = me.Pos.XYZ; var to = Move(from);
-            if (from.SquareDistanceTo(to) > 25) return;
+            if (from.SquareDistanceTo(to) > 100 * 100) return;        // a game that froze for seconds finds its ship far ahead: whoever stood on it is still aboard
             Find();
             if (physicsFrom != null && me.GetBehavior<EntityBehaviorPlayerPhysics>() is { } phys && physicsFrom.GetValue(phys) is Vec3d p1) p1.Set(Move(p1));
             if (cameraFrom?.GetValue(camera) is Vec3d p2) p2.Set(Move(p2));
@@ -192,14 +213,20 @@ namespace AtlasCore.Client
             if ((sendIn -= dt) > 0) return;
             sendIn = 0.05;
             var me = capi.World.Player.Entity;
-            if (!reg.EntityCarriers.TryGetValue(me.EntityId, out var c) || !reg.Bodies.TryGetValue(c.BodyId, out var body)) return;
+            if (!reg.EntityCarriers.TryGetValue(me.EntityId, out var c) || !reg.Bodies.TryGetValue(c.BodyId, out var body))
+            {
+                if (saidAboard) net.SendPacket(new AtlasAboardPacket());
+                saidAboard = false;
+                return;
+            }
+            saidAboard = true;
             var l = body.WorldToLocal(me.Pos.XYZ);
             net.SendPacket(new AtlasAboardPacket { BodyId = body.Id.ToString("N"), X = (float)l.X, Y = (float)l.Y, Z = (float)l.Z });
         }
 
         // ------------------------------------------------------------ after the game has placed everyone else
 
-        void PlaceRiders()
+        void PlaceRiders(float dt)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
             if (reg == null || double.IsNaN(play)) return;
@@ -213,6 +240,9 @@ namespace AtlasCore.Client
                     int i = l.Count - 1;
                     while (i > 0 && l[i - 1].T > play) i--;
                     var at = i == 0 ? l[0].L : SubGridBody.Lerp(l[i - 1].L, l[i].L, System.Math.Clamp((play - l[i - 1].T) / (l[i].T - l[i - 1].T), 0, 1));
+                    // Late news makes somebody hop across the deck. Let them hurry there instead, faster than anyone walks.
+                    if (t.Shown.TryGetValue(eid, out var shown) && System.Math.Sqrt(shown.SquareDistanceTo(at)) is var gap && gap < 4 && gap > dt * (10 + 5 * gap)) at = SubGridBody.Lerp(shown, at, dt * (10 + 5 * gap) / gap);
+                    t.Shown[eid] = at;
                     var w = body.LocalToWorld(at);
                     e.Pos.SetPos(w.X, w.Y, w.Z);
                 }

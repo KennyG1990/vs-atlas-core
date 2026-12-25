@@ -48,6 +48,8 @@ namespace AtlasCore.Net
         [ProtoMember(20)] public double[] BagCelsius;
         [ProtoMember(21)] public double[] BasinWater;
         [ProtoMember(22)] public Dictionary<string, float> Signals;
+        /// <summary>Where its blocks stand while it moves, counted from 1.</summary>
+        [ProtoMember(23)] public int Berth;
     }
 
     [ProtoContract]
@@ -113,7 +115,7 @@ namespace AtlasCore.Net
         [ProtoMember(4)] public float Z;
     }
 
-    /// <summary>A player's own game says where on the deck they stand: it alone knows exactly.</summary>
+    /// <summary>A player's own game says where on the deck they stand: it alone knows exactly. Without a body: they have left it.</summary>
     [ProtoContract]
     public sealed class AtlasAboardPacket
     {
@@ -151,15 +153,14 @@ namespace AtlasCore.Net
         [ProtoMember(1)] public string BodyId;
     }
 
+    /// <summary>Blocks that came, went or turned into others on a body that is known already. A cell without a code is empty now.</summary>
     [ProtoContract]
-    public sealed class AtlasClientActionPacket
+    public sealed class AtlasCellsPacket
     {
-        [ProtoMember(1)] public string Action;
-        [ProtoMember(2)] public string BodyId;
-        [ProtoMember(3)] public int Lx;
-        [ProtoMember(4)] public int Ly;
-        [ProtoMember(5)] public int Lz;
-        [ProtoMember(6)] public string BlockCode;
+        [ProtoMember(1)] public string BodyId;
+        [ProtoMember(2)] public int Berth;
+        [ProtoMember(3)] public List<AtlasVoxelDto> Cells = new();
+        [ProtoMember(4)] public List<AtlasTagDto> Tags = new();
     }
 
     public static class AtlasPackets
@@ -172,7 +173,7 @@ namespace AtlasCore.Net
             ch.RegisterMessageType<AtlasPoseBatchPacket>();
             ch.RegisterMessageType<AtlasBodyDeltaPacket>();
             ch.RegisterMessageType<AtlasBodyRemovePacket>();
-            ch.RegisterMessageType<AtlasClientActionPacket>();
+            ch.RegisterMessageType<AtlasCellsPacket>();
             ch.RegisterMessageType<AtlasAboardPacket>();
         }
     }

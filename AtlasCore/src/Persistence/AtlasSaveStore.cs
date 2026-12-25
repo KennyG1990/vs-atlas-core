@@ -43,7 +43,8 @@ namespace AtlasCore.Persistence
                 Ay = body.AngularVelocity.Y,
                 Az = body.AngularVelocity.Z,
                 Anchored = body.IsAnchored,
-                Sleeping = body.IsSleeping
+                Sleeping = body.IsSleeping,
+                Berth = body.Berth
             };
             foreach (var c in body.SnapshotCells())
             {

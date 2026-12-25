@@ -148,6 +148,8 @@ namespace AtlasCore.Api
         IEnumerable<GridPart> CreateParts(ICoreClientAPI capi, IGridView grid, int x, int y, int z);
         /// <summary>True when the parts are all there is to see of the block.</summary>
         bool ReplacesBlock => false;
+        /// <summary>True when the parts depend on more of the body than the blocks right next to this one, like a balloon with ropes down to the hull.</summary>
+        bool WholeBody => false;
     }
 
     /// <summary>Moving parts for blocks of the game itself, such as its axles and gears.</summary>
@@ -194,6 +196,18 @@ namespace AtlasCore.Api
     public interface IAtlasPhysicsApi
     {
         ISubGridBody GetBody(Guid id);
+        /// <summary>
+        /// Where on a body somebody stands, in the body's own space, or null when they are not aboard. Ask this instead of turning their world position
+        /// into a place on deck: on a slow line, or while their game hangs, that position trails behind a body that moves.
+        /// </summary>
+        Vec3d WhereAboard(long entityId, Guid bodyId);
+        /// <summary>
+        /// While a body moves, its blocks stand in the game's hidden dimension, where the game runs them like any others. A click on one, or a block entity's own position, is a place there.
+        /// This says which body that is and which of its cells.
+        /// </summary>
+        bool TryFindAboard(BlockPos pos, out ISubGridBody body, out BlockPos cell);
+        /// <summary>The other way round: where the block of this cell stands, to ask the game's block accessor about it. Null while the body has no such place yet.</summary>
+        BlockPos LivePos(Guid bodyId, int x, int y, int z);
         IReadOnlyList<ISubGridBody> GetAllBodies();
         ISubGridBody CreateBody(string name, Vec3d worldOrigin);
         ISubGridBody AssembleFromWorld(string name, BlockPos seedPos, int maxRadius = 8);

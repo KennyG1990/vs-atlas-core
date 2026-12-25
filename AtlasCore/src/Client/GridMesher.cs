@@ -1,69 +1,218 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AtlasCore.Api;
 using AtlasCore.Physics;
+using AtlasCore.Runtime;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 using Vintagestory.API.Datastructures;
 using Vintagestory.API.MathTools;
+using Vintagestory.GameContent.Mechanics;
 
 namespace AtlasCore.Client
 {
-    /// <summary>Turns a body into one mesh, lit the way the game lights its world: hidden faces left out, corners darkened, daylight fading under decks and awnings.</summary>
-    internal sealed class GridMesher : IGridView
+    /// <summary>
+    /// What a body looks like, lit the way the game lights its world: hidden faces left out, corners darkened, daylight fading under decks and awnings.
+    /// It is kept in pieces of eight blocks a side, so that a chest or a plank that changes costs only the drawing around it.
+    /// </summary>
+    internal sealed class GridMesher : IGridView, IDisposable
     {
+        const int Side = 8, MostLamps = 12;
+        const double Budget = 5;                                    // milliseconds a frame, for what can wait a frame
+
+        public sealed class Lamp : IPointLight { public Vec3f Color { get; init; } public Vec3d Pos { get; } = new(); public Vec3d Local; }
+        sealed class Section { public MultiTextureMeshRef Mesh; public List<(Vec3d At, Vec3f Colour)> Lights = new(); }
+
         readonly ICoreClientAPI capi;
         readonly SubGridBody body;
-        readonly Dictionary<(int, int, int), Block> blocks = new();
-        readonly HashSet<(int, int, int)> dark = new();
-        float[] sun; int x0, y0, z0, nx, ny, nz;
+        readonly Dictionary<(int X, int Y, int Z), Section> sections = new();
+        readonly HashSet<(int, int, int)> urgent = new(), later = new();
+        readonly Dictionary<(int X, int Y, int Z), List<GridPart>> parts = new();
+        Dictionary<(int, int, int), Block> blocks = new();
+        Dictionary<(int, int, int), VoxelCell> cells = new();
+        HashSet<(int, int, int)> dark = new();
+        Daylight day;
+        long seen = -1; double wholeIn = -1;
 
+        public SubGridBody Of => body;
         public ISubGridBody Body => body;
-        public MeshData Mesh;
-        public readonly List<GridPart> Parts = new();
-        public readonly List<(Vec3d At, Vec3f Colour)> Lights = new();
+        public readonly List<Lamp> Lamps = new();
+        public readonly Dictionary<GridPart, Lamp> PartLamps = new();
+        public IEnumerable<GridPart> Parts => parts.Values.SelectMany(p => p);
+        public IEnumerable<MultiTextureMeshRef> Meshes => sections.Values.Select(s => s.Mesh);
 
         public Block GetBlock(int x, int y, int z) => blocks.TryGetValue((x, y, z), out var b) ? b : capi.World.Blocks[0];
 
-        public GridMesher(ICoreClientAPI capi, SubGridBody body)
+        public GridMesher(ICoreClientAPI capi, SubGridBody body) => (this.capi, this.body) = (capi, body);
+
+        static (int, int, int) Key(int x, int y, int z) => (x >> 3, y >> 3, z >> 3);
+
+        static void Around(HashSet<(int, int, int)> set, int x, int y, int z)
         {
-            (this.capi, this.body) = (capi, body);
-            var cells = body.SnapshotCells();
-            foreach (var c in cells)
+            for (int i = 0; i < 8; i++) set.Add(Key(x + (i & 1) * 2 - 1, y + (i >> 1 & 1) * 2 - 1, z + (i >> 2) * 2 - 1));
+        }
+
+        /// <summary>These cells look different although their blocks are the same: a lid opened, a fire burned down.</summary>
+        public void Redraw(IEnumerable<(int X, int Y, int Z)> changed) { foreach (var (x, y, z) in changed) urgent.Add(Key(x, y, z)); }
+
+        /// <summary>Once a frame. The first time everything is made at once, later only what changed.</summary>
+        public void Refresh(float dt)
+        {
+            if (seen != body.MeshVersion) Compare();
+            if (wholeIn >= 0 && (wholeIn -= dt) < 0)
+            {
+                foreach (var k in parts.Keys.Where(k => GridLooks.Of(GetBlock(k.X, k.Y, k.Z)) is not { WholeBody: false }).ToList()) Drop(k);
+                foreach (var (k, b) in blocks) if (GridLooks.Of(b) is { WholeBody: true } maker) Make(k, b, maker);
+            }
+            if (urgent.Count + later.Count == 0) return;
+            var clock = System.Diagnostics.Stopwatch.StartNew(); bool all = sections.Count == 0, lamps = false;
+            foreach (var set in new[] { urgent, later })
+                foreach (var key in set.ToList())
+                {
+                    if (!all && clock.Elapsed.TotalMilliseconds > Budget) return;
+                    set.Remove(key);
+                    later.Remove(key);
+                    lamps |= Build(key);
+                }
+            if (lamps) Light();
+        }
+
+        /// <summary>Nothing that changed is still waiting to be drawn.</summary>
+        public bool UpToDate => urgent.Count == 0 && seen == body.MeshVersion;
+
+        void Compare()
+        {
+            bool first = seen < 0;
+            seen = body.MeshVersion;
+            var (wasBlocks, wasDark, wasDay) = (blocks, dark, day);
+            (blocks, dark, cells) = (new(), new(), new());
+            foreach (var c in body.LiveCells())
             {
                 if (c.ResolvedBlockId <= 0) continue;
-                blocks[(c.X, c.Y, c.Z)] = capi.World.Blocks[c.ResolvedBlockId];
-                if (c.Tight) dark.Add((c.X, c.Y, c.Z));
+                var k = (c.X, c.Y, c.Z);
+                blocks[k] = capi.World.Blocks[c.ResolvedBlockId];
+                cells[k] = c;
+                if (c.Tight) dark.Add(k);
             }
-            Daylight();
-            foreach (var c in cells)
+            if (first)
             {
-                if (!blocks.TryGetValue((c.X, c.Y, c.Z), out var block)) continue;
-                try { One(c, block); }
-                catch (Exception e) { capi.Logger.Warning($"[atlasphysics] could not draw {block.Code} aboard: {e.Message}"); }
+                day = new Daylight(dark, body.LocalMin, body.LocalMax);
+                foreach (var ((x, y, z), b) in blocks)
+                {
+                    urgent.Add(Key(x, y, z));
+                    if (GridLooks.Of(b) is { } maker) Make((x, y, z), b, maker);
+                }
+                return;
+            }
+            var changed = new HashSet<(int X, int Y, int Z)>();
+            foreach (var (k, b) in blocks) if (!wasBlocks.TryGetValue(k, out var old) || old != b) changed.Add(k);
+            foreach (var k in wasBlocks.Keys) if (!blocks.ContainsKey(k)) changed.Add(k);
+            var shade = new HashSet<(int X, int Y, int Z)>(dark); shade.SymmetricExceptWith(wasDark);
+            foreach (var (x, y, z) in changed.Union(shade)) Around(urgent, x, y, z);
+            if (shade.Count > 0)
+            {
+                day = new Daylight(dark, body.LocalMin, body.LocalMax);
+                day.Compare(wasDay, (x, y, z) => Around(later, x, y, z));
+            }
+            if (changed.Count == 0) return;
+            var near = new HashSet<(int X, int Y, int Z)>(changed);
+            foreach (var (x, y, z) in changed) foreach (var f in BlockFacing.ALLFACES) near.Add((x + f.Normali.X, y + f.Normali.Y, z + f.Normali.Z));
+            foreach (var k in near)
+            {
+                bool there = blocks.TryGetValue(k, out var b); var maker = there ? GridLooks.Of(b) : null;
+                if (maker is { WholeBody: true }) continue;
+                if (parts.ContainsKey(k) && !(wasBlocks.TryGetValue(k, out var old) && GridLooks.Of(old) is { WholeBody: true })) Drop(k);
+                if (maker != null) Make(k, b, maker);
+            }
+            wholeIn = .3;                                           // a balloon with all its ropes takes a while to draw. Not again for every single plank
+        }
+
+        void Drop((int, int, int) k)
+        {
+            if (!parts.Remove(k, out var list)) return;
+            foreach (var p in list)
+            {
+                p.Ref?.Dispose();
+                if (PartLamps.Remove(p, out var lamp)) capi.Render.RemovePointLight(lamp);
             }
         }
 
-        void One(VoxelCell c, Block block)
+        void Make((int X, int Y, int Z) k, Block block, IGridParts maker)
         {
-            var maker = GridLooks.Of(block);
-            if (maker != null)
-                foreach (var p in maker.CreateParts(capi, this, c.X, c.Y, c.Z))
+            Drop(k);
+            var list = new List<GridPart>();
+            try
+            {
+                foreach (var p in maker.CreateParts(capi, this, k.X, k.Y, k.Z))
                 {
                     if (p.Mesh == null || p.Mesh.VerticesCount == 0) continue;
                     Shade(p.Mesh, false, p.OpenAir);
-                    Parts.Add(p);
+                    p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh);
+                    list.Add(p);
                 }
-            if (maker?.ReplacesBlock == true) return;
-            var mesh = Own(c, block) ?? capi.TesselatorManager.GetDefaultBlockMesh(block);
+            }
+            catch (Exception e) { capi.Logger.Warning($"[atlasphysics] could not draw the moving parts of {block.Code} aboard: {e.Message}"); }
+            if (list.Count > 0) parts[k] = list;
+        }
+
+        bool Build((int X, int Y, int Z) key)
+        {
+            MeshData whole = null; var made = new Section();
+            for (int y = key.Y * Side; y < key.Y * Side + Side; y++)
+                for (int z = key.Z * Side; z < key.Z * Side + Side; z++)
+                    for (int x = key.X * Side; x < key.X * Side + Side; x++)
+                    {
+                        if (!cells.TryGetValue((x, y, z), out var c)) continue;
+                        var block = blocks[(x, y, z)];
+                        try { One(c, block, ref whole, made.Lights); }
+                        catch (Exception e) { capi.Logger.Warning($"[atlasphysics] could not draw {block.Code} aboard: {e.Message}"); }
+                    }
+            if (whole is { VerticesCount: > 0 }) made.Mesh = capi.Render.UploadMultiTextureMesh(whole);
+            sections.Remove(key, out var old);
+            old?.Mesh?.Dispose();
+            if (made.Mesh != null || made.Lights.Count > 0) sections[key] = made;
+            return made.Lights.Count > 0 || old?.Lights.Count > 0;
+        }
+
+        void Light()
+        {
+            foreach (var l in Lamps) capi.Render.RemovePointLight(l);
+            Lamps.Clear();
+            foreach (var (at, colour) in sections.Values.SelectMany(s => s.Lights).Take(MostLamps))
+            {
+                var l = new Lamp { Color = colour, Local = at };
+                l.Pos.Set(body.LocalToWorld(at));
+                Lamps.Add(l);
+                capi.Render.AddPointLight(l);
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (var s in sections.Values) s.Mesh?.Dispose();
+            foreach (var k in parts.Keys.ToList()) Drop(k);
+            foreach (var l in Lamps) capi.Render.RemovePointLight(l);
+            sections.Clear(); Lamps.Clear();
+        }
+
+        // ------------------------------------------------------------ one block
+
+        void One(VoxelCell c, Block block, ref MeshData whole, List<(Vec3d, Vec3f)> lights)
+        {
+            if (GridLooks.Of(block)?.ReplacesBlock == true) return;
+            var pos = body.Berth == 0 ? null : Berths.Pos(body.Berth, c.X, c.Y, c.Z);
+            var live = pos == null || block.EntityClass == null ? null : capi.World.BlockAccessor.GetBlockEntity(pos);
+            if (!Own(c, block, live, out var mesh)) mesh = capi.TesselatorManager.GetDefaultBlockMesh(block);
             mesh = mesh?.Clone() ?? new MeshData(true);
             if (block is IGridMeshed shaped) shaped.OnGridMesh(this, c.X, c.Y, c.Z, ref mesh);
-            var hsv = block.LightHsv;
+            byte[] hsv = block.LightHsv;
+            if (live != null) try { hsv = block.GetLightHsv(capi.World.BlockAccessor, pos) ?? hsv; } catch { }
             if (hsv[2] > 0)
             {
                 int rgb = ColorUtil.HsvToRgb(hsv[0] * 4, hsv[1] * 32 > 255 ? 255 : hsv[1] * 32, 255);
                 float k = hsv[2] / 1.6f / 255f;
-                Lights.Add((new Vec3d(c.X + .5, c.Y + .5, c.Z + .5), new Vec3f((rgb >> 16 & 255) * k, (rgb >> 8 & 255) * k, (rgb & 255) * k)));
+                lights.Add((new Vec3d(c.X + .5, c.Y + .5, c.Z + .5), new Vec3f((rgb >> 16 & 255) * k, (rgb >> 8 & 255) * k, (rgb & 255) * k)));
             }
             if (mesh == null || mesh.VerticesCount == 0) return;
 
@@ -84,32 +233,45 @@ namespace AtlasCore.Client
             for (int q = 0; q < keep.Length - 1; q++) keep[q] = !Hidden(q);
             mesh.Translate(c.X, c.Y, c.Z);
             Shade(mesh, true);
-            Mesh ??= mesh.EmptyClone();
-            Mesh.AddMeshData(mesh, q => q >= keep.Length || keep[q]);
+            whole ??= mesh.EmptyClone();
+            whole.AddMeshData(mesh, q => q >= keep.Length || keep[q]);
         }
 
-        /// <summary>Blocks that keep their looks in their own data (chiselled blocks, chests, signs) are asked to draw themselves.</summary>
-        MeshData Own(VoxelCell c, Block block)
+        /// <summary>
+        /// Blocks that keep their looks in their own data (chiselled blocks, chests, signs) are asked to draw themselves: the one standing in the berth, or before it has arrived here,
+        /// one made from what is known of it. False when the block looks like any other of its kind.
+        /// </summary>
+        bool Own(VoxelCell c, Block block, BlockEntity be, out MeshData mesh)
         {
-            if (c.BlockEntityNbt == null || block.EntityClass == null) return null;
+            mesh = null;
+            if (block.EntityClass == null || be == null && c.BlockEntityNbt == null) return false;
             var got = new Collector();
             try
             {
-                var be = capi.ClassRegistry.CreateBlockEntity(block.EntityClass);
-                be.Pos = new BlockPos((int)body.Position.X, (int)System.Math.Clamp(body.Position.Y, 1, 200), (int)body.Position.Z, 0);
-                be.Block = block;
-                be.CreateBehaviors(block, capi.World);
-                be.Api = capi;
-                foreach (var b in be.Behaviors) b.Api = capi;
-                var tree = new TreeAttribute();
-                tree.FromBytes(c.BlockEntityNbt);
-                be.FromTreeAttributes(tree, capi.World);
+                if (be == null)
+                {
+                    be = capi.ClassRegistry.CreateBlockEntity(block.EntityClass);
+                    be.Pos = new BlockPos((int)body.Position.X, (int)System.Math.Clamp(body.Position.Y, 1, 200), (int)body.Position.Z, 0);
+                    be.Block = block;
+                    be.CreateBehaviors(block, capi.World);
+                    be.Api = capi;
+                    foreach (var b in be.Behaviors) b.Api = capi;
+                    var tree = new TreeAttribute();
+                    tree.FromBytes(c.BlockEntityNbt);
+                    be.FromTreeAttributes(tree, capi.World);
+                }
+                else c.BlockEntityNbt = null;                       // from here on the block itself knows better
                 bool instead = be.OnTesselation(got, capi.Tesselator);
-                if (got.Mesh == null) return null;
-                if (!instead && capi.TesselatorManager.GetDefaultBlockMesh(block) is { VerticesCount: > 0 } usual) got.AddMeshData(usual, 1);
+                mesh = got.Mesh;
+                // The game draws its axles and gears apart, all at once, but not here. A chest that draws nothing is drawing its lid.
+                if (instead && mesh == null && be.GetBehavior<BEBehaviorMPBase>() != null) return false;
+                if (instead) return mesh != null || be.Pos.dimension == Berths.Dim;
+                if (mesh == null) return false;
+                if (capi.TesselatorManager.GetDefaultBlockMesh(block) is { VerticesCount: > 0 } usual) got.AddMeshData(usual, 1);
+                mesh = got.Mesh;
+                return true;
             }
-            catch { }
-            return got.Mesh;
+            catch { return mesh != null; }
         }
 
         sealed class Collector : ITerrainMeshPool
@@ -127,47 +289,72 @@ namespace AtlasCore.Client
 
         // ------------------------------------------------------------ light
 
-        void Daylight()
+        sealed class Daylight
         {
-            var lo = body.LocalMin; var hi = body.LocalMax;
-            (x0, y0, z0) = ((int)lo.X - 2, (int)lo.Y - 2, (int)lo.Z - 2);
-            (nx, ny, nz) = ((int)hi.X - x0 + 2, (int)hi.Y - y0 + 2, (int)hi.Z - z0 + 2);
-            sun = new float[nx * ny * nz];
-            var q = new Queue<int>();
-            for (int x = 0; x < nx; x++)
-                for (int z = 0; z < nz; z++)
-                {
-                    bool open = true;
-                    for (int y = ny - 1; y >= 0; y--)
+            readonly float[] sun; readonly int x0, y0, z0, nx, ny, nz;
+
+            public Daylight(HashSet<(int, int, int)> dark, Vec3d lo, Vec3d hi)
+            {
+                (x0, y0, z0) = ((int)lo.X - 2, (int)lo.Y - 2, (int)lo.Z - 2);
+                (nx, ny, nz) = ((int)hi.X - x0 + 2, (int)hi.Y - y0 + 2, (int)hi.Z - z0 + 2);
+                sun = new float[nx * ny * nz];
+                var q = new Queue<int>();
+                for (int x = 0; x < nx; x++)
+                    for (int z = 0; z < nz; z++)
                     {
-                        if (dark.Contains((x + x0, y + y0, z + z0))) { open = false; continue; }
-                        if (!open && x > 0 && z > 0 && x < nx - 1 && z < nz - 1) continue;
-                        int i = (y * nz + z) * nx + x;
-                        sun[i] = 1;
-                        q.Enqueue(i);
+                        bool open = true;
+                        for (int y = ny - 1; y >= 0; y--)
+                        {
+                            if (dark.Contains((x + x0, y + y0, z + z0))) { open = false; continue; }
+                            if (!open && x > 0 && z > 0 && x < nx - 1 && z < nz - 1) continue;
+                            int i = (y * nz + z) * nx + x;
+                            sun[i] = 1;
+                            q.Enqueue(i);
+                        }
+                    }
+                while (q.TryDequeue(out int i))
+                {
+                    float s = sun[i] - .055f;
+                    if (s <= 0) continue;
+                    int x = i % nx, y = i / (nx * nz), z = i / nx % nz;
+                    foreach (var f in BlockFacing.ALLFACES)
+                    {
+                        int a = x + f.Normali.X, b = y + f.Normali.Y, c = z + f.Normali.Z;
+                        if (a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz || dark.Contains((a + x0, b + y0, c + z0))) continue;
+                        int j = (b * nz + c) * nx + a;
+                        if (sun[j] >= s) continue;
+                        sun[j] = s;
+                        q.Enqueue(j);
                     }
                 }
-            while (q.TryDequeue(out int i))
+            }
+
+            public float At(int x, int y, int z)
             {
-                float s = sun[i] - .055f;
-                if (s <= 0) continue;
-                int x = i % nx, y = i / (nx * nz), z = i / nx % nz;
-                foreach (var f in BlockFacing.ALLFACES)
+                int a = x - x0, b = y - y0, c = z - z0;
+                return a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz ? 1 : sun[(b * nz + c) * nx + a];
+            }
+
+            public void Compare(Daylight was, Action<int, int, int> differs)
+            {
+                for (int i = 0; i < sun.Length; i++)
                 {
-                    int a = x + f.Normali.X, b = y + f.Normali.Y, c = z + f.Normali.Z;
-                    if (a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz || dark.Contains((a + x0, b + y0, c + z0))) continue;
-                    int j = (b * nz + c) * nx + a;
-                    if (sun[j] >= s) continue;
-                    sun[j] = s;
-                    q.Enqueue(j);
+                    int x = i % nx + x0, y = i / (nx * nz) + y0, z = i / nx % nz + z0;
+                    if (System.Math.Abs(sun[i] - was.At(x, y, z)) > .01f) differs(x, y, z);
                 }
             }
         }
 
-        float Sun(double x, double y, double z)
+        static double Lit(double sun) => .28 + .72 * System.Math.Pow(sun, 1.3);
+
+        /// <summary>How bright it is at a place aboard, for things that draw themselves there.</summary>
+        public float ShadeAt(Vec3d at)
         {
-            int a = (int)System.Math.Floor(x) - x0, b = (int)System.Math.Floor(y) - y0, c = (int)System.Math.Floor(z) - z0;
-            return a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz ? 1 : sun[(b * nz + c) * nx + a];
+            if (day == null) return 1;
+            int x = (int)System.Math.Floor(at.X), y = (int)System.Math.Floor(at.Y), z = (int)System.Math.Floor(at.Z);
+            float sun = day.At(x, y, z);
+            if (dark.Contains((x, y, z))) foreach (var f in BlockFacing.ALLFACES) sun = System.Math.Max(sun, day.At(x + f.Normali.X, y + f.Normali.Y, z + f.Normali.Z));
+            return (float)Lit(sun);
         }
 
         void Shade(MeshData m, bool corners, bool openAir = false)
@@ -191,10 +378,10 @@ namespace AtlasCore.Client
                 for (int k = 0; k < 4; k++)
                 {
                     double s = (k & 1) * .5 - .25, t = (k >> 1) * .5 - .25;
-                    double px = x + a * .3 + ux * s + wx * t, py = y + b * .3 + uy * s + wy * t, pz = z + c * .3 + uz * s + wz * t;
-                    if (dark.Contains(((int)System.Math.Floor(px), (int)System.Math.Floor(py), (int)System.Math.Floor(pz)))) shut++; else { open++; light += Sun(px, py, pz); }
+                    int px = (int)System.Math.Floor(x + a * .3 + ux * s + wx * t), py = (int)System.Math.Floor(y + b * .3 + uy * s + wy * t), pz = (int)System.Math.Floor(z + c * .3 + uz * s + wz * t);
+                    if (dark.Contains((px, py, pz))) shut++; else { open++; light += day.At(px, py, pz); }
                 }
-                double lit = open == 0 ? .5 : .28 + .72 * System.Math.Pow(light / open, 1.3);
+                double lit = open == 0 ? .5 : Lit(light / open);
                 if (corners) lit *= 1 - .42 * shut / 4.0;
                 for (int k = 0; k < 3; k++) m.Rgba[v * 4 + k] = (byte)(m.Rgba[v * 4 + k] * lit);
             }

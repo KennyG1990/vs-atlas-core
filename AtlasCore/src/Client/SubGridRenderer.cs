@@ -16,35 +16,20 @@ namespace AtlasCore.Client
         const string HostWantDebugKey = "vs.debug.want";
 
         readonly ICoreClientAPI capi;
-        readonly Dictionary<Guid, Drawn> meshCache = new();
+        readonly Dictionary<Guid, GridMesher> meshCache = new();
         readonly List<double[]> debugLines = new();
         readonly float[] modelMat = Mat4f.Create(), rotMat = Mat4f.Create(), partMat = Mat4f.Create(), mvp = Mat4f.Create();
+        readonly Dictionary<Guid, long> drawnVersions = new();
         LoadedTexture farDepth;
 
         public bool ClientDebugDraw { get; set; }
         public double RenderOrder => 0.45;
         public int RenderRange => 256;
 
-        public SubGridRenderer(ICoreClientAPI capi) => this.capi = capi;
-
-        sealed class Lamp : IPointLight { public Vec3f Color { get; init; } public Vec3d Pos { get; } = new(); public Vec3d Local; }
-
-        sealed class Drawn : IDisposable
+        public SubGridRenderer(ICoreClientAPI capi)
         {
-            public long MeshVersion;
-            public SubGridBody For;
-            public MultiTextureMeshRef Mesh;
-            public List<GridPart> Parts = new();
-            public List<Lamp> Lamps = new();
-            public readonly Dictionary<GridPart, Lamp> PartLamps = new();
-            public ICoreClientAPI Capi;
-            public void Dispose()
-            {
-                Mesh?.Dispose();
-                foreach (var p in Parts) p.Ref?.Dispose();
-                foreach (var l in Lamps) Capi.Render.RemovePointLight(l);
-                foreach (var l in PartLamps.Values) Capi.Render.RemovePointLight(l);
-            }
+            this.capi = capi;
+            BerthView.Shade = (body, at) => meshCache.TryGetValue(body.Id, out var d) ? d.ShadeAt(at) : 1;
         }
 
         public void OnRenderFrame(float deltaTime, EnumRenderStage stage)
@@ -64,20 +49,27 @@ namespace AtlasCore.Client
         void Prepare(SideRegistry reg, float dt)
         {
             PruneStaleMeshes(reg);
+            BerthView.Follow(reg, (body, cells) => { if (meshCache.TryGetValue(body.Id, out var d)) d.Redraw(cells); });
+            BerthView.MoveSounds(reg);
+            bool changed = false;
             foreach (var body in reg.Drawn)
             {
-                if (body.BlockCount == 0 || !Near(body)) continue;
-                var d = EnsureMesh(body);
+                if (body.BlockCount == 0 || !Near(body)) { if (body.Berth != 0) BerthView.Drawn(body.Berth); continue; }
+                changed |= drawnVersions.TryGetValue(body.Id, out long v) && v != body.MeshVersion;
+                drawnVersions[body.Id] = body.MeshVersion;
+                var d = EnsureMesh(body, dt);
+                if (body.Berth != 0 && d.UpToDate) BerthView.Drawn(body.Berth);
                 foreach (var l in d.Lamps) l.Pos.Set(body.LocalToWorld(l.Local));
                 foreach (var p in d.Parts)
                 {
                     p.Update?.Invoke(p, body, dt);
                     if (p.Light == null || p.LightAt == null) continue;
-                    if (!d.PartLamps.TryGetValue(p, out var lamp)) { d.PartLamps[p] = lamp = new Lamp { Color = new Vec3f() }; capi.Render.AddPointLight(lamp); }
+                    if (!d.PartLamps.TryGetValue(p, out var lamp)) { d.PartLamps[p] = lamp = new GridMesher.Lamp { Color = new Vec3f() }; capi.Render.AddPointLight(lamp); }
                     lamp.Color.Set(p.Light.X, p.Light.Y, p.Light.Z);
                     lamp.Pos.Set(body.LocalToWorld(p.LightAt));
                 }
             }
+            BerthView.FindTickers(reg, changed);
         }
 
         bool Near(SubGridBody b)
@@ -98,6 +90,8 @@ namespace AtlasCore.Client
 
         static bool Ready(MultiTextureMeshRef m) => m is { Disposed: false, Initialized: true };
 
+        static readonly Vec4f noGlow = new(0, 0, 0, 0);
+
         void DrawBodies(SideRegistry reg)
         {
             if (reg.Bodies.IsEmpty && reg.Models.IsEmpty) return;
@@ -113,18 +107,19 @@ namespace AtlasCore.Client
                 if (!meshCache.TryGetValue(body.Id, out var d) || !Near(body)) continue;
                 Place(body);
                 // Daylight as it is above the ship: what the ship itself shades is already in the mesh.
-                var over = body.LocalToWorld(new Vec3d(body.LocalCenterOfMass.X, body.LocalMax.Y + .5, body.LocalCenterOfMass.Z));
+                var over = BerthView.Above(body);
                 var prog = render.PreparedStandardShader((int)over.X, (int)System.Math.Clamp(over.Y, 1, capi.World.BlockAccessor.MapSizeY - 1), (int)over.Z);
                 prog.ViewMatrix = render.CameraMatrixOriginf;
                 prog.ProjectionMatrix = render.CurrentProjectionMatrix;
                 prog.AlphaTest = .05f;
+                // What the game doesn't set back by itself. A forge leaves its own way of glowing behind, and flames would come out black.
+                prog.TempGlowMode = 0;
+                prog.RgbaGlowIn = noGlow;
+                prog.SsaoAttn = 0;
                 // The game tints whatever lies behind the surface of its water. Inside a hull there is no water to look through.
                 if (render.ShaderUniforms.CameraUnderwater < .5f) ((IShaderProgram)prog).BindTexture2D("liquidDepth", farDepth.TextureId, 11);
-                if (Ready(d.Mesh))
-                {
-                    prog.ModelMatrix = modelMat;
-                    render.RenderMultiTextureMesh(d.Mesh, "tex");
-                }
+                prog.ModelMatrix = modelMat;
+                foreach (var m in d.Meshes) if (Ready(m)) render.RenderMultiTextureMesh(m, "tex");
                 foreach (var p in d.Parts)
                 {
                     if (p.Hidden || !Ready(p.Ref)) continue;
@@ -156,11 +151,8 @@ namespace AtlasCore.Client
             {
                 if (!meshCache.TryGetValue(body.Id, out var d) || !Near(body)) continue;
                 Place(body);
-                if (Ready(d.Mesh))
-                {
-                    prog.UniformMatrix("mvpMatrix", Mat4f.Mul(mvp, view, modelMat));
-                    render.RenderMultiTextureMesh(d.Mesh, "tex2d");
-                }
+                prog.UniformMatrix("mvpMatrix", Mat4f.Mul(mvp, view, modelMat));
+                foreach (var m in d.Meshes) if (Ready(m)) render.RenderMultiTextureMesh(m, "tex2d");
                 foreach (var p in d.Parts)
                 {
                     if (p.Hidden || !Ready(p.Ref)) continue;
@@ -174,24 +166,16 @@ namespace AtlasCore.Client
             before?.Use();
         }
 
-        Drawn EnsureMesh(SubGridBody body)
+        GridMesher EnsureMesh(SubGridBody body, float dt)
         {
-            if (meshCache.TryGetValue(body.Id, out var old) && old.MeshVersion == body.MeshVersion && old.For == body) return old;
-            body.AttachWorld(capi.World);
-            var made = new GridMesher(capi, body);
-            var d = new Drawn { MeshVersion = body.MeshVersion, For = body, Capi = capi, Parts = made.Parts };
-            if (made.Mesh is { VerticesCount: > 0 }) d.Mesh = capi.Render.UploadMultiTextureMesh(made.Mesh);
-            foreach (var p in d.Parts) p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh);
-            foreach (var (at, colour) in made.Lights)
+            if (!meshCache.TryGetValue(body.Id, out var d) || d.Of != body)
             {
-                if (d.Lamps.Count == 12) break;
-                var l = new Lamp { Color = colour, Local = at };
-                l.Pos.Set(body.LocalToWorld(at));
-                d.Lamps.Add(l);
-                capi.Render.AddPointLight(l);
+                d?.Dispose();
+                body.AttachWorld(capi.World);
+                meshCache[body.Id] = d = new GridMesher(capi, body);
             }
-            old?.Dispose();
-            return meshCache[body.Id] = d;
+            d.Refresh(dt);
+            return d;
         }
 
         void PruneStaleMeshes(SideRegistry reg)
@@ -212,6 +196,7 @@ namespace AtlasCore.Client
                 {
                     if (meshCache.TryGetValue(id, out var cached)) cached.Dispose();
                     meshCache.Remove(id);
+                    drawnVersions.Remove(id);
                 }
             }
         }

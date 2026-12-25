@@ -66,35 +66,22 @@ namespace AtlasCore.Runtime
                     harmony.Patch(isColliding, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterIsColliding)));
                 var tests = AccessTools.Method(typeof(Vintagestory.GameContent.EntityBehaviorControlledPhysics), "ApplyTests");
                 if (tests != null) harmony.Patch(tests, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterPhysics)));
+                BerthPatches.Install(harmony);
             }
         }
 
         static Vintagestory.API.Client.ICoreClientAPI clientApi;
 
-        /// <summary>A body blocks the view of what lies behind it, so nobody can look at, break or build on the ground through a ship.</summary>
         public static void InstallClient(Vintagestory.API.Client.ICoreClientAPI capi)
         {
             lock (patchGate)
             {
                 clientApi = capi;
-                var aim = AccessTools.Method(AccessTools.TypeByName("Vintagestory.Client.NoObf.SystemMouseInWorldInteractions"), "UpdateCurrentSelection");
-                if (aim != null && harmony != null)
-                    harmony.Patch(aim, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterAim)));
+                if (harmony != null) Client.BerthView.Install(harmony, capi);
                 var game = capi.World.GetType();
                 if (harmony != null && AccessTools.Method(game, "EyesInWaterDepth") is { } depth) harmony.Patch(depth, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterEyes)));
                 if (harmony != null && AccessTools.Method(game, "GetEyesInWaterColorShift") is { } shift) harmony.Patch(shift, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterEyesShift)));
             }
-        }
-
-        static void AfterAim()
-        {
-            var me = clientApi?.World?.Player?.Entity;
-            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
-            if (me?.BlockSelection == null || reg == null || reg.Bodies.IsEmpty) return;
-            var eye = me.Pos.XYZ.Add(0, me.LocalEyePos.Y, 0);
-            var look = me.Pos.GetViewVector();
-            if (Raycast(reg, eye, new Vec3d(look.X, look.Y, look.Z), me.BlockSelection.FullPosition.DistanceTo(eye)) != null)
-                me.BlockSelection = null;
         }
 
         public static void Uninstall()
@@ -316,16 +303,21 @@ namespace AtlasCore.Runtime
             }
         }
 
-        public static SubGridRaycastHit Raycast(SideRegistry reg, Vec3d rayOrigin, Vec3d rayDir, double maxRange)
+        public static SubGridRaycastHit Raycast(SideRegistry reg, Vec3d rayOrigin, Vec3d rayDir, double maxRange) =>
+            reg == null || reg.Bodies.IsEmpty ? null : Raycast(reg.Bodies.Values, rayOrigin, rayDir, maxRange);
+
+        internal static SubGridRaycastHit Raycast(SubGridBody body, Vec3d rayOrigin, Vec3d rayDir, double maxRange) => Raycast(new[] { body }, rayOrigin, rayDir, maxRange);
+
+        static SubGridRaycastHit Raycast(IEnumerable<SubGridBody> bodies, Vec3d rayOrigin, Vec3d rayDir, double maxRange)
         {
-            if (reg == null || reg.Bodies.IsEmpty || rayOrigin == null || rayDir == null) return null;
+            if (rayOrigin == null || rayDir == null) return null;
             var dir = rayDir.Clone().Normalize();
             if (!SubGridBody.IsFinite(dir) || dir.LengthSq() < 0.5) return null;
 
             SubGridRaycastHit best = null;
             double bestDist = maxRange;
 
-            foreach (var body in reg.Bodies.Values)
+            foreach (var body in bodies)
             {
                 if (body.BlockCount == 0) continue;
                 // Coarse bounding sphere filter

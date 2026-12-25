@@ -38,6 +38,14 @@ namespace AtlasCore.Physics
         public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
     }
 
+    /// <summary>The blocks of a body as real blocks of the game, with their contents, somewhere the physics does not need to know.</summary>
+    internal interface ILiveBlocks
+    {
+        bool Put(int x, int y, int z, string code, byte[] nbt);
+        byte[] Data(int x, int y, int z);
+        bool SetData(int x, int y, int z, byte[] nbt);
+    }
+
     public sealed class SubGridBody : ISubGridBody
     {
         readonly object gate = new();
@@ -71,6 +79,15 @@ namespace AtlasCore.Physics
         public double LastStepDeltaYaw { get; internal set; }
         public Guid? CarrierBodyId { get; internal set; }
         internal long SyncedVersion { get; set; }
+
+        /// <summary>Which berth of the hidden dimension its blocks stand in, counted from 1. 0: none yet.</summary>
+        internal int Berth { get; set; }
+        /// <summary>Server: its blocks as the game itself runs them. Null until it has a berth.</summary>
+        internal ILiveBlocks Live { get; set; }
+        /// <summary>Cells that changed since the clients last heard.</summary>
+        internal HashSet<(int X, int Y, int Z)> News { get; } = new();
+        /// <summary>More changed than News can say.</summary>
+        internal bool NewsAll { get; set; }
 
         public double SubmergedBlocks { get; internal set; }
         /// <summary>It rested on solid ground or on another body at the end of the last step.</summary>
@@ -193,7 +210,7 @@ namespace AtlasCore.Physics
             EnumBlockMaterial.Cloth or EnumBlockMaterial.Leaves or EnumBlockMaterial.Plant => 150, EnumBlockMaterial.Soil or EnumBlockMaterial.Sand or EnumBlockMaterial.Gravel => 1500, EnumBlockMaterial.Ice => 920, EnumBlockMaterial.Snow => 200, _ => 600
         };
 
-        bool ResolveCell(VoxelCell cell)
+        bool ResolveCell(VoxelCell cell, Cuboidf[] boxes = null)
         {
             if (world == null || string.IsNullOrEmpty(cell.BlockCode)) return false;
             var b = world.GetBlock(new AssetLocation(cell.BlockCode));
@@ -201,10 +218,11 @@ namespace AtlasCore.Physics
             bool idChanged = cell.ResolvedBlockId != b.Id;
             cell.ResolvedBlockId = b.Id;
             var at = b.Attributes;
-            cell.Boxes = b.CollisionBoxes ?? System.Array.Empty<Cuboidf>();
+            cell.Boxes = boxes ?? b.CollisionBoxes ?? System.Array.Empty<Cuboidf>();
             double fill = 0; bool whole = false;
             foreach (var x in cell.Boxes)
             {
+                if (x == null) continue;
                 fill += System.Math.Max(0, x.X2 - x.X1) * System.Math.Max(0, x.Y2 - x.Y1) * System.Math.Max(0, x.Z2 - x.Z1);
                 whole |= x.X1 < .01f && x.Y1 < .01f && x.Z1 < .01f && x.X2 > .99f && x.Y2 > .99f && x.Z2 > .99f;
             }
@@ -226,6 +244,12 @@ namespace AtlasCore.Physics
                 else tags[key] = value;
             }
             Version++;
+        }
+
+        /// <summary>Client: what the server says its tags are.</summary>
+        internal void TakeTags(IEnumerable<KeyValuePair<string, string>> all)
+        {
+            lock (gate) { tags.Clear(); foreach (var (k, v) in all) tags[k] = v; }
         }
 
         public string GetBlockCode(int lx, int ly, int lz)
@@ -250,6 +274,20 @@ namespace AtlasCore.Physics
             }
         }
 
+        /// <summary>Every cell with its block, and whether that block has data of its own that may change how it looks.</summary>
+        internal List<(int X, int Y, int Z, int Id, bool Own)> Looks()
+        {
+            lock (gate)
+            {
+                var list = new List<(int, int, int, int, bool)>(voxels.Count);
+                foreach (var c in voxels.Values) list.Add((c.X, c.Y, c.Z, c.ResolvedBlockId, c.ResolvedBlockId > 0 && world?.GetBlock(c.ResolvedBlockId)?.EntityClass != null));
+                return list;
+            }
+        }
+
+        /// <summary>The cells themselves, for whoever only reads them on this thread.</summary>
+        internal VoxelCell[] LiveCells() { lock (gate) { var a = new VoxelCell[voxels.Count]; voxels.Values.CopyTo(a, 0); return a; } }
+
         public List<VoxelCell> SnapshotCells()
         {
             lock (gate)
@@ -262,7 +300,7 @@ namespace AtlasCore.Physics
                         X = c.X, Y = c.Y, Z = c.Z,
                         BlockCode = c.BlockCode,
                         ResolvedBlockId = c.ResolvedBlockId,
-                        BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
+                        BlockEntityNbt = Live?.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt?.Clone() as byte[],
                         CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Boxes = c.Boxes
                     });
                 }
@@ -273,6 +311,10 @@ namespace AtlasCore.Physics
         public bool SetBlock(int lx, int ly, int lz, string blockCode, byte[] blockEntityNbt = null)
         {
             bool remove = string.IsNullOrWhiteSpace(blockCode) || blockCode == "game:air" || blockCode == "air";
+            // Where the blocks live, the change is made there and comes back as one of its own.
+            if (Live != null) return Live.Put(lx, ly, lz, remove ? null : blockCode, blockEntityNbt);
+            if (blockEntityNbt != null) NewsAll = true;
+            News.Add((lx, ly, lz));
             lock (gate)
             {
                 if (remove)
@@ -298,6 +340,98 @@ namespace AtlasCore.Physics
             return true;
         }
 
+        /// <summary>
+        /// Blocks that were placed, broken or exchanged aboard. The ship stays where it is: only its centre of mass moves. True if anything is different now.
+        /// </summary>
+        internal bool Adopt(IEnumerable<(int X, int Y, int Z, string Code)> changes)
+        {
+            var from = LocalToWorld(new Vec3d()); var prev = PrevLocalToWorld(new Vec3d()); bool any = false;
+            lock (gate)
+            {
+                foreach (var (x, y, z, code) in changes)
+                {
+                    if (string.IsNullOrEmpty(code)) { if (!voxels.Remove((x, y, z))) continue; }
+                    else
+                    {
+                        if (voxels.TryGetValue((x, y, z), out var was) && was.BlockCode == code) continue;
+                        var cell = new VoxelCell { X = x, Y = y, Z = z, BlockCode = code };
+                        ResolveCell(cell);
+                        voxels[(x, y, z)] = cell;
+                    }
+                    News.Add((x, y, z));
+                    any = true;
+                }
+                if (any) RecomputeMassPropertiesLocked();
+            }
+            if (!any) return false;
+            StayAt(from, prev);
+            Version++;
+            MeshVersion++;
+            Wake();
+            return true;
+        }
+
+        Dictionary<(int X, int Z), int> rainTops; long rainVersion = -1;
+        /// <summary>The highest block in a column that rain does not get through.</summary>
+        internal int? RainTop(int x, int z)
+        {
+            lock (gate)
+            {
+                if (rainTops == null || rainVersion != MeshVersion)
+                {
+                    rainTops = new();
+                    foreach (var c in voxels.Values)
+                        if (c.ResolvedBlockId != 0 && world?.GetBlock(c.ResolvedBlockId)?.RainPermeable == false && (!rainTops.TryGetValue((c.X, c.Z), out int top) || c.Y > top)) rainTops[(c.X, c.Z)] = c.Y;
+                    rainVersion = MeshVersion;
+                }
+                return rainTops.TryGetValue((x, z), out int y) ? y : null;
+            }
+        }
+
+        void StayAt(Vec3d origin, Vec3d prevOrigin)
+        {
+            var at = Position;
+            Position = origin + RotationQuat.RotateVector(LocalCenterOfMass);
+            PrevPosition = prevOrigin + PrevRotationQuat.RotateVector(LocalCenterOfMass);
+            LinearVelocity = LinearVelocity + Cross(AngularVelocity, Position - at);        // the same motion, seen from the new centre
+        }
+
+        /// <summary>Doors swing and chiselled blocks have shapes of their own: asks each block what there is to bump into right now.</summary>
+        internal void Reshape(System.Func<int, int, int, Cuboidf[]> ask)
+        {
+            bool heavier = false; var from = LocalToWorld(new Vec3d()); var prev = PrevLocalToWorld(new Vec3d());
+            lock (gate)
+            {
+                foreach (var c in voxels.Values)
+                {
+                    if (c.ResolvedBlockId == 0) continue;
+                    if (ask(c.X, c.Y, c.Z) is not { } boxes) continue;
+                    if (ReferenceEquals(boxes, c.Boxes) || Same(boxes, c.Boxes)) continue;
+                    var (fill, tight) = (c.Fill, c.Tight);
+                    ResolveCell(c, System.Array.FindAll(boxes, b => b != null));
+                    heavier |= System.Math.Abs(fill - c.Fill) > .02 || tight != c.Tight;
+                }
+                if (heavier) RecomputeMassPropertiesLocked();
+            }
+            if (!heavier) return;
+            StayAt(from, prev);
+            MeshVersion++;
+        }
+
+        static bool Same(Cuboidf[] a, Cuboidf[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] == null || b[i] == null || !a[i].Equals(b[i])) return false;
+            return true;
+        }
+
+        /// <summary>What the live blocks hold is written into the cells, for good: the berth is about to go.</summary>
+        internal void TakeLiveData()
+        {
+            if (Live == null) return;
+            lock (gate) foreach (var c in voxels.Values) c.BlockEntityNbt = Live.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt;
+        }
+
         /// <summary>Many blocks at once: weight and shape are worked out a single time.</summary>
         internal void SetBlocks(IEnumerable<(int X, int Y, int Z, string Code)> blocks)
         {
@@ -317,7 +451,7 @@ namespace AtlasCore.Physics
 
         public byte[] GetBlockEntityData(int lx, int ly, int lz)
         {
-            lock (gate) return voxels.TryGetValue((lx, ly, lz), out var cell) ? cell.BlockEntityNbt?.Clone() as byte[] : null;
+            lock (gate) return voxels.TryGetValue((lx, ly, lz), out var cell) ? Live?.Data(lx, ly, lz) ?? cell.BlockEntityNbt?.Clone() as byte[] : null;
         }
 
         public bool SetBlockEntityData(int lx, int ly, int lz, byte[] nbt)
@@ -327,6 +461,8 @@ namespace AtlasCore.Physics
                 if (!voxels.TryGetValue((lx, ly, lz), out var cell)) return false;
                 cell.BlockEntityNbt = nbt?.Clone() as byte[];
             }
+            if (Live != null) return Live.SetData(lx, ly, lz, nbt);
+            NewsAll = true;
             Version++;
             Wake();
             return true;
