@@ -25,6 +25,8 @@ namespace AtlasCore.Runtime
         /// <summary>Blocks of the world that are only drawn as a body. Physics never sees them.</summary>
         internal ConcurrentDictionary<Guid, SubGridBody> Models { get; } = new();
         internal IEnumerable<SubGridBody> Drawn { get { foreach (var b in Bodies.Values) yield return b; foreach (var m in Models.Values) yield return m; } }
+        /// <summary>Which body lies in which berth.</summary>
+        internal ConcurrentDictionary<int, Guid> Berthed { get; } = new();
         public ConcurrentDictionary<long, CarrierState> EntityCarriers { get; } = new();
         internal JointSolver Joints { get; }
 
@@ -37,6 +39,7 @@ namespace AtlasCore.Runtime
         public void ClearAll()
         {
             Bodies.Clear();
+            Berthed.Clear();
             EntityCarriers.Clear();
             Joints.Clear();
         }

@@ -72,6 +72,7 @@ namespace AtlasCore
         SubGridRenderer clientRenderer;
         long serverListenerId;
         Motion motion;
+        BerthYard yard;
         bool deltaDirty;
         bool restoredFromSave;
 
@@ -92,10 +93,12 @@ namespace AtlasCore
             sapi = api;
             AtlasGridRegistry.ResetSide(EnumAppSide.Server);
             AtlasGridRegistry.ServerBlockAccessor = api.World?.BlockAccessor;
+            yard = new BerthYard(api);
+            BerthPatches.ServerAboard = id => players.TryGetValue(id, out var r) ? (r.Body, r.Local) : null;
+            foreach (string what in BerthPatches.Missing) api.Logger.Error($"[atlasphysics] {what} is not where it was in this version of the game. Something aboard moving ships will not work.");
 
             serverNet = api.Network.RegisterChannel(AtlasPackets.ChannelName);
             AtlasPackets.Register(serverNet);
-            serverNet.SetMessageHandler<AtlasClientActionPacket>(OnClientActionPacket);
             serverNet.SetMessageHandler<AtlasAboardPacket>(OnAboard);
 
             api.Event.SaveGameLoaded += OnSaveGameLoaded;
@@ -120,6 +123,7 @@ namespace AtlasCore
             clientNet.SetMessageHandler<AtlasPoseBatchPacket>(OnPoseBatchPacket);
             clientNet.SetMessageHandler<AtlasBodyDeltaPacket>(OnBodyDeltaPacket);
             clientNet.SetMessageHandler<AtlasBodyRemovePacket>(OnBodyRemovePacket);
+            clientNet.SetMessageHandler<AtlasCellsPacket>(OnCellsPacket);
 
             clientRenderer = new SubGridRenderer(api);
             foreach (var stage in new[] { EnumRenderStage.Before, EnumRenderStage.ShadowFar, EnumRenderStage.ShadowNear, EnumRenderStage.Opaque })
@@ -150,8 +154,11 @@ namespace AtlasCore
         {
             if (sapi != null)
             {
-                try { OnGameWorldSave(); } catch { }
+                // The game closes mods before it saves the world for the last time. The berths go away in between, so that they do not end up in the savegame.
+                try { OnGameWorldSave(); } catch (Exception e) { sapi.Logger.Error($"[atlasphysics] could not save the ships: {e}"); }
+                if (AtlasGridRegistry.ForSide(EnumAppSide.Server) is { } ending) foreach (var body in ending.Bodies.Values) yard?.Clear(ending, body);
                 AtlasGridRegistry.ServerBlockAccessor = null;
+                BerthPatches.ServerAboard = null;
                 sapi.Event.SaveGameLoaded -= OnSaveGameLoaded;
                 sapi.Event.GameWorldSave -= OnGameWorldSave;
                 if (serverListenerId != 0) sapi.Event.UnregisterGameTickListener(serverListenerId);
@@ -184,6 +191,7 @@ namespace AtlasCore
             if (restoredFromSave || sapi?.WorldManager?.SaveGame == null) return;
             restoredFromSave = true;
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            Berths.SetMap(sapi.WorldManager.MapSizeZ);
             byte[] saved = sapi.WorldManager.SaveGame.GetData(AtlasSaveStore.SaveKey);
             if (saved != null && saved.Length > 0)
             {
@@ -214,6 +222,7 @@ namespace AtlasCore
             if (reg == null) return;
             owedTime = System.Math.Min(owedTime + System.Math.Clamp(dt, 0, 0.25), 0.25);
             if (reg.Bodies.IsEmpty) { simTime += owedTime; owedTime = 0; return; }
+            yard.Tick(reg, reg.Bodies.Values.ToList(), dt, id => RemoveBody(id));
             var list = reg.Bodies.Values.ToList();
             foreach (var body in list)
             {
@@ -229,8 +238,11 @@ namespace AtlasCore
             foreach (var body in list)
             {
                 if (body.SyncedVersion == body.Version) continue;
+                bool first = body.SyncedVersion == 0;
                 body.SyncedVersion = body.Version;
-                if (!deltaDirty && reg.Bodies.ContainsKey(body.Id)) BroadcastDelta(body.Id);
+                if (!deltaDirty && reg.Bodies.ContainsKey(body.Id)) { if (first || body.NewsAll) BroadcastDelta(body.Id); else BroadcastNews(body); }
+                body.NewsAll = false;
+                body.News.Clear();
             }
             if (deltaDirty)
             {
@@ -486,6 +498,14 @@ namespace AtlasCore
             serverNet.BroadcastPacket(pkt);
         }
 
+        void BroadcastNews(SubGridBody body)
+        {
+            var pkt = new AtlasCellsPacket { BodyId = body.Id.ToString("N"), Berth = body.Berth };
+            foreach (var (x, y, z) in body.News) pkt.Cells.Add(new AtlasVoxelDto { X = x, Y = y, Z = z, BlockCode = body.GetBlockCode(x, y, z) });
+            foreach (var t in body.Tags) pkt.Tags.Add(new AtlasTagDto { Key = t.Key, Value = t.Value });
+            serverNet?.BroadcastPacket(pkt);
+        }
+
         readonly Dictionary<Guid, (Vec3d At, QuaternionD Rot, double Time)> lastSent = new();
         readonly Dictionary<Guid, Dictionary<string, float>> sentSignals = new();
 
@@ -528,7 +548,9 @@ namespace AtlasCore
 
         void OnAboard(IServerPlayer from, AtlasAboardPacket m)
         {
-            if (from?.Entity == null || !Guid.TryParse(m.BodyId, out var id) || GetBody(id) is not SubGridBody body) return;
+            if (from?.Entity == null) return;
+            if (string.IsNullOrEmpty(m.BodyId)) { players.TryRemove(from.Entity.EntityId, out _); return; }
+            if (!Guid.TryParse(m.BodyId, out var id) || GetBody(id) is not SubGridBody body) return;
             var l = new Vec3d(m.X, m.Y, m.Z);
             // A player can say where on the deck they stand, not teleport: it has to be near where the server has them.
             if (!SubGridBody.IsFinite(l) || body.LocalToWorld(l).SquareDistanceTo(from.Entity.Pos.XYZ) > 12 * 12) return;
@@ -546,8 +568,10 @@ namespace AtlasCore
             }
             foreach (var (eid, r) in players)
             {
-                if (sapi.World.ElapsedMilliseconds - r.Ms > 400 || !reg.Bodies.TryGetValue(r.Body, out var body) || sapi.World.GetEntityById(eid) is not { } e) { players.TryRemove(eid, out _); continue; }
+                // Silence means a bad line or a frozen game, not that they left: a game says so when its player leaves the deck. Until then they ride along.
+                if (sapi.World.ElapsedMilliseconds - r.Ms > 15000 || !reg.Bodies.TryGetValue(r.Body, out var body) || sapi.World.GetEntityById(eid) is not { } e) { players.TryRemove(eid, out _); continue; }
                 var w = body.LocalToWorld(r.Local);
+                if (e.Pos.SquareDistanceTo(w.X, w.Y, w.Z) > 40 * 40) { players.TryRemove(eid, out _); continue; }          // somebody teleported them
                 e.Pos.SetPos(w.X, w.Y, w.Z);
                 Add(r.Body, eid, r.Local);
             }
@@ -563,23 +587,6 @@ namespace AtlasCore
             return pkt;
         }
 
-        void OnClientActionPacket(IServerPlayer fromPlayer, AtlasClientActionPacket pkt)
-        {
-            if (pkt == null || !Guid.TryParse(pkt.BodyId, out var id)) return;
-            var body = GetBody(id);
-            if (body == null) return;
-            if (pkt.Action == "place" && !string.IsNullOrWhiteSpace(pkt.BlockCode))
-            {
-                body.SetBlock(pkt.Lx, pkt.Ly, pkt.Lz, pkt.BlockCode);
-                BroadcastDelta(id);
-            }
-            else if (pkt.Action == "break")
-            {
-                body.SetBlock(pkt.Lx, pkt.Ly, pkt.Lz, "game:air");
-                BroadcastDelta(id);
-            }
-        }
-
         void OnFullSyncPacket(AtlasFullSyncPacket pkt)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
@@ -592,6 +599,7 @@ namespace AtlasCore
                 var b = AtlasSaveStore.FromSnapshotDto(bDto, capi?.World);
                 if (known.TryGetValue(b.Id, out var old)) Continue(b, old);
                 reg.Bodies[b.Id] = b;
+                Moor(reg, b, bDto.Berth);
             }
             foreach (var (id, c) in carriers) if (reg.Bodies.ContainsKey(c.BodyId)) reg.EntityCarriers[id] = c;
             foreach (var jDto in pkt.Joints)
@@ -621,22 +629,59 @@ namespace AtlasCore
             var fresh = AtlasSaveStore.FromSnapshotDto(pkt.Body, capi?.World);
             if (reg.Bodies.TryGetValue(fresh.Id, out var old)) Continue(fresh, old);
             reg.Bodies[fresh.Id] = fresh;
+            Moor(reg, fresh, pkt.Body.Berth);
             if (old == null && capi?.World?.Player?.Entity is { } me) CollisionPatches.Board(reg, fresh, me);
             foreach (var jDto in pkt.Joints)
                 reg.Joints.TryAdd(AtlasSaveStore.FromJointDto(jDto), id => reg.Bodies.TryGetValue(id, out var b) ? b : null, out _, out _);
+        }
+
+        void Moor(SideRegistry reg, SubGridBody body, int berth)
+        {
+            if (berth == 0 || body.Berth == berth) return;
+            Berths.SetMap(capi.World.BlockAccessor.MapSizeZ);
+            if (body.Berth != 0) reg.Berthed.TryRemove(body.Berth, out _);
+            body.Berth = berth;
+            reg.Berthed[berth] = body.Id;
+            BerthView.Moored(body);
+        }
+
+        void OnCellsPacket(AtlasCellsPacket pkt)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
+            if (reg == null || !Guid.TryParse(pkt?.BodyId, out var id) || !reg.Bodies.TryGetValue(id, out var body)) return;
+            body.TakeTags(pkt.Tags.Select(t => new KeyValuePair<string, string>(t.Key, t.Value)));
+            // Once its chunks are here they say what the ship is made of, and sooner than this message does.
+            body.Adopt(pkt.Cells.Where(c => !BerthView.Here(body, c.X, c.Y, c.Z)).Select(c => (c.X, c.Y, c.Z, c.BlockCode)));
+            Moor(reg, body, pkt.Berth);
         }
 
         void OnBodyRemovePacket(AtlasBodyRemovePacket pkt)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
             if (reg == null || !Guid.TryParse(pkt?.BodyId, out var id)) return;
-            reg.Bodies.TryRemove(id, out _);
+            if (reg.Bodies.TryRemove(id, out var gone) && gone.Berth != 0) reg.Berthed.TryRemove(gone.Berth, out _);
         }
 
         // ------------------------------------------------------------ IAtlasPhysicsApi
 
         public ISubGridBody GetBody(Guid id) =>
             AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Bodies.TryGetValue(id, out var b) == true ? b : null;
+
+        public Vec3d WhereAboard(long entityId, Guid bodyId)
+        {
+            if (coreApi?.Side == EnumAppSide.Server && players.TryGetValue(entityId, out var r)) return r.Body == bodyId ? r.Local.Clone() : null;
+            return AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.EntityCarriers.TryGetValue(entityId, out var c) == true && c.BodyId == bodyId ? c.LastLocalPos.Clone() : null;
+        }
+
+        public bool TryFindAboard(BlockPos pos, out ISubGridBody body, out BlockPos cell)
+        {
+            var found = Berths.At(coreApi?.Side ?? EnumAppSide.Server, pos);
+            (body, cell) = (found, found == null ? null : Berths.ToCell(found, pos));
+            return found != null;
+        }
+
+        public BlockPos LivePos(Guid bodyId, int x, int y, int z) =>
+            GetBody(bodyId) is SubGridBody { Berth: > 0 } body ? Berths.Pos(body.Berth, x, y, z) : null;
 
         public IReadOnlyList<ISubGridBody> GetAllBodies()
         {
@@ -727,12 +772,18 @@ namespace AtlasCore
             // LocalToWorld measures from the centre of mass, so start the body exactly where the blocks stood.
             body.Position = new Vec3d(seedPos.X + body.LocalCenterOfMass.X, seedPos.Y + body.LocalCenterOfMass.Y, seedPos.Z + body.LocalCenterOfMass.Z);
             body.PrevPosition = body.Position.Clone();
+            // Players hear of the body before its blocks go away, so nobody standing on them falls in between.
+            reg.Bodies[body.Id] = body;
+            yard.Book(reg, body);
+            BroadcastDelta(body.Id);
+            body.SyncedVersion = body.Version;
+            body.News.Clear();
+            body.NewsAll = false;
+            foreach (var (pos, _) in collected) if (ba.GetBlockEntity(pos) is { } open) BerthYard.CloseFor(sapi, open);
             foreach (var (pos, _) in collected) ba.SetBlock(0, pos, BlockLayersAccess.Solid);
             CloseWaterBehind(ba, collected.Select(c => c.Pos).ToList());
             foreach (var (pos, _) in collected) ba.TriggerNeighbourBlockUpdate(pos);
-            reg.Bodies[body.Id] = body;
-            BroadcastDelta(body.Id);
-            body.SyncedVersion = body.Version;
+            yard.Fill(reg, body);
             assembled = body;
             error = null;
             return true;
@@ -793,7 +844,8 @@ namespace AtlasCore
         public bool RemoveBody(Guid id)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
-            if (reg == null || !reg.Bodies.TryRemove(id, out _)) return false;
+            if (reg == null || !reg.Bodies.TryRemove(id, out var gone)) return false;
+            yard?.Clear(reg, gone);
             foreach (var j in reg.Joints.GetAllHandles().Where(x => x.BodyAId == id || x.BodyBId == id).ToList())
                 reg.Joints.Remove(j.Id);
             serverNet?.BroadcastPacket(new AtlasBodyRemovePacket { BodyId = id.ToString("N") });
