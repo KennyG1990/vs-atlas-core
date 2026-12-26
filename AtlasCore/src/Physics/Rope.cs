@@ -94,8 +94,8 @@ namespace AtlasCore.Physics
 
         // ------------------------------------------------------------ for the savegame and for other players
 
-        static AtlasRopeEndDto Pack(RopeEnd e) => new() { Tie = (int)e.Tie, BodyId = e.Tie == RopeTie.Body ? e.BodyId.ToString("N") : null, EntityId = e.EntityId, X = e.At.X, Y = e.At.Y, Z = e.At.Z, Cell = e.Cell == null ? null : new[] { e.Cell.X, e.Cell.Y, e.Cell.Z }, Facing = e.Facing };
-        static RopeEnd Unpack(AtlasRopeEndDto d) { var e = Read(d); e.Facing = d?.Facing ?? 0; return e; }
+        internal static AtlasRopeEndDto Pack(RopeEnd e) => new() { Tie = (int)e.Tie, BodyId = e.Tie == RopeTie.Body ? e.BodyId.ToString("N") : null, EntityId = e.EntityId, X = e.At.X, Y = e.At.Y, Z = e.At.Z, Cell = e.Cell == null ? null : new[] { e.Cell.X, e.Cell.Y, e.Cell.Z }, Facing = e.Facing };
+        internal static RopeEnd Unpack(AtlasRopeEndDto d) { var e = Read(d); e.Facing = d?.Facing ?? 0; return e; }
         static RopeEnd Read(AtlasRopeEndDto d)
         {
             if (d == null) return RopeEnd.Loose();

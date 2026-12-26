@@ -78,6 +78,39 @@ namespace AtlasCore.Api
         public bool Chain { get; set; }
     }
 
+    /// <summary>What a piece of cloth is made of.</summary>
+    public sealed class ClothSpec
+    {
+        public string Kind { get; set; } = "";
+        public string Texture { get; set; } = "game:block/cloth/linen/plain";
+        /// <summary>For one block by one.</summary>
+        public double KgPerArea { get; set; } = .35;
+        /// <summary>What a strip one block wide bears, in newtons, and how much longer it is by then.</summary>
+        public double Breaks { get; set; } = 20000;
+        public double Stretch { get; set; } = .08;
+        /// <summary>What part of the wind goes straight through.</summary>
+        public double Leaks { get; set; } = .05;
+    }
+
+    /// <summary>A piece of cloth, held at three or four corners. The wind fills it, and what it pulls on its corners a ship or a load feels.</summary>
+    public interface ICloth
+    {
+        Guid Id { get; }
+        ClothSpec Spec { get; }
+        /// <summary>Four of them, going round. For a triangle the last two are the same.</summary>
+        IReadOnlyList<RopeEnd> Corners { get; }
+        double Area { get; }
+        /// <summary>How much of it is left: 1 without a hole.</summary>
+        double Whole { get; }
+        /// <summary>Server only: the hardest pull in it as a share of what tears it, and what it pulls at a corner in newtons. Nothing where it is not worked out, because it only hangs on land in a light wind.</summary>
+        double Strain { get; }
+        Vec3d PullAt(int corner);
+        /// <summary>Does this line of sight go through it, and how far away?</summary>
+        bool Nearest(Vec3d eye, Vec3d look, double reach, out double away);
+        /// <summary>Something the mod that owns it wants to remember about it.</summary>
+        string Note { get; set; }
+    }
+
     /// <summary>A drum at end B of a rope, with the spare rope on it. It holds, lets rope run out, or winds it in.</summary>
     public sealed class RopeDrive
     {
@@ -385,6 +418,21 @@ namespace AtlasCore.Api
         event System.Action<IRope, IRope> RopeBroke;
         /// <summary>Server only. An end came off, because its block, its ship or the hand that held it is gone. True means end B.</summary>
         event System.Action<IRope, bool> RopeCameOff;
+
+        /// <summary>Pieces of cloth, on both sides. On the client they lie the way they are on screen.</summary>
+        IReadOnlyCollection<ICloth> Cloths { get; }
+        ICloth GetCloth(Guid id);
+        /// <summary>Server only. A piece of cloth between three or four corners, going round, with so much to spare: .05 is five percent longer each way than the corners are apart. Where it was cut for other corners than those it hangs from now, say so with the last list.</summary>
+        ICloth AddCloth(ClothSpec spec, IReadOnlyList<RopeEnd> corners, double slack = .04, IReadOnlyList<Vec3d> cut = null);
+        void RemoveCloth(Guid id);
+        /// <summary>Server only. Ties a corner to something else, or lets it go.</summary>
+        void TieCloth(Guid id, int corner, RopeEnd to);
+        /// <summary>Client only. Shows how a piece would hang between these corners and a last one that is still being chosen. Nothing takes it away again.</summary>
+        ICloth TryCloth(ClothSpec spec, IReadOnlyList<RopeEnd> corners, Vec3d last, double slack = .04);
+        /// <summary>Server only. It has torn, or torn further.</summary>
+        event System.Action<ICloth> ClothTore;
+        /// <summary>Server only. A corner came off, because what it was tied to is gone.</summary>
+        event System.Action<ICloth, int> ClothCameOff;
 
         void RegisterForceProvider(IForceProvider provider);
         void UnregisterForceProvider(string providerId);

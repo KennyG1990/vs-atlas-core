@@ -328,20 +328,22 @@ namespace AtlasCore.Runtime
         {
             if ((r.CheckIn -= dt) > 0) return;
             r.CheckIn = .25;
-            bool There(RopeEnd e)
-            {
-                switch (e.Tie)
-                {
-                    case RopeTie.World:
-                        if (e.Cell == null || sapi.World.BlockAccessor.GetChunkAtBlockPos(e.Cell) == null) return true;
-                        return sapi.World.BlockAccessor.GetBlock(e.Cell, BlockLayersAccess.Solid) is { Id: not 0 };
-                    case RopeTie.Body: return reg.Bodies.TryGetValue(e.BodyId, out var b) && (e.Cell == null || b.GetBlockCode(e.Cell.X, e.Cell.Y, e.Cell.Z) != null);
-                    case RopeTie.Hand: return sapi.World.GetEntityById(e.EntityId) is { Alive: true };
-                    default: return true;
-                }
-            }
             if (!There(r.A)) { Tie(r.Id, false, RopeEnd.Loose()); CameOff?.Invoke(r, false); }
             if (!There(r.B)) { Tie(r.Id, true, RopeEnd.Loose()); CameOff?.Invoke(r, true); }
+        }
+
+        /// <summary>Is what this is tied to still there? Land that is not loaded counts as there.</summary>
+        internal bool There(RopeEnd e)
+        {
+            switch (e.Tie)
+            {
+                case RopeTie.World:
+                    if (e.Cell == null || sapi.World.BlockAccessor.GetChunkAtBlockPos(e.Cell) == null) return true;
+                    return sapi.World.BlockAccessor.GetBlock(e.Cell, BlockLayersAccess.Solid) is { Id: not 0 };
+                case RopeTie.Body: return reg.Bodies.TryGetValue(e.BodyId, out var b) && (e.Cell == null || b.GetBlockCode(e.Cell.X, e.Cell.Y, e.Cell.Z) != null);
+                case RopeTie.Hand: return sapi.World.GetEntityById(e.EntityId) is { Alive: true };
+                default: return true;
+            }
         }
 
         const double Stump = .6;
@@ -390,7 +392,7 @@ namespace AtlasCore.Runtime
 
         // ------------------------------------------------------------ the world around it
 
-        V3 Wind(V3 p) { var w = sapi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(p.X, p.Y, p.Z)); return new V3(w.X * Air.StiffWind, 0, w.Z * Air.StiffWind); }
+        internal V3 Wind(V3 p) { var w = sapi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(p.X, p.Y, p.Z)); return new V3(w.X * Air.StiffWind, 0, w.Z * Air.StiffWind); }
 
         bool Water(V3 p)
         {
