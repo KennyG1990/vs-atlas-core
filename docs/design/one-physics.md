@@ -1,6 +1,6 @@
 # One physics mod
 
-Ken's direction, 2026-12-24: not a ship physics mod and a snow physics mod, but one physics mod. A ship is a thing made of blocks that obeys the same rules as everything else.
+Direction, 2026-12-24: not a ship physics mod and a snow physics mod, but one physics mod. A ship is a thing made of blocks that obeys the same rules as everything else.
 
 ## One set of rules
 
@@ -49,7 +49,7 @@ Its [feature list](https://minecraftphysicsmod.com/features) has ocean waves, sn
 - Nothing gets worse with size: time per step for 1, 4 and 20 bodies, and zero for whatever has settled.
 - Everything is the same after saving and reopening.
 
-**By playing**, where there is no right answer: whether it feels heavy, whether the deck is comfortable to walk on, whether steering is fun, whether snow looks right. Ken decides those.
+**By playing**, where there is no right answer: whether it feels heavy, whether the deck is comfortable to walk on, whether steering is fun, whether snow looks right.
 
 ## Version 1.23
 
