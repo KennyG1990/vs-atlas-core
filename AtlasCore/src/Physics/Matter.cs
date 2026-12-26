@@ -12,13 +12,13 @@ namespace AtlasCore.Physics
         /// <summary>Dry, at about twelve percent moisture.</summary>
         static readonly Dictionary<string, double> woods = new()
         {
-            ["kapok"] = 320, ["redwood"] = 450, ["baldcypress"] = 515, ["pine"] = 530, ["larch"] = 575, ["walnut"] = 610, ["birch"] = 650, ["maple"] = 705, ["acacia"] = 750, ["oak"] = 755, ["purpleheart"] = 905, ["ebony"] = 955,
+            ["kapok"] = 320, ["redwood"] = 450, ["baldcypress"] = 515, ["pine"] = 530, ["larch"] = 575, ["walnut"] = 610, ["birch"] = 650, ["maple"] = 705, ["acacia"] = 800, ["oak"] = 755, ["purpleheart"] = 905, ["ebony"] = 955,
             ["aged"] = 500, ["agedebony"] = 900, ["veryaged"] = 400, ["rotten"] = 350, ["veryagedrotten"] = 300, ["bamboo"] = 600
         };
         static readonly Dictionary<string, double> rocks = new()
         {
-            ["andesite"] = 2770, ["basalt"] = 2900, ["bauxite"] = 2400, ["chalk"] = 2350, ["chert"] = 2600, ["claystone"] = 2300, ["conglomerate"] = 2500, ["granite"] = 2700, ["greenmarble"] = 2700, ["redmarble"] = 2700, ["whitemarble"] = 2700, ["halite"] = 2170, ["kimberlite"] = 2700, ["limestone"] = 2650, ["obsidian"] = 2400,
-            ["peridotite"] = 3300, ["phyllite"] = 2740, ["sandstone"] = 2250, ["scoria"] = 1100, ["shale"] = 2500, ["slate"] = 2800, ["suevite"] = 2200, ["travertine"] = 2400, ["tuff"] = 1600, ["anthracite"] = 1550, ["quartz"] = 2650
+            ["andesite"] = 2770, ["basalt"] = 2900, ["bauxite"] = 2400, ["chalk"] = 2350, ["chert"] = 2560, ["claystone"] = 2070, ["conglomerate"] = 2570, ["granite"] = 2700, ["greenmarble"] = 2700, ["redmarble"] = 2700, ["whitemarble"] = 2700, ["halite"] = 2170, ["kimberlite"] = 2470, ["limestone"] = 2650, ["obsidian"] = 2400,
+            ["peridotite"] = 3090, ["phyllite"] = 2740, ["sandstone"] = 2250, ["scoria"] = 1250, ["shale"] = 2500, ["slate"] = 2800, ["suevite"] = 2220, ["travertine"] = 2310, ["tuff"] = 2110, ["anthracite"] = 1550, ["quartz"] = 2650
         };
         static readonly Dictionary<string, double> metals = new()
         {

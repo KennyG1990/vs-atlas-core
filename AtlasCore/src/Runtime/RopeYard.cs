@@ -344,13 +344,18 @@ namespace AtlasCore.Runtime
             if (!There(r.B)) { Tie(r.Id, true, RopeEnd.Loose()); CameOff?.Invoke(r, true); }
         }
 
+        const double Stump = .6;
         void Break(Rope r, double dt)
         {
+            // What has just torn has nothing left that could tear it: it needs a moment to come to rest.
+            if (r.Torn > 0) { r.Torn -= dt; r.Over = 0; return; }
             // A short jerk only makes it groan. A tenth of a second over its strength is the end.
             r.Over = r.Line.Tension > r.Spec.Breaks ? r.Over + dt : 0;
             if (r.Over < .1 && r.Line.Tension < r.Spec.Breaks * 1.6) return;
             double cut = r.Line.Tightest * r.Line.Piece, spare = r.Full - r.Length;
-            Divide(r, r.Line.Snap(r.Line.Tightest), cut, spare);
+            var other = Divide(r, r.Line.Snap(r.Line.Tightest), cut, spare);
+            // A stump a hand long is no rope any more. It drops off, and with it all that would still be reckoned for it.
+            foreach (var bit in new[] { r, other }) if (bit.Full < Stump && (bit.A.Tie == RopeTie.Loose || bit.B.Tie == RopeTie.Loose)) Remove(bit.Id);
         }
 
         /// <summary>How the drum at end B is held or turned. Nothing: an ordinary knot, which does not give.</summary>
@@ -358,10 +363,10 @@ namespace AtlasCore.Runtime
         {
             if (!reg.Ropes.TryGetValue(id, out var r) || r.Spec.Straight) return;
             if (d == null) { if (r.Line.Drum != null) { r.Line.Drum = null; Stir(r); } return; }
-            var was = r.Line.Drum; if (was != null && was.Drag == d.Holds && was.Rub == d.Rubs && was.Out == d.OutAtMost && was.Pull == d.Pulls && was.Speed == d.InAtMost && was.Power == d.Power) return;
-            r.Line.Drum = new RopeDrum { V = was?.V ?? 0, Felt = was?.Felt ?? 0, Drag = System.Math.Max(0, d.Holds), Rub = System.Math.Max(0, d.Rubs), Out = System.Math.Clamp(d.OutAtMost, 0, 60), Pull = System.Math.Max(0, d.Pulls), Speed = System.Math.Clamp(d.InAtMost, 0, 20), Power = System.Math.Max(1, d.Power), Most = r.Full };
+            var was = r.Line.Drum; if (was != null && was.Drag == d.Holds && was.Each == d.HoldsPerBlock && was.Rub == d.Rubs && was.Out == d.OutAtMost && was.Pull == d.Pulls && was.Speed == d.InAtMost && was.Power == d.Power) return;
+            r.Line.Drum = new RopeDrum { V = was?.V ?? 0, Felt = was?.Felt ?? 0, Drag = System.Math.Max(0, d.Holds), Each = System.Math.Max(0, d.HoldsPerBlock), Rub = System.Math.Max(0, d.Rubs), Out = System.Math.Clamp(d.OutAtMost, 0, 60), Pull = System.Math.Max(0, d.Pulls), Speed = System.Math.Clamp(d.InAtMost, 0, 20), Power = System.Math.Max(1, d.Power), Most = r.Full };
             // A brake put on what sleeps and is held anyway changes nothing.
-            if (!(r.Line.Asleep && was == null && d.Pulls <= 0 && d.Holds > r.Tension * 1.05)) Stir(r);
+            if (!(r.Line.Asleep && was == null && d.Pulls <= 0 && d.Holds + d.HoldsPerBlock * r.Length > r.Tension * 1.05)) Stir(r);
         }
 
         /// <summary>Cuts a rope at a place along it. What still lies coiled at end B stays there. Null when a side would be too short to be a rope.</summary>
@@ -376,7 +381,7 @@ namespace AtlasCore.Runtime
         Rope Divide(Rope r, RopeLine other, double cut, double spare)
         {
             Rouse(r); var second = new Rope(Rope.Same(r.Spec), other.Length, other.Length + spare, other.P) { B = r.B };
-            second.Line.V = other.V; (second.Line.Drum, r.Line.Drum) = (r.Line.Drum, null); if (second.Line.Drum != null) second.Line.Drum.Most = second.Full; r.B = RopeEnd.Loose(); r.Limp(); r.Full = r.Length; r.Over = 0; Stir(r);
+            second.Line.V = other.V; (second.Line.Drum, r.Line.Drum) = (r.Line.Drum, null); if (second.Line.Drum != null) second.Line.Drum.Most = second.Full; r.B = RopeEnd.Loose(); r.Limp(); r.Full = r.Length; r.Over = 0; r.Torn = second.Torn = .5; Stir(r);
             reg.Ropes[second.Id] = second;
             foreach (var (eid, g) in grips.Where(g => g.Value.Rope == r.Id && g.Value.Grip.Along > cut).ToArray()) { g.Grip.RopeId = second.Id.ToString("N"); g.Grip.Along = (float)System.Math.Max(0, g.Grip.Along - cut); grips[eid] = (second.Id, g.Grip, g.Ms); }
             Broke?.Invoke(r, second);

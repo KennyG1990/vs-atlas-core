@@ -83,6 +83,8 @@ namespace AtlasCore.Api
     {
         /// <summary>The pull it takes to turn it, in newtons. Little for a loose drum. For a brake as much as the brake holds: with more it slips, softly.</summary>
         public double Holds { get; init; } = 60;
+        /// <summary>And so many newtons more for every block of rope that is out. A little over the rope's own weight, and it never runs off by itself.</summary>
+        public double HoldsPerBlock { get; init; }
         /// <summary>A drum that runs rubs harder the faster it goes: so many newtons at one block a second, four times as many at two. It keeps the rope tight behind whatever pulls it off.</summary>
         public double Rubs { get; init; }
         /// <summary>Never lets rope out faster than this, in blocks a second. Nothing: a ratchet.</summary>
