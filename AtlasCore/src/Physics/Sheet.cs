@@ -72,6 +72,26 @@ namespace AtlasCore.Physics
             s.Cut(1); return s;
         }
 
+        V3 mouth; double full; V3[] due; double led;
+        /// <summary>Lays a bag down in a heap round its mouth: every ring drawn in, one in folds on the other.</summary>
+        public void Heap(V3 at, int seed)
+        {
+            Stands(at); var rnd = new System.Random(seed); double far = 0; foreach (var p in P) far = System.Math.Max(far, (p - at).Length); double wide = System.Math.Clamp(far * .14, 1.2, 4);
+            for (int v = 1; v <= V; v++) for (int u = 0; u < U; u++) { double a = u * 2 * System.Math.PI / U, r = .7 + wide * (.35 + .65 * System.Math.Abs(System.Math.Sin(v * 1.3 + 1))) * System.Math.Min(1, v / 3.0) * (.85 + .3 * rnd.NextDouble()); P[At(u, v)] = at + new V3(r * System.Math.Cos(a), .15 + v * .05 + rnd.NextDouble() * .15, r * System.Math.Sin(a)); }
+            System.Array.Clear(Speed); Rest = 0;
+        }
+        /// <summary>It stands already, full.</summary>
+        public void Stands(V3 at) => (mouth, full, due) = (at, System.Math.Max(1, Room()), (V3[])P.Clone());
+
+        /// <summary>Warm air in it, so much of what goes in, from 0 to 1. It presses from inside, the harder the higher up, and that is what lifts it.</summary>
+        public void Fill(double share)
+        {
+            if (share < .02) { (Inside, led) = (null, 0); return; } led = 45 * share * share * share;
+            // At first all of it lies on the little air there is, and that has to be blown in hard enough to lift it. Once it has spread out, a breath is enough.
+            double x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; foreach (var p in P) { x0 = System.Math.Min(x0, p.X); x1 = System.Math.Max(x1, p.X); z0 = System.Math.Min(z0, p.Z); z1 = System.Math.Max(z1, p.Z); }
+            double most = System.Math.Max(9, 1.6 * Area * KgPerArea * Air.Gravity / System.Math.Max(4, (x1 - x0) * (z1 - z0) * .75)), press = System.Math.Clamp((share - Room() / full) * 1500, -25, most); Inside = p => System.Math.Max(-1, press + 2.8 * System.Math.Max(0, p.Y - mouth.Y) * share);
+        }
+
         /// <summary>How much room there is in it, reckoned from its middle, with lids on both ends.</summary>
         public double Room()
         {
@@ -103,7 +123,7 @@ namespace AtlasCore.Physics
             for (int v = 0; v < V; v++) for (int u = 0; u <= (Closed ? U - 1 : U); u++) { int left = u > 0 ? u - 1 : Closed ? U - 1 : -1; Tie(At(u, v), At(u, v + 1), u < U ? v * U + u : -1, left >= 0 ? v * U + left : -1, (u < U ? Broad(u, v) : 0) + (left >= 0 ? Broad(left, v) : 0), 1); }
             // Slantwise the weave gives: a twentieth as firm.
             for (int v = 0; v < V; v++) for (int u = 0; u < U; u++) { double w = System.Math.Min(Tall(u, v), Broad(u, v)) * 2; Tie(At(u, v), At(u + 1, v + 1), v * U + u, -1, w, .05); Tie(At(u + 1, v), At(u, v + 1), v * U + u, -1, w, .05); }
-            for (int i = 0; i < Points; i++) { double air = KgPerArea > 0 ? kg[i] / KgPerArea * Along : 0; give[i] = 1 / System.Math.Max(1e-6, kg[i] + air); }
+            for (int i = 0; i < Points; i++) { double air = KgPerArea > 0 ? kg[i] / KgPerArea * Along : 0; give[i] = 1 / System.Math.Max(Closed ? .8 : 1e-6, kg[i] + air); }       // the hem of a bag is a rope: without it a few grams there would be flung about by the kilograms above
         }
 
         /// <summary>Spread out between these corners, at rest. One with a lot to spare is held up in the middle, so that it comes down over whatever stands between its corners.</summary>
@@ -158,8 +178,9 @@ namespace AtlasCore.Physics
                     var w = walls[box[e]]; if (p.X <= w.Min.X - Thick || p.X >= w.Max.X + Thick || p.Y <= w.Min.Y - Thick || p.Y >= w.Max.Y + Thick || p.Z <= w.Min.Z - Thick || p.Z >= w.Max.Z + Thick) continue;
                     double least = double.MaxValue; int side = -1;
                     for (int s = 0; s < 6; s++) { if ((w.Shut >> s & 1) != 0) continue; int a = s >> 1; double deep = (s & 1) == 0 ? p[a] - w.Min[a] + Thick : w.Max[a] + Thick - p[a]; if (deep < least) (least, side) = (deep, s); }
+                    if (led > .02 && least > .25) continue;          // caught under a deck or a rail while it rises: the crew pulls it free
                     if (side < 0) { least = w.Max.Y + Thick - p.Y; side = 3; }
-                    int axis = side >> 1; p[axis] += (side & 1) == 0 ? -least : least;
+                    int axis = side >> 1; p[axis] += (side & 1) == 0 ? -least : least; if (least > Thick * 1.5) before[i][axis] += (side & 1) == 0 ? -least : least;      // set free from deep inside, it is only put somewhere else, not thrown
                     V3 slid = p - before[i]; slid[axis] = 0; double far = slid.Length, stays = .5 * least; p = far <= stays ? p - slid : p - slid * (stays / far); hit = true;
                 }
                 P[i] = p; if (!hit) return;
@@ -180,7 +201,8 @@ namespace AtlasCore.Physics
                 {
                     before[i] = P[i];
                     if (hold[i] != 0) { var o = holds[hold[i] - 1]; P[i] = o.At + o.Moves * (h * (part + 1)); Pull[hold[i] - 1] += push[i] + new V3(0, -Air.Gravity * kg[i], 0); continue; }
-                    Speed[i] += (push[i] + new V3(0, -Air.Gravity * kg[i], 0)) * (give[i] * h); P[i] += Speed[i] * h;
+                    Speed[i] += (push[i] + new V3(0, -Air.Gravity * kg[i], 0)) * (give[i] * h); if (led > 0) Speed[i] += ((due[i] - P[i]) * led - Speed[i] * (led * .5)) * h;      // people with ropes in their hands lead it to where it is to stand
+                    P[i] += Speed[i] * h;
                 }
                 for (int k = 0; k < count; k++)
                 {
@@ -190,7 +212,7 @@ namespace AtlasCore.Physics
                     double q = over / (wa + wb + l.Soft / hh); d *= q / far; if (wa > 0) P[l.A] += d * wa; if (wb > 0) P[l.B] -= d * wb;
                     double f = q / hh; l.Load += f; if (wa == 0) Pull[hold[l.A] - 1] += d * (1 / hh); if (wb == 0) Pull[hold[l.B] - 1] -= d * (1 / hh);
                 }
-                if (nx > 0) for (int i = 0; i < n; i++) if (hold[i] == 0) Rests(i);
+                if (nx > 0 && led < 1.2) for (int i = 0; i < n; i++)      /* a third full it hangs free of the deck, and a fold still caught there is pulled clear */ if (hold[i] == 0) Rests(i);
                 for (int i = 0; i < n; i++) if (hold[i] == 0) Speed[i] = (P[i] - before[i]) * (1 / h); else Speed[i] = holds[hold[i] - 1].Moves;
                 // The threads rub on each other: what moves together keeps moving, what works against its neighbour gets tired.
                 double rubs = System.Math.Min(.5, Rubs * h);

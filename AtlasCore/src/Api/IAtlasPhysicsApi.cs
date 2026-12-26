@@ -429,6 +429,11 @@ namespace AtlasCore.Api
         void TieCloth(Guid id, int corner, RopeEnd to);
         /// <summary>Client only. Shows how a piece would hang between these corners and a last one that is still being chosen. Nothing takes it away again.</summary>
         ICloth TryCloth(ClothSpec spec, IReadOnlyList<RopeEnd> corners, Vec3d last, double slack = .04);
+        /// <summary>
+        /// Client only. A bag of cloth with its mouth held at this place, for the eye. It lies there in a heap and fills with warm air as far as share says, from 0 to 1. The rings are its shape when it is full, from the mouth up: how far each reaches along, how high it is, how far across.
+        /// turn turns it about the upright axis, in radians. Disposed of, it is gone.
+        /// </summary>
+        IDisposable ShowBag(ClothSpec spec, Vec3d mouth, IReadOnlyList<Vec3d> rings, double turn, System.Func<double> share, bool full = false);
         /// <summary>Server only. It has torn, or torn further.</summary>
         event System.Action<ICloth> ClothTore;
         /// <summary>Server only. A corner came off, because what it was tied to is gone.</summary>

@@ -1037,6 +1037,7 @@ namespace AtlasCore
         public void RemoveCloth(Guid id) => cloths?.Remove(id);
         public void TieCloth(Guid id, int corner, RopeEnd to) => cloths?.Tie(id, corner, to);
         public ICloth TryCloth(ClothSpec spec, IReadOnlyList<RopeEnd> corners, Vec3d last, double slack = .04) => clothView?.Try(spec, corners, last, slack);
+        public IDisposable ShowBag(ClothSpec spec, Vec3d mouth, IReadOnlyList<Vec3d> rings, double turn, System.Func<double> share, bool full = false) => clothView?.Show(spec, mouth, rings, turn, share, full);
         public event System.Action<ICloth> ClothTore;
         public event System.Action<ICloth, int> ClothCameOff;
         public bool IsOnRope(long entityId) => RopeHands.Has(coreApi?.Side ?? EnumAppSide.Server, entityId);
