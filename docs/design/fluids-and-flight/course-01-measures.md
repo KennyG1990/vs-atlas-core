@@ -86,7 +86,7 @@ Remember this line. It explains wings, propellers and rotors.
 
 **Energy** is the ability to do work. It comes in many coats and can change from one into another, but it never appears from nothing and never vanishes.
 
-- **Energy of height:** weight × height. The aeroplane of 1,000 kg at 1,000 metres has 9,810 × 1,000 = 9.8 million joules in store. A glider lives on this.
+- **Energy of altitude:** weight × altitude. The aeroplane of 1,000 kg at 1,000 metres has 9,810 × 1,000 = 9.8 million joules in store. A glider lives on this.
 - **Energy of motion:** ½ × mass × speed². At 50 metres per second: ½ × 1,000 × 2,500 = 1.25 million joules.
 - **Pressure**, too, is energy: a cubic metre of fluid under a pressure of one pascal can do one joule of work. Chapter 5 builds on this.
 - **Heat** is the motion of the smallest parts of a thing. Rubbing and swirling turn the other kinds into heat, and that heat is lost for flying.

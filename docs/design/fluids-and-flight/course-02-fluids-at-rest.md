@@ -59,7 +59,7 @@ Think of a column of water one metre square, from the surface down to a depth *h
 
 *Added pressure = density × g × depth* &nbsp; p = ρ × g × h
 
-**Held constant:** the density. That is right for water. For air it is right only over small heights, because the air at the bottom is squeezed by the air above. Chapter 4 takes this up.
+**Held constant:** the density. That is right for water. For air it is right only over small altitudes, because the air at the bottom is squeezed by the air above. Chapter 4 takes this up.
 
 *Example.* 10 metres down in fresh water: 1,000 × 9.81 × 10 = 98,100 pascals. That comes on top of the air above, 101,300. Together it is about twice the pressure at the surface. Every further 10 metres add about one more.
 
@@ -91,7 +91,7 @@ The gas laws in chapter 3 need absolute pressure. Forgetting this is the most co
 
 **The barometer.** Close one end of a long glass pipe, fill it with mercury and turn it over into a dish of mercury. The mercury sinks a little and leaves an empty space on top. The air presses on the dish and holds up a column of about 760 millimetres. Evangelista Torricelli did this in 1643. With water the pipe would have to be more than 10 metres long, for water is 13.6 times lighter.
 
-**The capsule.** A flat metal box without air inside is pressed together more or less by the air outside. A lever makes the small movement visible. This is an **aneroid** barometer. Turn its dial into metres, and you have an **altimeter**: it measures pressure and tells you a height. How that works, and where it goes wrong, is in chapter 4.
+**The capsule.** A flat metal box without air inside is pressed together more or less by the air outside. A lever makes the small movement visible. This is an **aneroid** barometer. Turn its dial into metres, and you have an **altimeter**: it measures pressure and tells you an altitude. How that works, and where it goes wrong, is in chapter 4.
 
 > **Picture.** `<airpicture name="column" of="mercury" instruments="barometer,capsule" slider="air pressure" from="95000" to="105000" start="101325"></airpicture>`
 > *Two instruments, one pressure.*

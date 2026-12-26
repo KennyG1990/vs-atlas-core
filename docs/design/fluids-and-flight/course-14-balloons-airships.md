@@ -1,6 +1,6 @@
 # Chapter 14: Balloons and airships
 
-**What this chapter gives you:** how much lighter air can carry, how hot-air and gas balloons differ, what limits their height, and what is special about flying something that weighs nothing.
+**What this chapter gives you:** how much lighter air can carry, how hot-air and gas balloons differ, what limits their altitude, and what is special about flying something that weighs nothing.
 
 **Pages:** [14.1 Static lift](#141-static-lift) · [14.2 Flying with hot air](#142-flying-with-hot-air) · [14.3 Flying with light gas](#143-flying-with-light-gas) · [14.4 Sun, night and weather](#144-sun-night-and-weather) · [14.5 Airships](#145-airships) · [14.6 Weightless, but not massless](#146-weightless-but-not-massless) · [14.7 Summary and questions](#147-summary-and-questions)
 
@@ -52,9 +52,9 @@ In 1783 the brothers Montgolfier sent up balloons of cloth and paper over a fire
 **Heat.** To warm 2,800 cubic metres from 15 to 100 degrees takes about 257 million joules. A burner of 2.5 megawatts needs nearly two minutes for this, without losses. The skin loses heat all the time: in proportion to its area and to the difference in temperature. The pilot replaces this with short bursts.
 
 > **Picture.** `<airpicture name="float" in="air" button="burner,vent"></airpicture>`
-> *Try to hold a height. The balloon answers late.*
+> *Try to hold an altitude. The balloon answers late.*
 
-**Control.** The pilot has two: burner and **vent**, a round flap in the top that lets hot air out. It answers slowly. After a burst some seconds pass before it rises, and a large mass has to be set moving (page 14.6). So a pilot acts early and in small steps. *Direction* can only be chosen by looking for a height where the wind blows the right way.
+**Control.** The pilot has two: burner and **vent**, a round flap in the top that lets hot air out. It answers slowly. After a burst some seconds pass before it rises, and a large mass has to be set moving (page 14.6). So a pilot acts early and in small steps. *Direction* can only be chosen by looking for an altitude where the wind blows the right way.
 
 **The size.** Volume goes with the cube of the width, skin with the square. A ball twice as wide has four times the cloth, eight times the air and eight times the lift. So a large balloon carries more for every square metre of cloth and cools more slowly.
 
@@ -84,7 +84,7 @@ Helium is twice as dense as hydrogen, and yet lifts only 7 percent less. Again i
 
 **A slack balloon keeps its lift.** Fill it only partly on the ground. As it rises, the pressure falls and the gas expands. The number of kilograms of gas stays the same. And since the air outside gets thinner in the same proportion, the *weight* of the displaced air stays the same too. So does the lift, as long as gas and air are equally warm. Such a balloon does not stop by itself.
 
-**Pressure height.** At some height the bag is full. Going on, gas has to escape through the open neck below, or the bag would burst. From here on the volume is fixed, and lift falls with the density of the air. This height is called **pressure height**. A balloon that is 80 percent full on the ground reaches it at about 2,260 metres, one that is 90 percent full at about 1,080.
+**Pressure height.** At some altitude the bag is full. Going on, gas has to escape through the open neck below, or the bag would burst. From here on the volume is fixed, and lift falls with the density of the air. This altitude is called **pressure height**. A balloon that is 80 percent full on the ground reaches it at about 2,260 metres, one that is 90 percent full at about 1,080.
 
 **The ceiling** is where the lift of the full bag equals the weight. *Example:* 1,000 cubic metres of helium lift 1,056 kg at sea level. With a total load of 900 kg it is in balance where the air has 900 ÷ 1,056 = 85 percent of its density. The table of page 4.5 puts this at about 1,630 metres.
 
@@ -105,9 +105,9 @@ Helium is twice as dense as hydrogen, and yet lifts only 7 percent less. Again i
 
 **In an inversion** a balloon that is just in balance stops: above, the air is warmer, so less dense, and displacing it gives less lift. For the same reason smoke stops there (page 4.7).
 
-**With height,** for a hot-air balloon that keeps the same inside temperature, in the standard atmosphere:
+**With altitude,** for a hot-air balloon that keeps the same inside temperature, in the standard atmosphere:
 
-| Height | Outside | Lift of 2,800 m³ at 100 °C |
+| Altitude | Outside | Lift of 2,800 m³ at 100 °C |
 |---|---|---|
 | 0 m | 15 °C | 781 kg |
 | 1,000 m | 8.5 °C | 763 kg |
@@ -133,7 +133,7 @@ An **airship** is a balloon that can be steered: long in shape, with engines and
 - **Semi-rigid:** the same, with a stiff keel below that carries engines and loads.
 - **Rigid:** a framework with a skin over it. The gas is in many separate cells. Only this allows very large ships, as those of Count Zeppelin.
 
-**Ballonets.** The envelope of a non-rigid ship must always be tight, at every height. But its gas expands and shrinks. So inside are one or more bags filled with *air*, the **ballonets**. As the ship climbs, the gas grows, and air is let out of them. As it comes down, fans or scoops blow air in. Gas is not lost. Where the ballonets are empty is the pressure height. The ship should not go higher. One ballonet in front and one at the back also serve to trim: air is heavier than the gas, so more air in front lowers the nose.
+**Ballonets.** The envelope of a non-rigid ship must always be tight, at every altitude. But its gas expands and shrinks. So inside are one or more bags filled with *air*, the **ballonets**. As the ship climbs, the gas grows, and air is let out of them. As it comes down, fans or scoops blow air in. Gas is not lost. Where the ballonets are empty is the pressure height. The ship should not go higher. One ballonet in front and one at the back also serve to trim: air is heavier than the gas, so more air in front lowers the nose.
 
 > **Picture.** `<airpicture name="float" in="air" shape="airship" slider="height" from="0" to="3000" start="500" ballonets="yes"></airpicture>`
 > *The outer shape stays. Inside, gas and air share the room.*
@@ -170,7 +170,7 @@ Together 5,150 kg: more than six times what hangs on it.
 
 - It starts slowly and it stops slowly. Rising at one metre per second, it goes on rising for a long way after the burner is off.
 - A gust gets hold of it only slowly. For the first seconds the wind blows *past* it, and the envelope is pushed in on one side.
-- **Drifting freely, there is no wind aboard.** A balloon moves with the air. The flag hangs down, a candle would burn quietly. Only when the wind changes with height or time does one feel it.
+- **Drifting freely, there is no wind aboard.** A balloon moves with the air. The flag hangs down, a candle would burn quietly. Only when the wind changes with altitude or time does one feel it.
 - **Tied down, it feels all of it.** At 10 metres per second on a ball 17.5 metres across, with a drag coefficient of about 0.3: ½ × 1.225 × 100 × 240 × 0.3 = 4,400 newtons, as much as 450 kg pulling on the ropes. At 20 metres per second it is four times as much.
 
 **Common mistake.** "What floats can be stopped by hand." People have been crushed and dragged by airships that weighed nothing.

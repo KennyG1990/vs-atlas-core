@@ -1,8 +1,8 @@
 # Chapter 9: Theory of flight
 
-**What this chapter gives you:** how the forces work together in level flight, climbing, gliding and turning, and what weight, height and temperature do to an aircraft's performance.
+**What this chapter gives you:** how the forces work together in level flight, climbing, gliding and turning, and what weight, altitude and temperature do to an aircraft's performance.
 
-**Pages:** [9.1 Straight and level](#91-straight-and-level) · [9.2 Speed and power in level flight](#92-speed-and-power-in-level-flight) · [9.3 Climbing](#93-climbing) · [9.4 Gliding](#94-gliding) · [9.5 Turning](#95-turning) · [9.6 Load factor and the limits of flight](#96-load-factor-and-the-limits-of-flight) · [9.7 Weight, height and temperature](#97-weight-height-and-temperature) · [9.8 Taking off and landing](#98-taking-off-and-landing) · [9.9 Summary and questions](#99-summary-and-questions)
+**Pages:** [9.1 Straight and level](#91-straight-and-level) · [9.2 Speed and power in level flight](#92-speed-and-power-in-level-flight) · [9.3 Climbing](#93-climbing) · [9.4 Gliding](#94-gliding) · [9.5 Turning](#95-turning) · [9.6 Load factor and the limits of flight](#96-load-factor-and-the-limits-of-flight) · [9.7 Weight, altitude and temperature](#97-weight-altitude-and-temperature) · [9.8 Taking off and landing](#98-taking-off-and-landing) · [9.9 Summary and questions](#99-summary-and-questions)
 
 ## 9.1 Straight and level
 
@@ -13,7 +13,7 @@ Four forces act on an aeroplane in flight:
 - **Drag**, along the airflow, backwards.
 - **Thrust**, forwards, roughly along the long axis.
 
-**In steady level flight they are balanced in pairs:** lift = weight and thrust = drag. *Steady* is the important word: no change of speed, height or direction. The aircraft can be slow or fast, the balance is the same.
+**In steady level flight they are balanced in pairs:** lift = weight and thrust = drag. *Steady* is the important word: no change of speed, altitude or direction. The aircraft can be slow or fast, the balance is the same.
 
 > **Picture.** `<airpicture name="forces" what="plane" slider="speed" from="26" to="60" start="50"></airpicture>`
 > *Lift and weight stay equal. The angle of attack sets itself. Drag changes, and thrust has to follow.*
@@ -66,7 +66,7 @@ The aircraft climbs because thrust is larger than drag, not because lift is larg
 
 **Angle of climb.** *sin(angle) = (thrust - drag) ÷ weight*. It depends on spare *thrust*. The speed for the steepest climb, **Vx**, is used to get over trees at the end of a field.
 
-**Rate of climb.** *metres per second = spare power ÷ weight*. It depends on spare *power*. The speed for the fastest climb, **Vy**, is a little higher. It is used to gain height soon.
+**Rate of climb.** *metres per second = spare power ÷ weight*. It depends on spare *power*. The speed for the fastest climb, **Vy**, is a little higher. It is used to gain altitude soon.
 
 *Example.* At 38.2 metres per second thrust is 75,000 ÷ 38.2 = 1,964 newtons and drag 857. sin(angle) = 1,107 ÷ 9,810 = 0.113, so 6.5 degrees. Rate of climb: (75,000 - 32,700) ÷ 9,810 = 4.3 metres per second.
 
@@ -86,7 +86,7 @@ Without thrust three forces are left: weight, lift and drag. They can be in bala
 
 *tan(glide angle) = drag ÷ lift*
 
-**The glide ratio** says how far it goes for each metre of height. It is the same number as L/D.
+**The glide ratio** says how far it goes for each metre of altitude. It is the same number as L/D.
 
 *Example.* Our aeroplane with the engine stopped: best L/D is 11.4, at 38.2 metres per second. From 1,000 metres it gets 11.4 kilometres far. It sinks at 38.2 ÷ 11.4 = 3.3 metres per second.
 
@@ -172,13 +172,13 @@ A turn is not the only cause. Pulling out of a dive, or a gust from below, raise
 
 **On the right** is the never-exceed speed. Beyond it parts can begin to flutter (page 10.7).
 
-*Back: [9.5 Turning](#95-turning) · Next: [9.7 Weight, height and temperature](#97-weight-height-and-temperature)*
+*Back: [9.5 Turning](#95-turning) · Next: [9.7 Weight, altitude and temperature](#97-weight-altitude-and-temperature)*
 
-## 9.7 Weight, height and temperature
+## 9.7 Weight, altitude and temperature
 
 **More weight.** Lift has to grow, and speed for the same CL grows with the root. With 20 percent more weight: stall speed, best glide and climb speed all 9.5 percent higher. Take-off run at the same thrust: 44 percent longer, because there is more mass to speed up *and* a higher speed to reach. Climb is much worse.
 
-**Thinner air,** from height, from heat or from both: this is density altitude (page 4.6). Three things happen:
+**Thinner air,** from altitude, from heat or from both: this is density altitude (page 4.6). Three things happen:
 
 1. **The wing** needs more true speed for the same lift, by the root. The indicated speeds stay the same.
 2. **The propeller** throws back less air at the same turns.
@@ -212,20 +212,20 @@ A turn is not the only cause. Pulling out of a dive, or a gust from below, raise
 
 **The runway** counts too. Grass, snow and mud hold back. Uphill is longer. A wet surface hardly matters on take-off, but a lot when braking.
 
-**Landing** is the opposite: get rid of height and speed at the same place. The approach is flown at about 1.3 times the stall speed: enough distance from the stall, not too much energy. With flaps ours stalls at 21.8, so it comes in at 28. Shortly above the ground the pilot raises the nose slowly, the descent flattens, drag rises, and the aircraft settles as the speed runs out. This is the **flare**.
+**Landing** is the opposite: get rid of altitude and speed at the same place. The approach is flown at about 1.3 times the stall speed: enough distance from the stall, not too much energy. With flaps ours stalls at 21.8, so it comes in at 28. Shortly above the ground the pilot raises the nose slowly, the descent flattens, drag rises, and the aircraft settles as the speed runs out. This is the **flare**.
 
 **Ground effect** (page 8.2) reduces drag in the last metres. Coming in too fast, the aircraft floats far down the runway. 10 percent too much speed is 21 percent too much energy.
 
 **Crosswind.** With wind from the side the aircraft has to point a little into it to follow the runway. Just before touching down it is straightened with the rudder, and the wing towards the wind is lowered.
 
-*Back: [9.7 Weight, height and temperature](#97-weight-height-and-temperature) · Next: [9.9 Summary and questions](#99-summary-and-questions)*
+*Back: [9.7 Weight, altitude and temperature](#97-weight-altitude-and-temperature) · Next: [9.9 Summary and questions](#99-summary-and-questions)*
 
 ## 9.9 Summary and questions
 
 - Steady level flight: lift = weight, thrust = drag.
 - Top speed is where power required equals power available. What is left over below it serves to climb.
 - Climb: sin(angle) = (thrust - drag) ÷ weight. Rate = spare power ÷ weight. Lift is slightly less than weight.
-- Glide: distance ÷ height = L/D. Weight changes the speed, not the distance.
+- Glide: distance ÷ altitude = L/D. Weight changes the speed, not the distance.
 - Turn: the leaning lift pulls it round. Radius = v² ÷ (g tan(bank)).
 - n = 1 ÷ cos(bank). Stall speed grows with √n.
 - Thin air: higher true speeds, weaker propeller and engine, longer run.

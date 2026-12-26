@@ -10,7 +10,7 @@ The physics of this world uses the same formulas and the same numbers as the cou
 
 **Weight.** What a thing weighs is the density of its material times its volume (page 1.2). A chiselled block weighs what is left of it.
 
-**Air.** Its density follows from pressure and temperature by the gas law (page 3.4), at every place and at every moment. Pressure falls with height as on page 4.2. The temperature comes from the weather: climate, season, time of day and height. The coldest hour is about four in the morning, the warmest about four in the afternoon.
+**Air.** Its density follows from pressure and temperature by the gas law (page 3.4), at every place and at every moment. Pressure falls with altitude as on page 4.2. The temperature comes from the weather: climate, season, time of day and altitude. The coldest hour is about four in the morning, the warmest about four in the afternoon.
 
 **Floating.** Every part under water is pushed up with the weight of the water it displaces, and the push acts where that part is (chapter 2). Cargo that stands on deck makes a hull lie deeper. Weight on one side makes it lean. Water that gets in counts as weight.
 
@@ -18,7 +18,7 @@ The physics of this world uses the same formulas and the same numbers as the cou
 
 **Wind and drag.** They go with the square of the speed and with the density (page 7.1), for ships, balloons, loads on ropes and everything that falls. What counts is the airspeed. Whoever drifts with the wind feels none, and a windmill on the deck of such a ship stands still.
 
-**Forces.** Nothing sets a speed or a height. Lift, weight, thrust and drag act where they really act, and what a ship does follows from all of them together (chapters 1, 9 and 11).
+**Forces.** Nothing sets a speed or an altitude. Lift, weight, thrust and drag act where they really act, and what a ship does follows from all of them together (chapters 1, 9 and 11).
 
 **Propellers.** Thrust and torque follow from turns, width, airspeed and density, with the numbers of real propellers. The stream behind is worked out by the momentum of page 12.1. A rudder in it works even at a standstill. The torque turns the ship the other way.
 
@@ -28,8 +28,8 @@ The physics of this world uses the same formulas and the same numbers as the cou
 
 - **What lies in a chest weighs nothing.** Only the chest does.
 - **Thin and hollow things** are drawn thicker than they really are. They are weighed as what they would be: a chest by its walls, a chair as thin wood.
-- **Height is drawn together.** This world is only a few hundred blocks high. So that height matters at all, one block up counts as 25 metres for the thinning of the air. 100 blocks are like 2,500 metres in the table of page 4.5. The temperature falls by 0.16 degrees for each block, which with this scale is close to the real 6.5 degrees for 1,000 metres.
-- **The wind blows from west to east,** at every height. Higher up it only gets stronger.
+- **Altitude is drawn together.** This world is only a few hundred blocks high. So that altitude matters at all, one block up counts as 25 metres for the thinning of the air. 100 blocks are like 2,500 metres in the table of page 4.5. The temperature falls by 0.16 degrees for each block, which with this scale is close to the real 6.5 degrees for 1,000 metres.
+- **The wind blows from west to east,** at every altitude. Higher up it only gets stronger.
 - **The top of the world is warm.** An inversion lies over everything. No balloon rises through it.
 - **Drag is counted face by face.** Each outer face is pushed according to its angle to the wind and rubs a little. That gives good values for blocks, balls and long rounded bags. But no stream is worked out *around* a thing. So nothing stands in the lee of something else, and a wake disturbs nobody.
 - **Friction is one fixed number.** There is no boundary layer, no transition and no Reynolds number.

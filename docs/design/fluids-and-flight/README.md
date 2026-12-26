@@ -16,7 +16,7 @@ Asked for by Ken on 2026-12-25: a whole course that one can read in the game, as
 | [6 The aerofoil and lift](course-06-aerofoil.md) | 8 | parts, how lift arises, pressures, formula, angle of attack, stall, ice |
 | [7 Drag](course-07-drag.md) | 8 | form, friction, interference, induced, best speed, falling |
 | [8 The whole wing](course-08-wing.md) | 6 | aspect ratio, vortices, ground effect, washout, flaps, slats, spoilers, speed brakes |
-| [9 Theory of flight](course-09-flight.md) | 9 | level, power, climb, glide, turn, load factor, weight, height and heat, take-off |
+| [9 Theory of flight](course-09-flight.md) | 9 | level, power, climb, glide, turn, load factor, weight, altitude and heat, take-off |
 | [10 Stability and control](course-10-stability.md) | 8 | axes, tail, dihedral, fin, controls, adverse yaw, trim, flutter |
 | [11 Weight and balance](course-11-weight-balance.md) | 6 | datum, arm, moment, worked example, limits, weighing |
 | [12 Propellers](course-12-propellers.md) | 8 | thrust, blade element, pitch and slip, constant speed, forces, turning effects, nacelles |

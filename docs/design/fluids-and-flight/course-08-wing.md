@@ -43,7 +43,7 @@ They are strongest when much lift is made at low speed: a *heavy, slow* aircraft
 
 **Ground effect.** Close to the ground the air cannot sink freely. The vortices cannot spread. The downwash gets smaller, the lift leans back less, and *induced drag* falls.
 
-| Height of the wing above the ground | Induced drag |
+| Altitude of the wing above the ground | Induced drag |
 |---|---|
 | One span | hardly less (about 1 percent) |
 | A quarter of the span | about a quarter less |
@@ -147,7 +147,7 @@ At 25 metres per second the same plate gives only a quarter, 245 newtons. **Spee
 
 1. A wing has 12 metres of span and 18 square metres. What are its aspect ratio and mean chord?
 2. Two aircraft have the same CL max. One has 50, the other 200 kg per square metre. How do their stall speeds compare?
-3. Induced drag at height is 700 newtons. About how much is it at a tenth of the span above the runway?
+3. Induced drag at altitude is 700 newtons. About how much is it at a tenth of the span above the runway?
 4. With slats out but at the same small angle, does the wing lift more?
 5. Why are spoilers raised right after touching down?
 6. A speed brake gives 1,000 newtons at 60 metres per second. How much at 20?

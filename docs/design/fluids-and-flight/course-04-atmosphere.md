@@ -1,8 +1,8 @@
 # Chapter 4: The atmosphere
 
-**What this chapter gives you:** what air is made of, how pressure, temperature and density change with height, and what the different kinds of altitude mean.
+**What this chapter gives you:** what air is made of, how pressure, temperature and density change with altitude, and what the different kinds of altitude mean.
 
-**Pages:** [4.1 What air is made of](#41-what-air-is-made-of) · [4.2 Pressure and height](#42-pressure-and-height) · [4.3 Temperature and height](#43-temperature-and-height) · [4.4 Density: what flying is about](#44-density-what-flying-is-about) · [4.5 The standard atmosphere](#45-the-standard-atmosphere) · [4.6 Five kinds of altitude](#46-five-kinds-of-altitude) · [4.7 Rising, sinking and wind](#47-rising-sinking-and-wind) · [4.8 Summary and questions](#48-summary-and-questions)
+**Pages:** [4.1 What air is made of](#41-what-air-is-made-of) · [4.2 Pressure and altitude](#42-pressure-and-altitude) · [4.3 Temperature and altitude](#43-temperature-and-altitude) · [4.4 Density: what flying is about](#44-density-what-flying-is-about) · [4.5 The standard atmosphere](#45-the-standard-atmosphere) · [4.6 Five kinds of altitude](#46-five-kinds-of-altitude) · [4.7 Rising, sinking and wind](#47-rising-sinking-and-wind) · [4.8 Summary and questions](#48-summary-and-questions)
 
 ## 4.1 What air is made of
 
@@ -10,9 +10,9 @@ Dry air is a mixture. By volume it is 78 percent nitrogen, 21 percent oxygen, 0.
 
 **Water vapour** comes on top of it. It is a gas like the others and cannot be seen. Clouds and fog are not vapour but tiny droplets. How much there is varies: almost none in polar cold, up to 4 or 5 percent in hot, wet air.
 
-**The layers.** The atmosphere is divided by how the temperature changes with height.
+**The layers.** The atmosphere is divided by how the temperature changes with altitude.
 
-| Layer | Height | Temperature going up |
+| Layer | Altitude | Temperature going up |
 |---|---|---|
 | **Troposphere** | 0 to about 11 km | falls |
 | **Stratosphere** | 11 to 50 km | first the same, then rises |
@@ -26,9 +26,9 @@ The boundary between the first two is the **tropopause**. It lies at about 9 kil
 > **Picture.** `<airpicture name="column" of="air" slider="height" from="0" to="20000" start="0" show="layers,dots"></airpicture>`
 > *Every dot stands for the same mass of air. Half of them are below 5,500 metres.*
 
-*Back: [3.6 Summary and questions](course-03-gas-laws.md#36-summary-and-questions) · Next: [4.2 Pressure and height](#42-pressure-and-height)*
+*Back: [3.6 Summary and questions](course-03-gas-laws.md#36-summary-and-questions) · Next: [4.2 Pressure and altitude](#42-pressure-and-altitude)*
 
-## 4.2 Pressure and height
+## 4.2 Pressure and altitude
 
 Air has weight, so each layer presses on those below it. Going up, you leave air beneath you, and what is still above weighs less. Pressure falls.
 
@@ -36,20 +36,20 @@ Air has weight, so each layer presses on those below it. Going up, you leave air
 
 Near sea level one hectopascal is about 8 metres. At 5,500 metres it takes about 15.
 
-**A constant share, not a constant amount.** If the temperature were the same everywhere, each step of equal height would take away the same *fraction* of what is left. As a rule of thumb: pressure halves with every 5,500 metres. At 5,500 metres it is half, at 11,000 a little less than a quarter.
+**A constant share, not a constant amount.** If the temperature were the same everywhere, each equal step upwards would take away the same *fraction* of what is left. As a rule of thumb: pressure halves with every 5,500 metres. At 5,500 metres it is half, at 11,000 a little less than a quarter.
 
 > **Picture.** `<airpicture name="graph" curves="pressure by height" slider="height" from="0" to="15000" start="0"></airpicture>`
 > *A curve, not a straight line. It gets closer and closer to nothing but never reaches it.*
 
 **Pressure at one place changes too.** Moving masses of air bring highs and lows. At sea level it is mostly between 980 and 1,040 hectopascals. The average is taken as 1,013.25. A change of 10 hectopascals makes an altimeter that nobody has reset wrong by some 80 metres.
 
-**Cold air is squat.** It is denser, so the same drop in pressure takes fewer metres. In cold air an altimeter shows more height than there is. Where mountains are near, this is dangerous. The old saying for pilots: from high to low, or from hot to cold, look out below.
+**Cold air is squat.** It is denser, so the same drop in pressure takes fewer metres. In cold air an altimeter shows more altitude than there is. Where mountains are near, this is dangerous. The old saying for pilots: from high to low, or from hot to cold, look out below.
 
 **Common mistake.** "Up there is less oxygen in the air." The share of oxygen is the same, 21 percent. But all of it is under less pressure, and the body needs the pressure to take it in.
 
-*Back: [4.1 What air is made of](#41-what-air-is-made-of) · Next: [4.3 Temperature and height](#43-temperature-and-height)*
+*Back: [4.1 What air is made of](#41-what-air-is-made-of) · Next: [4.3 Temperature and altitude](#43-temperature-and-altitude)*
 
-## 4.3 Temperature and height
+## 4.3 Temperature and altitude
 
 The sun heats the ground much more than the air. The ground then warms the air from below. So in the troposphere it is warmest at the bottom and gets colder going up. On average it is 6.5 degrees for each 1,000 metres. This is called the **lapse rate**.
 
@@ -66,7 +66,7 @@ This is an average. On one certain day it can be more or less.
 
 **Common mistake.** "It is warmer up there, closer to the sun." A kilometre against 150 million kilometres is nothing. The air is warmed from below.
 
-*Back: [4.2 Pressure and height](#42-pressure-and-height) · Next: [4.4 Density: what flying is about](#44-density-what-flying-is-about)*
+*Back: [4.2 Pressure and altitude](#42-pressure-and-altitude) · Next: [4.4 Density: what flying is about](#44-density-what-flying-is-about)*
 
 ## 4.4 Density: what flying is about
 
@@ -87,13 +87,13 @@ Wings, propellers and rotors work with mass: kilograms of air in each second. Ba
 > **Picture.** `<airpicture name="gas" hold="none" slider="pressure,temperature,humidity" readout="density"></airpicture>`
 > *Three sliders and one result. Which has the greatest effect?*
 
-**And with height?** Going up, two effects pull in opposite directions. Pressure falls, and that makes the air thinner. It also gets colder, and that makes it denser. Pressure wins by far. At 2,000 metres the standard air has 78 percent of its pressure, and 82 percent of its density. The cold has given back 4.
+**And with altitude?** Going up, two effects pull in opposite directions. Pressure falls, and that makes the air thinner. It also gets colder, and that makes it denser. Pressure wins by far. At 2,000 metres the standard air has 78 percent of its pressure, and 82 percent of its density. The cold has given back 4.
 
 **Relative humidity** is how much vapour the air holds, compared with the most it can hold at that temperature. Warm air can hold much more: about twice as much for each 10 degrees. So the same air can be dry at noon and give dew at night, without any water added.
 
 **Common mistake.** "Damp air is thick, so it carries better." It *feels* thick. It is thinner.
 
-*Back: [4.3 Temperature and height](#43-temperature-and-height) · Next: [4.5 The standard atmosphere](#45-the-standard-atmosphere)*
+*Back: [4.3 Temperature and altitude](#43-temperature-and-altitude) · Next: [4.5 The standard atmosphere](#45-the-standard-atmosphere)*
 
 ## 4.5 The standard atmosphere
 
@@ -104,7 +104,7 @@ No two days are alike. To compare aircraft and to mark the dial of an altimeter,
 
 Everything else follows from these numbers, by the gas law and the weight of the air.
 
-| Height, m | Temperature, °C | Pressure, hPa | Density, kg/m³ | Density compared with sea level |
+| Altitude, m | Temperature, °C | Pressure, hPa | Density, kg/m³ | Density compared with sea level |
 |---|---|---|---|---|
 | 0 | 15.0 | 1,013 | 1.225 | 100 % |
 | 500 | 11.8 | 955 | 1.167 | 95 % |
@@ -115,14 +115,14 @@ Everything else follows from these numbers, by the gas law and the weight of the
 | 8,000 | -37.0 | 356 | 0.525 | 43 % |
 | 11,000 | -56.5 | 226 | 0.364 | 30 % |
 
-**How to say how a day differs.** "ISA plus 10" means 10 degrees warmer than the table at that height. At 2,000 metres that would be 12 degrees.
+**How to say how a day differs.** "ISA plus 10" means 10 degrees warmer than the table at that altitude. At 2,000 metres that would be 12 degrees.
 
 *Example.* 25 degrees at an airfield at 1,000 metres. The table says 8.5. So it is ISA plus 16.5.
 
 > **Picture.** `<airpicture name="column" of="air" slider="height" from="0" to="11000" start="0" show="gauges"></airpicture>`
 > *Pressure, temperature and density of the standard air. Each has its own curve.*
 
-**What it is for.** All performance numbers of an aircraft are given for this air. Whoever flies on a real day has to ask: which height in the standard air is like the air I have here? This is the question of the next page.
+**What it is for.** All performance numbers of an aircraft are given for this air. Whoever flies on a real day has to ask: which altitude in the standard air is like the air I have here? This is the question of the next page.
 
 *Back: [4.4 Density: what flying is about](#44-density-what-flying-is-about) · Next: [4.6 Five kinds of altitude](#46-five-kinds-of-altitude)*
 
@@ -130,15 +130,15 @@ Everything else follows from these numbers, by the gas law and the weight of the
 
 "How high are we?" has several right answers.
 
-- **Height** is the distance to the ground right below. It counts when landing. Also written AGL, above ground level.
+- **Altitude AGL,** above ground level, is the distance to the ground right below. It counts when landing, and wherever the land rises towards you.
 - **True altitude** is the distance to sea level. Mountains on maps are marked this way. Also written MSL, above mean sea level.
-- **Indicated altitude** is what the altimeter shows. The altimeter measures pressure and looks up the height in the standard atmosphere. With a small knob one tells it today's pressure at sea level. Then on a day like the standard it shows true altitude.
-- **Pressure altitude** is what it shows when the knob is set to 1,013.25. It is a pressure, told as a height. High up all aircraft use this setting. Everybody then has the same error, and they keep clear of each other.
-- **Density altitude** is the height in the standard atmosphere where the density is the same as here. It is a density, told as a height.
+- **Indicated altitude** is what the altimeter shows. The altimeter measures pressure and looks up the altitude in the standard atmosphere. With a small knob one tells it today's pressure at sea level. Then on a day like the standard it shows true altitude.
+- **Pressure altitude** is what it shows when the knob is set to 1,013.25. It is a pressure, told as an altitude. High up all aircraft use this setting. Everybody then has the same error, and they keep clear of each other.
+- **Density altitude** is the altitude in the standard atmosphere where the density is the same as here. It is a density, told as an altitude.
 
 **Why density altitude matters most for performance.** A wing does not know how high it is. It feels only how much air it gets. An aircraft performs as if it were flying at its density altitude.
 
-**To work it out,** take the pressure and temperature, get the density from ρ = p ÷ (R × T), and look in the table for the height that has it. Quick rule: start with the pressure altitude and add about 37 metres for each degree above the standard temperature.
+**To work it out,** take the pressure and temperature, get the density from ρ = p ÷ (R × T), and look in the table for the altitude that has it. Quick rule: start with the pressure altitude and add about 37 metres for each degree above the standard temperature.
 
 *Example.* An airfield at 1,500 metres, standard pressure of 846 hectopascals, 30 degrees. The standard temperature there is 5. ρ = 84,560 ÷ (287 × 303) = 0.972. In the table this lies between 2,000 and 3,000, at about 2,350 metres. By the quick rule: 1,500 + 37 × 25 = 2,425. Close enough. So the aircraft takes off as if the field lay some 850 metres higher than it does.
 
@@ -154,32 +154,32 @@ It can also lie *below* the true altitude. On a cold winter day at sea level it 
 
 ## 4.7 Rising, sinking and wind
 
-**When does air rise by itself?** Take a lump of air and lift it a little. It expands and cools, by about 1 degree for each 100 metres while it is dry (page 3.5). Now compare it with the air around it at the new height.
+**When does air rise by itself?** Take a lump of air and lift it a little. It expands and cools, by about 1 degree for each 100 metres while it is dry (page 3.5). Now compare it with the air around it at the new altitude.
 
-- Is it still **warmer** than its surroundings, it is less dense, gets pushed up, and goes on rising. The atmosphere is **unstable**. This happens when the surrounding air gets colder with height quickly, on sunny days over warm ground. Rising warm air of this kind is called a **thermal**. Gliders and birds circle in it.
+- Is it still **warmer** than its surroundings, it is less dense, gets pushed up, and goes on rising. The atmosphere is **unstable**. This happens when the surrounding air gets colder with altitude quickly, on sunny days over warm ground. Rising warm air of this kind is called a **thermal**. Gliders and birds circle in it.
 - Is it **colder**, it is denser and sinks back. The atmosphere is **stable**. In an inversion it is most stable of all: the lump cools on its way up, and the surroundings get warmer. That is why an inversion works like a lid.
 
 > **Picture.** `<airpicture name="float" in="air" slider="lapse rate" from="-5" to="12" start="6.5"></airpicture>`
 > *Lift the bubble and let go. Whether it comes back depends on the air around it.*
 
-When rising air reaches the height where its vapour turns to droplets, a cloud forms. This gives off heat, so inside a cloud air cools more slowly and can go on climbing more easily. Thunderstorms get their strength from it.
+When rising air reaches the altitude where its vapour turns to droplets, a cloud forms. This gives off heat, so inside a cloud air cools more slowly and can go on climbing more easily. Thunderstorms get their strength from it.
 
-**Wind** is air on its way from higher to lower pressure. Because the earth turns, it does not go straight there but curves around. Near the ground, rough surfaces hold it back. So wind is usually weaker at the bottom and gets stronger with height. The change of wind with height is called **wind shear**. An aircraft that comes down through it can lose airspeed all at once.
+**Wind** is air on its way from higher to lower pressure. Because the earth turns, it does not go straight there but curves around. Near the ground, rough surfaces hold it back. So wind is usually weaker at the bottom and gets stronger with altitude. The change of wind with altitude is called **wind shear**. An aircraft that comes down through it can lose airspeed all at once.
 
 **Gusts and turbulence.** Behind hills, woods and buildings the air tumbles. Thermals shake it from below.
 
-**Common mistake.** "Warm air always rises." It rises when it is warmer than what is *around it at the same height*. Warm air on top of cold stays where it is.
+**Common mistake.** "Warm air always rises." It rises when it is warmer than what is *around it at the same altitude*. Warm air on top of cold stays where it is.
 
 *Back: [4.6 Five kinds of altitude](#46-five-kinds-of-altitude) · Next: [4.8 Summary and questions](#48-summary-and-questions)*
 
 ## 4.8 Summary and questions
 
 - Air: 78 percent nitrogen, 21 percent oxygen, 1 percent others, plus water vapour.
-- Pressure falls with height, by about the same share for equal steps. It halves in about 5,500 metres.
+- Pressure falls with altitude, by about the same share for equal steps. It halves in about 5,500 metres.
 - Temperature falls by 6.5 degrees for each 1,000 metres on average. In an inversion it rises.
 - Density goes directly with pressure and inversely with absolute temperature. Water vapour makes it a little less.
 - ISA at sea level: 15 degrees, 1,013.25 hectopascals, 1.225 kg per cubic metre.
-- Pressure altitude is a pressure told as a height. Density altitude is a density told as a height, and it decides performance.
+- Pressure altitude is a pressure told as an altitude. Density altitude is a density told as an altitude, and it decides performance.
 - Air rises by itself only while it is less dense than the air around it.
 
 **Check yourself**

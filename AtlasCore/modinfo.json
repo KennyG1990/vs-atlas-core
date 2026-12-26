@@ -4,7 +4,7 @@
   "name": "Atlas Core",
   "version": "0.3.0-rc.3",
   "description": "Real physics for things built from blocks: weight by material and size, real air, water, ropes and hinges. Needed by RopeWerks and by Horizons & Hulls. Does nothing by itself.",
-  "authors": ["Ken"],
+  "authors": ["Moshine"],
   "side": "Universal",
   "iconPath": "modicon.png",
   "dependencies": {

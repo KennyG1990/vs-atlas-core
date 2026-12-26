@@ -143,7 +143,7 @@ When a gas is squeezed, somebody does work on it, and this energy has to go some
 
 - A pump gets warm. A diesel engine squeezes air so fast that fuel catches fire in it without a spark.
 - Gas that streams out of a bottle gets cold, and ice forms on the valve.
-- **Air that rises expands, because there is less pressure higher up, and cools down.** Nobody takes heat from it. It pays for making room. Dry air loses about 1 degree for each 100 metres it climbs. When it has cooled enough, its water vapour becomes droplets, and a cloud appears. That is why clouds have flat undersides, all at about the same height.
+- **Air that rises expands, because there is less pressure higher up, and cools down.** Nobody takes heat from it. It pays for making room. Dry air loses about 1 degree for each 100 metres it climbs. When it has cooled enough, its water vapour becomes droplets, and a cloud appears. That is why clouds have flat undersides, all at about the same altitude.
 
 **Common mistake.** "Rising air cools because it is colder up there." Even in a warm surrounding, air that expands would cool. The surrounding air and the rising air have their own temperatures, and which is warmer decides whether it goes on rising. Page 4.7 comes back to it.
 

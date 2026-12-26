@@ -363,8 +363,8 @@ namespace AtlasCore.Runtime
         {
             if (!reg.Ropes.TryGetValue(id, out var r) || r.Spec.Straight) return;
             if (d == null) { if (r.Line.Drum != null) { r.Line.Drum = null; Stir(r); } return; }
-            var was = r.Line.Drum; if (was != null && was.Drag == d.Holds && was.Each == d.HoldsPerBlock && was.Rub == d.Rubs && was.Out == d.OutAtMost && was.Pull == d.Pulls && was.Speed == d.InAtMost && was.Power == d.Power) return;
-            r.Line.Drum = new RopeDrum { V = was?.V ?? 0, Felt = was?.Felt ?? 0, Drag = System.Math.Max(0, d.Holds), Each = System.Math.Max(0, d.HoldsPerBlock), Rub = System.Math.Max(0, d.Rubs), Out = System.Math.Clamp(d.OutAtMost, 0, 60), Pull = System.Math.Max(0, d.Pulls), Speed = System.Math.Clamp(d.InAtMost, 0, 20), Power = System.Math.Max(1, d.Power), Most = r.Full };
+            var was = r.Line.Drum; if (was != null && was.Drag == d.Holds && was.Each == d.HoldsPerBlock && was.Out == d.OutAtMost && was.Pull == d.Pulls && was.Speed == d.InAtMost && was.Power == d.Power) return;
+            r.Line.Drum = new RopeDrum { V = was?.V ?? 0, Felt = was?.Felt ?? 0, Drag = System.Math.Max(0, d.Holds), Each = System.Math.Max(0, d.HoldsPerBlock), Out = System.Math.Clamp(d.OutAtMost, 0, 60), Pull = System.Math.Max(0, d.Pulls), Speed = System.Math.Clamp(d.InAtMost, 0, 20), Power = System.Math.Max(1, d.Power), Most = r.Full };
             // A brake put on what sleeps and is held anyway changes nothing.
             if (!(r.Line.Asleep && was == null && d.Pulls <= 0 && d.Holds + d.HoldsPerBlock * r.Length > r.Tension * 1.05)) Stir(r);
         }

@@ -70,7 +70,7 @@ It depends on
 > **Picture.** `<airpicture name="graph" curves="form drag,skin friction,sum" slider="fineness ratio" from="1" to="10" start="4"></airpicture>`
 > *A body with fixed frontal area gets longer. One kind of drag falls, the other grows.*
 
-**What helps:** little surface for the room that is needed, flush rivets, tight seams, clean and polished skin. On a glider, wiping the insects off the leading edge is worth many metres of height.
+**What helps:** little surface for the room that is needed, flush rivets, tight seams, clean and polished skin. On a glider, wiping the insects off the leading edge is worth many metres of altitude.
 
 *Back: [7.2 Form drag and streamlining](#72-form-drag-and-streamlining) · Next: [7.4 Interference, cooling and leaks](#74-interference-cooling-and-leaks)*
 
@@ -134,7 +134,7 @@ Add up both families. Parasite drag grows with the square of speed. Induced drag
 
 **The lowest power** comes at a lower speed, here about 29 metres per second. Drag is already higher there, but power is drag × speed, and speed counts too. At this speed the least fuel is burned per hour, and it stays up longest.
 
-**On the back side of the curve,** below the speed of least drag, flying *slower* needs *more* thrust. An aircraft that gets slower there has too little thrust to hold its height, gets slower still, and sinks. On approach to landing this is a trap.
+**On the back side of the curve,** below the speed of least drag, flying *slower* needs *more* thrust. An aircraft that gets slower there has too little thrust to hold its altitude, gets slower still, and sinks. On approach to landing this is a trap.
 
 **The polar** is the curve of CL against CD. A straight line from the origin that just touches it marks the best L/D.
 

@@ -1,27 +1,52 @@
-# Atlas Core
+<div align="center">
 
-Real physics for things built from blocks in Vintage Story. Other mods build on it; by itself it does nothing a player sees.
+# ATLAS CORE
 
-**Status: release candidate 0.3.0-rc.3**, for Vintage Story 1.22.7. [North star](docs/NORTH-STAR.md)
+### The bit of Vintage Story that remembers gravity.
 
-- **Ships and machines** are groups of blocks that move, turn, collide, and carry people, animals and working blocks.
-- **Weight** is density times volume, measured from each block's own model. [Where the numbers come from](docs/weights.md)
-- **Real air:** one density for lift, drag, propellers and everything that falls. It gets thinner with height.
-- **Water** carries what pushes enough of it aside, and gets into a hull with a hole.
-- **Ropes, axles and winches** with tension, wear on edges and breaking loads.
-- **Light on the server:** an airship of 2,255 blocks costs about 1.5 of 33 milliseconds a tick, and what lies still sleeps.
+![An airship of 2,255 blocks passing a mountain](docs/media/flyby.gif)
 
-**Mods that use it:** [RopeWerks](https://github.com/KennyG1990/vs-ropewerks) and [Horizons & Hulls](https://github.com/KennyG1990/vs-horizons-hulls).
+**[What do I get?](#what-do-i-get)** · **[Install it](#install-it)** · **[Build on it](#build-a-mod-on-it)**
 
-## About version 0.2.0
+</div>
 
-0.3.0 comes from another line of work than the published 0.2.0. The inspector window and the hitching commands of 0.2.0 are not in it.
+Vintage Story is a world of blocks, and blocks stay where you put them. **Atlas Core takes that back.** It is a real physics engine for things made of blocks: they have weight, they fall, they float, they swing, they fly, they sink. You can walk around on them while they do it.
 
-## In this folder
+By itself it does nothing you can see. It is the engine. These are the cars:
 
-- `AtlasCore` is the mod, `docs` says how it works and why, `tests` holds the bench for ropes and paths.
-- The checks with ships run from [Horizons & Hulls](https://github.com/KennyG1990/vs-horizons-hulls/tree/holds-and-gauges/tests).
+| | |
+|---|---|
+| **[Horizons & Hulls](https://github.com/KennyG1990/vs-horizons-hulls)**<br>Airships and boats that you build from blocks and fly yourself. [In the air in ten minutes](https://github.com/KennyG1990/vs-horizons-hulls#fly-in-ten-minutes), even if you have never played before. | ![Airship at sunset](docs/media/dusk.gif) |
+| **[RopeWerks](https://github.com/KennyG1990/vs-ropewerks)**<br>Ropes, chains, winches and drawbridges with real tension. [Drop a drawbridge in ten minutes](https://github.com/KennyG1990/vs-ropewerks#drop-a-drawbridge-in-ten-minutes). | ![A load on a sling](docs/media/sling.gif) |
+
+## What do I get?
+
+- **Weight that is true.** Density times volume, measured from each block's own shape. A slab weighs half. A chiselled block weighs what is left of it. [Every number has its source](docs/weights.md).
+- **Air that is true.** One real density for everything: lift, drag, propellers, and whatever you drop. It gets thinner with altitude.
+- **Water that is true.** A thing floats when it pushes enough water aside. Leave a hole in the hull and the water finds it.
+- **Ropes, axles and winches** with real tension, that break when they should.
+- **Life aboard.** People, animals, chests, fires, forges and doors all keep working on something that moves.
+- **A server that stays alive.** An airship of 2,255 blocks costs about 1.5 of the 33 milliseconds a server has for each step. What lies still sleeps, and costs next to nothing.
+
+If something does not fly, we do not cheat. We build a bigger balloon.
+
+## Install it
+
+1. Get **Vintage Story 1.22.7** from [vintagestory.at](https://www.vintagestory.at).
+2. Download [Atlas Core 0.3.0-rc.3](https://github.com/KennyG1990/vs-atlas-core/releases/tag/v0.3.0-rc.3), and at least one of the two mods above. **Do not unpack them.**
+3. In the game's main menu: **Mod Manager**, **Open Mods Folder**. Drop the zip files in. Start the game again.
+4. Follow the ten-minute guide of [the airships](https://github.com/KennyG1990/vs-horizons-hulls#fly-in-ten-minutes) or [the ropes](https://github.com/KennyG1990/vs-ropewerks#drop-a-drawbridge-in-ten-minutes).
+
+On a server it goes into the server's `Mods` folder, and every player needs it too.
+
+This is a **release candidate**: tested hard, on plain servers and in the running game, but not yet by crowds. Coming from version 0.2.0? 0.3.0 comes from another line of work. The inspector window and the hitching commands of 0.2.0 are not in it.
+
+## Build a mod on it
+
+Add `atlasphysics` to your dependencies and ask for `IAtlasPhysicsApi`. It makes bodies out of blocks, joins them with axles, hangs them on ropes, drives winches and tells you every force on them. The whole interface with comments: [IAtlasPhysicsApi.cs](AtlasCore/src/Api/IAtlasPhysicsApi.cs). [Where it is going](docs/NORTH-STAR.md).
+
+You may build on it freely, also for mods of your own. That is what it is for.
 
 ## Licence
 
-Copyright (c) 2026 Moshine. All rights reserved. Free to use, to run on servers and to build on. Not to be uploaded again or copied from without my agreement. The whole text: [LICENSE](LICENSE).
+Copyright (c) 2026 Moshine. All rights reserved. Free to use, to run on servers, to film and to build on. Not to be uploaded again or copied from without my agreement. The whole text: [LICENSE](LICENSE).
