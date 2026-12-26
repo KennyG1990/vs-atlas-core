@@ -39,6 +39,7 @@ namespace AtlasCore.Physics
         public const double Slow = 5;
         public double Kg = 10;           // how sluggish it is, as if that much hung on the rope
         public double Drag = 60;         // newtons it takes to turn it. A brake is a lot of drag: it holds that much, and slips before it breaks anything
+        public double Each;              // and so much more for every block that is out: the rope's own weight does not run it off
         public double Rub;               // and what it takes besides at one block a second, growing with the square
         public double Out = 60;          // never runs out faster than this
         public double Pull, Speed, Power = double.MaxValue;      // winds in: how strong, how fast at most, and how much of both together
@@ -251,7 +252,8 @@ namespace AtlasCore.Physics
                     var d = P[i + far] - P[i]; double len = d.Length, room = l0 * (far == 1 ? .8 : 1.1);
                     if (len >= room) continue;
                     double turn = i * .9;                       // lying right on top of itself it gives way round a circle
-                    d = len > .05 * l0 ? d * (1 / len) : new V3(System.Math.Cos(turn), .05, System.Math.Sin(turn));
+                    // Loops are pushed apart to the side. Were it stiff upwards as well, a rope that weighs little, as under water, would stand there like a folding rule.
+                    double side = System.Math.Sqrt(d.X * d.X + d.Z * d.Z); d = side > .05 * l0 ? new V3(d.X / side, .05, d.Z / side) : new V3(System.Math.Cos(turn), .05, System.Math.Sin(turn));
                     double shove = System.Math.Min(4, (room - len) * 60 * h), a = w[i], b = w[i + far], all = a + b;
                     if (i > 0 || A == null) V[i] -= d * (shove * a / all);
                     if (i + far < Pieces || B == null) V[i + far] += d * (shove * b / all);
@@ -357,14 +359,14 @@ namespace AtlasCore.Physics
         void Pace(double h)
         {
             var d = Drum; double load = System.Math.Max(Load[Pieces - 1], push[Pieces - 1] / h); d.Felt += (load - d.Felt) * System.Math.Min(1, h / .4); if (d.Pull > 0) load = System.Math.Max(load, d.Felt); double pace = d.Pull > load ? System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1])) : 0;
-            if (d.Out > 0 && pace <= 0) { double to = load > d.Drag ? d.Out : 0; d.V = d.V < to ? System.Math.Min(to, System.Math.Max(0, d.V) + 1.5 * h) : System.Math.Max(to, d.V - 6 * h); }
+            if (d.Out > 0 && pace <= 0) { double to = load > d.Drag + d.Each * Length ? d.Out : 0; d.V = d.V < to ? System.Math.Min(to, System.Math.Max(0, d.V) + 1.5 * h) : System.Math.Max(to, d.V - 6 * h); }
             else d.V = pace <= 0 ? 0 : System.Math.Max(System.Math.Min(0, d.V) - 1.5 * h, -pace);
         }
 
         /// <summary>What holds the drum, and who winds. The rope has pulled already as hard as a moment ago: what is left is what it runs with.</summary>
         void Turn(double h)
         {
-            var d = Drum; if (d.Fast) return; double rub = d.Drag * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
+            var d = Drum; if (d.Fast) return; double rub = (d.Drag + d.Each * Length) * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
             // The faster the harder. Reckoned with the speed that is left at the end of the step, or a strong one would stop the drum dead every time.
             if (d.Rub > 0 && d.V > 0) { double k = d.Rub * h / d.Kg; d.V = (System.Math.Sqrt(1 + 4 * k * d.V) - 1) / (2 * k); }
             if (d.Pull > 0) d.V = System.Math.Max(d.V - d.Pull * h / d.Kg, System.Math.Min(d.V, -System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1]))));
@@ -598,7 +600,7 @@ namespace AtlasCore.Physics
                 if (i == 0 && A != null) { P[0] = A.At(t + h); continue; }
                 if (i == n && B != null) { P[n] = B.At(t + h); continue; }
                 if (mask[i] != 0) { Lean(i); Rub(i, 0); Slip(i); }
-                var v = V[i]; double fast = v.Length; if (fast > 60) v *= 60 / fast;
+                var v = V[i]; double fast = v.Length; if (fast > 60) { v *= 60 / fast; V[i] = v; }
                 var q = P[i] + v * h;
                 Keep(walls[System.Math.Min(i, n - 1)], ref q, ref v);
                 int k = i < n && hull[i] != null ? i : i - 1;
@@ -649,14 +651,18 @@ namespace AtlasCore.Physics
         public RopeLine Snap(int at)
         {
             double l0 = Piece; var (p, v, load) = (P, V, Load); int n = Pieces;
-            RopeLine Part(int from, int to)
+            // What is left springs back to its own length, towards the end that is still tied. Left as long as it was when it tore, it would tear again in the next step, and so would its pieces, by the thousand.
+            RopeLine Part(int from, int to, bool tiedLast)
             {
                 var r = new RopeLine { Length = System.Math.Max(.25, (to - from) * l0 + l0 * .5), KgPerBlock = KgPerBlock, Breaks = Breaks, Stretch = Stretch };
                 int k = PiecesFor(r.Length, false); var q = new V3[k + 1]; var u = new V3[k + 1];
                 for (int i = 0; i <= k; i++) { double s = from + (to - from) * (double)i / k; int j = System.Math.Min((int)s, System.Math.Max(from, to - 1)); double f = s - j; var next = System.Math.Min(j + 1, n); q[i] = p[j] + (p[next] - p[j]) * f; u[i] = v[j] + (v[next] - v[j]) * f; if (from == to) q[i] = p[from] - new V3(0, .3 * i, 0); }
+                double most = r.Length / k; void Near(int i, int to) { var d = q[i] - q[to]; double len = d.Length; if (len > most) { q[i] = q[to] + d * (most / len); u[i] = u[to] + (u[i] - u[to]) * (most / len); } }
+                if (tiedLast) for (int i = k - 1; i >= 0; i--) Near(i, i + 1); else for (int i = 1; i <= k; i++) Near(i, i - 1);
+                for (int i = 0; i <= k; i++) { double fast = u[i].Length; if (fast > 30) u[i] *= 30 / fast; }
                 r.Lay(q); r.V = u; return r;
             }
-            var first = Part(0, at); var second = Part(at + 1, n);
+            var first = Part(0, at, false); var second = Part(at + 1, n, true);
             second.B = B; first.A = A;
             Length = first.Length; Straight = false; B = null; Lay(first.P); V = first.V;
             return second;
