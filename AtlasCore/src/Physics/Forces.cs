@@ -119,24 +119,36 @@ namespace AtlasCore.Physics
                     }
                     for (int i = b.From; i < b.End; i++)
                     {
-                        var c = map.Wets[i]; var r = turn.Out(c.X + .5 - com.X, c.Y + .5 - com.Y, c.Z + .5 - com.Z);
-                        double part = System.Math.Clamp(sea.At(at.X + r.X, at.Z + r.Z) - (at.Y + r.Y - .5), 0, 1); if (part <= 0) continue;
+                        var c = map.Wets[i]; var r = turn.Out(c.AtX - com.X, c.AtY - com.Y, c.AtZ - com.Z);
+                        double part = System.Math.Clamp(sea.At(at.X + r.X, at.Z + r.Z) - (at.Y + r.Y - c.Half), 0, 2 * c.Half) / (2 * c.Half); if (part <= 0) continue;
                         double cube = part * c.Fill, lift = Air.Water * cube * G;
                         // A hull that bobs makes waves, and the waves carry the energy off. Only what cuts the surface makes them.
-                        if (part < 1) lift -= 1300.0 * c.Fill * (v.Y + w.Z * r.X - w.X * r.Z);
+                        if (part < 1) lift -= 1300.0 * System.Math.Min(1, c.Fill / (2 * c.Half)) * (v.Y + w.Z * r.X - w.X * r.Z);
                         under += cube; fy += lift; tx -= r.Z * lift; tz += r.X * lift;
                     }
                 }
             foreach (var b in map.Basins)
             {
-                double over = 0;                              // how far the sea stands above the lowest point of the rim
+                double had = b.Water, over = 0;               // how far the sea stands above the lowest point of the rim
                 if (b.Rim is { } r && !sea.Dry)
                 {
-                    var p = at + turn.Out(r.X + .5 - com.X, r.Y - com.Y, r.Z + .5 - com.Z);
+                    var p = at + turn.Out(r.X + .5 - com.X, r.Y + b.Rise - com.Y, r.Z + .5 - com.Z);
                     over = sea.At(p.X, p.Z) - p.Y;
                 }
                 if (over > 0) b.Water = System.Math.Min(b.Volume, b.Water + 1.7 * System.Math.Pow(over, 1.5) * dt);      // flow over a weir one block wide
-                else if (b.Water > 0) b.Water = System.Math.Max(0, b.Water - 0.05 * dt);                             // the crew bails
+                else if (!Leak(b)) b.Water = System.Math.Max(0, b.Water - 0.05 * dt);                                // the crew bails
+                bool Leak(Basin b)
+                {
+                    if (b.Leaks.Count == 0) return false; bool runs = false; double inside = b.Water > 0 ? b.Level : double.MinValue;
+                    foreach (var (hole, area) in b.Leaks)
+                    {
+                        // What stands above the hole on either side pushes through it, as out of a barrel.
+                        var p = at + turn.Out(hole - com); double head = (sea.Dry ? 0 : System.Math.Max(0, sea.At(p.X, p.Z) - p.Y)) - System.Math.Max(0, inside - hole.Y); if (System.Math.Abs(head) < .002) { runs |= b.Water > 0; continue; }
+                        b.Water = System.Math.Clamp(b.Water + System.Math.Sign(head) * .6 * area * System.Math.Sqrt(2 * G * System.Math.Abs(head)) * dt, 0, b.Volume); runs |= head > 0;
+                    }
+                    return runs;
+                }
+                if (System.Math.Abs(b.Water - had) > 1e-5 * dt) body.Wake();          // while water comes or goes it does not lie still, however still it lies
                 if (b.Water > 0)
                 {
                     var q = turn.Out(b.Centre.X - com.X, (b.Floor + b.Level) * .5 - com.Y, b.Centre.Z - com.Z); double weight = -Air.Water * b.Water * G;

@@ -104,16 +104,24 @@ namespace AtlasCore.Client
                         if (body.Map.BasinAt(a, c, d) == b) continue;
                         Quad(body.HasCell(a, c, d) ? walls : open, x, y, z, f);
                     }
+                // The hollow of a trough, and what is left open beside a board: just the box that is dry, or there would be holes in the sea along the outside.
+                foreach (var p in b.Parts)
+                    foreach (var f in BlockFacing.ALLFACES)
+                    {
+                        var n = f.Normali; bool flush = (n.X + n.Y + n.Z > 0 ? n.X * p.Box.X2 + n.Y * p.Box.Y2 + n.Z * p.Box.Z2 : 1 + n.X * p.Box.X1 + n.Y * p.Box.Y1 + n.Z * p.Box.Z1) > .999f;
+                        if (flush && body.Map.BasinAt(p.X + n.X, p.Y + n.Y, p.Z + n.Z) == b) continue; Quad(flush && !body.HasCell(p.X + n.X, p.Y + n.Y, p.Z + n.Z) ? open : walls, p.X, p.Y, p.Z, f, p.Box);
+                    }
                 list.Add((b, open.VerticesCount > 0 ? capi.Render.UploadMesh(open) : null, walls.VerticesCount > 0 ? capi.Render.UploadMesh(walls) : null));
             }
             return list;
         }
 
-        static void Quad(MeshData m, int x, int y, int z, BlockFacing f)
+        static readonly Cuboidf whole = new(0, 0, 0, 1, 1, 1);
+        static void Quad(MeshData m, int x, int y, int z, BlockFacing f, Cuboidf box = null)
         {
-            int at = m.VerticesCount; var n = f.Normali;
-            float cx = x + .5f + n.X * .5f, cy = y + .5f + n.Y * .5f, cz = z + .5f + n.Z * .5f;
-            var (u, v) = f.Axis == EnumAxis.X ? (new Vec3f(0, .5f, 0), new Vec3f(0, 0, .5f)) : f.Axis == EnumAxis.Y ? (new Vec3f(.5f, 0, 0), new Vec3f(0, 0, .5f)) : (new Vec3f(.5f, 0, 0), new Vec3f(0, .5f, 0));
+            int at = m.VerticesCount; var n = f.Normali; box ??= whole; float hx = box.XSize / 2, hy = box.YSize / 2, hz = box.ZSize / 2;
+            float cx = x + box.MidX + n.X * hx, cy = y + box.MidY + n.Y * hy, cz = z + box.MidZ + n.Z * hz;
+            var (u, v) = f.Axis == EnumAxis.X ? (new Vec3f(0, hy, 0), new Vec3f(0, 0, hz)) : f.Axis == EnumAxis.Y ? (new Vec3f(hx, 0, 0), new Vec3f(0, 0, hz)) : (new Vec3f(hx, 0, 0), new Vec3f(0, hy, 0));
             foreach (var (s, t) in new[] { (-1, -1), (1, -1), (1, 1), (-1, 1) }) m.AddVertexWithFlags(cx + u.X * s + v.X * t, cy + u.Y * s + v.Y * t, cz + u.Z * s + v.Z * t, .5f, .5f, -1, 0);
             foreach (int i in new[] { 0, 1, 2, 0, 2, 3 }) m.AddIndex(at + i);
         }

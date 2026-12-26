@@ -18,9 +18,18 @@ namespace AtlasCore.Physics
         public double Water;                                 // cubic metres that have come in
         public Vec3d Centre = new();
         public int Floor;
-        public double Volume => Cells.Count;
+        /// <summary>The dry part of blocks that were worked down, how much of the block it is and the box it fills. Boards, troughs, slopes.</summary>
+        internal readonly List<(int X, int Y, int Z, double Share, Cuboidf Box)> Parts = new();
+        /// <summary>Holes too small to drown it at once: where, and how many square metres. Water comes in through them as long as it stands higher outside, and runs out again when it does not.</summary>
+        internal readonly List<(V3 At, double Area)> Leaks = new();
+        /// <summary>How much of a cell the water would leave dry that comes over the rim: those right at the rim, where that is not all of it.</summary>
+        internal readonly Dictionary<(int, int, int), double> Brim = new();
+        /// <summary>How far above the bottom of its cell the lowest point of the rim is.</summary>
+        public double Rise;
+        double volume = -1;
+        public double Volume { get { if (volume >= 0) return volume; double v = Cells.Count; foreach (var p in Parts) v += p.Share; foreach (double b in Brim.Values) v += b - 1; return volume = v; } }
         /// <summary>Local height of the water that stands inside.</summary>
-        public double Level { get { double left = Water; int y = Floor; for (; left > 1e-9; y++) { int n = 0; foreach (var c in Cells) if (c.Y == y) n++; if (n == 0) break; if (left < n) return y + left / n; left -= n; } return y; } }
+        public double Level { get { double left = Water; int y = Floor; for (; left > 1e-9; y++) { double n = 0, low = 0; foreach (var c in Cells) if (c.Y == y) n++; if (n == 0) low = 1; foreach (var p in Parts) if (p.Y == y) { n += p.Share; low = System.Math.Min(low, p.Box.Y1); } if (n <= 0) break; if (left < n) return y + low + (1 - low) * left / n; left -= n; } return y; } }
     }
 
     /// <summary>A bag that holds hot air: cloth, plus every cell the cloth keeps hot air from rising out of.</summary>
@@ -80,25 +89,28 @@ namespace AtlasCore.Physics
         internal Chunk[] Chunks = Array.Empty<Chunk>();
         internal (int X, int Y, int Z)[] Outer = Array.Empty<(int, int, int)>();  // blocks with an open side or underside: what can touch land or another body first
         /// <summary>Everything that pushes water aside, solid blocks and the dry cells of basins, in chunks of 4 x 4 x 4.</summary>
-        internal Bulk[] Bulks = Array.Empty<Bulk>(); internal (int X, int Y, int Z, double Fill)[] Wets = Array.Empty<(int, int, int, double)>();
+        internal Bulk[] Bulks = Array.Empty<Bulk>(); internal Wetted[] Wets = Array.Empty<Wetted>();
         /// <summary>The panels again, and masts, ropes and rails that stand in the open, each number in a row of its own: so the processor can work on several at once.</summary>
         internal double[][] Sides = Array.Empty<double[]>(), Slim = Array.Empty<double[]>();
         readonly Dictionary<(int, int, int), Basin> dry = new();
         readonly Dictionary<(int, int, int), GasBag> bagOf = new();
 
+        internal void Keep((int, int, int) cell, Basin b) => dry[cell] = b;
         public Basin BasinAt(int x, int y, int z) => dry.TryGetValue((x, y, z), out var b) ? b : null;
         public GasBag BagAt(int x, int y, int z) => bagOf.TryGetValue((x, y, z), out var b) ? b : null;
 
         /// <summary>A piece of the hull: which feet, corners and outer blocks are in it, and the box that they fill, in the hull's own space.</summary>
         internal struct Chunk { public int Feet, FeetEnd, Rim, RimEnd, Outer, OuterEnd; public V3 Mid, Half; }
+        /// <summary>Something that pushes water aside: how much of a block it is, where in its cell its middle lies, and how far it reaches up and down from there. For a whole block that is half way, and half a block.</summary>
+        internal readonly record struct Wetted(int X, int Y, int Z, double Fill, double Mid = .5, double Half = .5, double East = .5, double South = .5) { public double AtX => X + East; public double AtY => Y + Mid; public double AtZ => Z + South; }
         internal struct Bulk { public int From, End; public V3 Mid, Half, Centre; public double Fill; }
 
         /// <summary>Of a cell, all that the shape needs to know.</summary>
-        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet);
+        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null);
 
         internal static HullMap Build(IReadOnlyCollection<VoxelCell> cells, HullMap old)
         {
-            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet);
+            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved);
             var map = Build(all); map.Inherit(old); return map;
         }
 
@@ -159,10 +171,13 @@ namespace AtlasCore.Physics
                 return (level, gate);
             }
 
-            var (rim, rimAt) = Flood(1);
-            var (lip, _) = Flood(-1);
-            bool Bowl(int i) => !tight[i] && rim[i] > i / (nx * nz);
-            bool Dome(int i) => !tight[i] && lip[i] > -(i / (nx * nz));
+            // Hulls with worked blocks in them take the long way round, through every pool of theirs. All others stay with the short one.
+            Pools fine = null; foreach (var c in cells) if (c.Carved != null) { fine = new Pools(cells, tight, step, I, nx, ny, nz, x0, y0, z0); break; }
+            int unit = fine == null ? 1 : Carved.N; bool Worked(int i) => fine != null && fine.First[i] > 0;
+            var (rim, rimAt) = fine == null ? Flood(1) : fine.Flood(1);
+            var (lip, _) = fine == null ? Flood(-1) : fine.Flood(-1);
+            bool Bowl(int i) => !tight[i] && !Worked(i) && rim[i] > i / (nx * nz) * unit;
+            bool Dome(int i) => !tight[i] && !Worked(i) && lip[i] > -(i / (nx * nz)) * unit;
 
             // Bags first: a closed bag is a dome and a bowl at once, and it is a bag.
             var seen = new bool[n]; var inBag = new bool[n]; var todo = new Stack<int>();
@@ -201,8 +216,8 @@ namespace AtlasCore.Physics
                 }
             }
 
-            Array.Clear(seen);
-            for (int s = 0; s < n; s++)
+            Array.Clear(seen); fine?.Basins(map, rim, rimAt, inBag);
+            for (int s = 0; s < n && fine == null; s++)
             {
                 if (seen[s] || inBag[s] || !Bowl(s)) continue;
                 var b = new Basin { Floor = int.MaxValue }; double sx = 0, sy = 0, sz = 0;
@@ -227,7 +242,7 @@ namespace AtlasCore.Physics
 
             // Sides that meet the open air or water, with their slope.
             var panels = new List<Panel>();
-            bool Full(int i) => tight[i] || inBag[i];
+            bool Full(int i) => tight[i] || inBag[i] || fine != null && fine.Wall[i];
             for (int i = 0; i < n; i++)
             {
                 if (!Full(i)) continue;
@@ -290,7 +305,10 @@ namespace AtlasCore.Physics
             }
             map.Chunks = chunks.ToArray();
 
-            var wets = new List<(int X, int Y, int Z, double Fill)>(cells.Length); foreach (var c in cells) wets.Add((c.X, c.Y, c.Z, c.Wet)); foreach (var b in map.Basins) foreach (var c in b.Cells) wets.Add((c.X, c.Y, c.Z, 1));
+            var wets = new List<Wetted>(cells.Length); bool narrow = x1 - x0 < 6 + 4 || z1 - z0 < 6 + 4;          // a narrow hull is held upright by what is within its blocks: that takes four places in each
+            void Lies(int x, int y, int z, double fill, double mid, double half) { if (!narrow) { wets.Add(new(x, y, z, fill, mid, half)); return; } for (int q = 0; q < 4; q++) wets.Add(new(x, y, z, fill / 4, mid, half, (q & 1) == 0 ? .2113 : .7887, q < 2 ? .2113 : .7887)); }
+            foreach (var c in cells) if (c.Carved is { } k) k.Columns(fine.DryIn(c.X - x0, c.Y - y0, c.Z - z0), narrow, (ex, mid, so, fill, half) => wets.Add(new(c.X, c.Y, c.Z, fill, mid, half, ex, so))); else Lies(c.X, c.Y, c.Z, c.Wet, .5, .5);
+            foreach (var b in map.Basins) foreach (var c in b.Cells) { double dry = b.Brim.GetValueOrDefault(c, 1); Lies(c.X, c.Y, c.Z, dry, dry / 2, dry / 2); }
             wets.Sort((a, b) => Of((a.X, a.Y, a.Z), 2) - Of((b.X, b.Y, b.Z), 2)); map.Wets = wets.ToArray(); var bulks = new List<Bulk>();
             for (int i = 0; i < map.Wets.Length;)
             {
@@ -298,7 +316,7 @@ namespace AtlasCore.Physics
                 for (; i < map.Wets.Length && Of((map.Wets[i].X, map.Wets[i].Y, map.Wets[i].Z), 2) == own; i++)
                 {
                     var q = map.Wets[i]; lo = new V3(System.Math.Min(lo.X, q.X), System.Math.Min(lo.Y, q.Y), System.Math.Min(lo.Z, q.Z)); hi = new V3(System.Math.Max(hi.X, q.X + 1), System.Math.Max(hi.Y, q.Y + 1), System.Math.Max(hi.Z, q.Z + 1));
-                    b.Fill += q.Fill; sum += new V3(q.X + .5, q.Y + .5, q.Z + .5) * q.Fill;
+                    b.Fill += q.Fill; sum += new V3(q.AtX, q.AtY, q.AtZ) * q.Fill;
                 }
                 (b.End, b.Mid, b.Half, b.Centre) = (i, (lo + hi) * .5, (hi - lo) * .5, sum * (1 / b.Fill)); bulks.Add(b);
             }
@@ -307,7 +325,7 @@ namespace AtlasCore.Physics
             // Whole rows for the processor, the last one filled up with panels that have no area.
             double[][] Rows(int count, int wide) { int full = (count + Vector<double>.Count - 1) / Vector<double>.Count * Vector<double>.Count; var rows = new double[wide][]; for (int r = 0; r < wide; r++) rows[r] = new double[full]; return rows; }
             map.Sides = Rows(map.Panels.Length, 7); for (int i = 0; i < map.Panels.Length; i++) { var q = map.Panels[i]; (map.Sides[0][i], map.Sides[1][i], map.Sides[2][i], map.Sides[3][i], map.Sides[4][i], map.Sides[5][i], map.Sides[6][i]) = (q.X, q.Y, q.Z, q.Nx, q.Ny, q.Nz, q.Area); }
-            var slim = new List<Cell>(); foreach (var c in cells) if (!c.Tight && !map.dry.ContainsKey((c.X, c.Y, c.Z))) slim.Add(c);          // what stands down in the hull is out of the wind
+            var slim = new List<Cell>(); foreach (var c in cells) if (!c.Tight && !map.dry.ContainsKey((c.X, c.Y, c.Z)) && c.Carved is not { Wall: true }) slim.Add(c);          // what stands down in the hull is out of the wind
             map.SlimCount = slim.Count; map.Slim = Rows(slim.Count, 4); for (int i = 0; i < slim.Count; i++) { var q = slim[i]; (map.Slim[0][i], map.Slim[1][i], map.Slim[2][i], map.Slim[3][i]) = (q.X + .5, q.Y + .5, q.Z + .5, System.Math.Pow(q.Fill, 2.0 / 3.0)); }
             return map;
         }
@@ -336,6 +354,101 @@ namespace AtlasCore.Physics
             T best = null; double d = 9;
             foreach (var o in from) { double q = at(o).SquareDistanceTo(to); if (q < d) { d = q; best = o; } }
             return best;
+        }
+    }
+
+    /// <summary>The search for dry rooms once more, for hulls with worked blocks in them. Heights are counted in sixteenths of a block, and every pool in a worked block is a place of its own.</summary>
+    sealed class Pools
+    {
+        readonly int nx, ny, nz, n, x0, y0, z0; readonly int[] step; readonly bool[] tight; readonly List<(int Cell, Carved.Pool Pool)> more = new();
+        /// <summary>Of a worked block, one more than the number of its first pool. Nothing for all others.</summary>
+        public readonly int[] First; readonly Carved[] carved; public readonly bool[] Wall;
+        int[] to = new int[64], high = new int[64]; int found; readonly List<(int To, int Wide, V3 At)> gaps = new();
+        /// <summary>A way narrower than this, in bits of a block's side, is a leak and not an opening.</summary>
+        const int Narrow = 64;
+        readonly Dictionary<int, int[]> dryIn = new();
+        /// <summary>How far up each pool of a worked block is dry, in rows. Nothing: none of it is.</summary>
+        public int[] DryIn(int x, int y, int z) => dryIn.GetValueOrDefault((y * nz + z) * nx + x);
+
+        public Pools(HullMap.Cell[] cells, bool[] tight, int[] step, Func<int, int, int, int> at, int nx, int ny, int nz, int x0, int y0, int z0)
+        {
+            (this.tight, this.step, this.nx, this.ny, this.nz, this.x0, this.y0, this.z0, n) = (tight, step, nx, ny, nz, x0, y0, z0, nx * ny * nz); First = new int[n]; carved = new Carved[n]; Wall = new bool[n];
+            foreach (var c in cells) if (c.Carved != null) { int i = at(c.X - x0, c.Y - y0, c.Z - z0); carved[i] = c.Carved; Wall[i] = c.Carved.Wall; First[i] = more.Count + 1; foreach (var p in c.Carved.Pools) more.Add((i, p)); if (c.Carved.Pools.Length == 0) tight[i] = true; }
+        }
+
+        int CellOf(int node) => node < n ? node : more[node - n].Cell;
+        int Y(int i) => i / (nx * nz);
+        /// <summary>The lowest that a place reaches, in sixteenths.</summary>
+        int Bed(int node) => node < n ? Y(node) * Carved.N : Y(more[node - n].Cell) * Carved.N + more[node - n].Pool.Base;
+
+        void Add(int node, int height) { if (found == to.Length) { Array.Resize(ref to, found * 2); Array.Resize(ref high, found * 2); } to[found] = node; high[found++] = height; }
+
+        /// <summary>Where one gets from here, and how high the water has to stand for it. Turned round for hot air, which only counts whole blocks.</summary>
+        void Look(int node, int up)
+        {
+            found = 0; gaps.Clear(); int i = CellOf(node), x = i % nx, y = Y(i), z = i / nx % nz; var own = node < n ? null : more[node - n].Pool;
+            for (int d = 0; d < 6; d++)
+            {
+                int xx = x + (d == 0 ? 1 : d == 1 ? -1 : 0), yy = y + (d == 2 ? 1 : d == 3 ? -1 : 0), zz = z + (d == 4 ? 1 : d == 5 ? -1 : 0); if (xx < 0 || yy < 0 || zz < 0 || xx >= nx || yy >= ny || zz >= nz) continue;
+                int j = i + step[d]; if (tight[j]) continue; var gate = own?.Gate[d]; if (own != null && gate == null) continue; bool side = d is not (2 or 3); int foot = yy * Carved.N;
+                bool Leaks(int k, ushort[] a, ushort[] b)
+                {
+                    int wide = a == null ? Carved.Wide(b, null) : Carved.Wide(a, b); if (wide >= Narrow) return false; if (up < 0) return true; double r = 0, s = 0; int bits = 0; for (int row = 0; row < Carved.N; row++) for (int bit = 0; bit < Carved.N; bit++) if ((((a?[row] ?? 0xffff) & (b?[row] ?? 0xffff)) >> bit & 1) != 0) { r += row + .5; s += bit + .5; bits++; } if (bits == 0) return true; r /= bits * 16; s /= bits * 16;
+                    gaps.Add((k, wide, new V3(x + x0, y + y0, z + z0) + (d switch { 0 => new V3(1, r, s), 1 => new V3(0, r, s), 2 => new V3(s, 1, r), 3 => new V3(s, 0, r), 4 => new V3(s, r, 1), _ => new V3(s, r, 0) }))); return true;
+                }
+                if (carved[j] == null) { if (gate != null && Leaks(j, gate, null)) continue; Add(j, up > 0 ? foot + (side && own != null ? own.Sill[d] : 0) : -foot); continue; }
+                var pools = carved[j].Pools; for (int k = 0; k < pools.Length; k++)
+                {
+                    if (pools[k].Gate[d ^ 1] is not { } other) continue; int row = gate == null ? pools[k].Sill[d ^ 1] : Carved.Meet(gate, other); if (row < 0 || Leaks(n + First[j] - 1 + k, gate, other)) continue;
+                    Add(n + First[j] - 1 + k, up > 0 ? foot + (side ? row : 0) : -foot);
+                }
+            }
+            if (own != null) foreach (var (k, ridge) in own.Next) Add(n + First[i] - 1 + k, up > 0 ? y * Carved.N + ridge : -y * Carved.N);
+        }
+
+        public (int[] Level, int[] Gate) Flood(int up)
+        {
+            int all = n + more.Count, low = up > 0 ? 0 : -(ny - 1) * Carved.N; var level = new int[all]; var gate = new int[all]; Array.Fill(level, int.MaxValue); Array.Fill(gate, -1); var stacks = new Stack<int>[ny * Carved.N + 2]; (stacks[0] = new Stack<int>()).EnsureCapacity(1024);
+            for (int i = 0; i < n; i++) { int x = i % nx, y = Y(i), z = i / nx % nz; if (x != 0 && y != 0 && z != 0 && x != nx - 1 && y != ny - 1 && z != nz - 1) continue; level[i] = int.MinValue; gate[i] = i; stacks[0].Push(i); }
+            for (int at = 0; at < stacks.Length; at++)
+            {
+                if (stacks[at] == null) continue;
+                while (stacks[at].TryPop(out int i))
+                {
+                    int l = at == 0 ? int.MinValue : at - 1 + low; if (l > level[i]) continue; Look(i, up);
+                    for (int k = 0; k < found; k++)
+                    {
+                        int j = to[k], h = System.Math.Max(l, high[k]); if (h >= level[j]) continue;
+                        level[j] = h; gate[j] = high[k] > l ? j : gate[i]; (stacks[h - low + 1] ??= new Stack<int>()).Push(j);
+                    }
+                }
+            }
+            return (level, gate);
+        }
+
+        public void Basins(HullMap map, int[] rim, int[] rimAt, bool[] inBag)
+        {
+            int all = n + more.Count; var seen = new bool[all]; var todo = new Stack<int>(); bool Bowl(int node) => node < n ? !tight[node] && carved[node] == null && !inBag[node] && rim[node] > Bed(node) : rim[node] > Bed(node);
+            for (int s = 0; s < all; s++)
+            {
+                if (seen[s] || !Bowl(s)) continue; var b = new Basin { Floor = int.MaxValue }; double sx = 0, sy = 0, sz = 0;
+                if (rim[s] != int.MaxValue) { int g = CellOf(rimAt[s]); b.Rim = (g % nx + x0, Y(g) + y0, g / nx % nz + z0); b.Rise = rim[s] / (double)Carved.N - Y(g); }
+                seen[s] = true; todo.Push(s);
+                while (todo.TryPop(out int i))
+                {
+                    int cell = CellOf(i), y = Y(cell), dry = rim[i] == int.MaxValue ? Carved.N : System.Math.Min(Carved.N, rim[i] - y * Carved.N); var c = (X: cell % nx + x0, Y: y + y0, Z: cell / nx % nz + z0); double share, mx = .5, my, mz = .5;
+                    if (i < n) { b.Cells.Add(c); share = dry / (double)Carved.N; my = share / 2; if (dry < Carved.N) b.Brim[c] = share; map.Keep(c, b); }
+                    else
+                    {
+                        var p = more[i - n].Pool; share = p.Below(dry); var box = new Cuboidf(p.X0 / 16f, p.Base / 16f, p.Z0 / 16f, (p.X1 + 1) / 16f, System.Math.Min(dry, p.Top + 1) / 16f, (p.Z1 + 1) / 16f); b.Parts.Add((c.X, c.Y, c.Z, share, box)); (mx, my, mz) = (box.MidX, box.MidY, box.MidZ);
+                        if (!dryIn.TryGetValue(cell, out var rows)) dryIn[cell] = rows = new int[carved[cell].Pools.Length]; rows[i - n - First[cell] + 1] = dry; int open = 0; foreach (var q in carved[cell].Pools) open += q.Bits; if (p.Bits * 2 >= open) map.Keep(c, b);
+                    }
+                    b.Floor = System.Math.Min(b.Floor, c.Y); sx += (c.X + mx) * share; sy += (c.Y + my) * share; sz += (c.Z + mz) * share;
+                    Look(i, 1); foreach (var g in gaps) if (!Bowl(g.To)) b.Leaks.Add((g.At, g.Wide / 256.0));
+                    for (int k = 0; k < found; k++) { int j = to[k]; if (!seen[j] && Bowl(j)) { seen[j] = true; todo.Push(j); } }
+                }
+                if (b.Volume < .002) continue; b.Centre = new Vec3d(sx / b.Volume, sy / b.Volume, sz / b.Volume); map.Basins.Add(b);
+            }
         }
     }
 }
