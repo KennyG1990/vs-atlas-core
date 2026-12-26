@@ -60,7 +60,7 @@ namespace AtlasCore.Physics
         public double Downwash(double lift) => lift / (Math.PI * .85 * Math.Max(.3, Slender));
 
         /// <summary>
-        /// What the air does to a strip, in newtons ahead and up, and how much it lifts for its size. The rubbing and the bluntness of it are left out: the hull's own drag counts all its sides already.
+        /// What the air does to a strip, in newtons ahead and up, and how much it lifts for its size. The hull has to leave its blocks out of its own drag, or they would count twice.
         /// </summary>
         /// <param name="ahead">How fast the strip moves through the air ahead.</param>
         /// <param name="up">And up.</param>
@@ -69,10 +69,10 @@ namespace AtlasCore.Physics
         {
             double fast = ahead * ahead + up * up; if (fast < .01) return (0, 0, 0); bool back = ahead < 0; var shape = back ? s.Back : s.Fore; double u = Math.Abs(ahead), flow = Math.Atan2(up, u), angle = shape.Pitch - flow; var (cl, cd) = shape.At(angle - wash);
             // The air comes a little from above, so the lift leans back by as much: that is the drag that lift costs.
-            double v = Math.Sqrt(fast), flat = Math.Sin(angle), more = Math.Max(0, cd - shape.Smooth - 1.1 * flat * flat * flat * flat) + cl * wash, q = .5 * density * v * s.Area; double x = q * (-cl * up - more * u), y = q * (cl * u - more * up); return (back ? -x : x, y, cl);
+            double v = Math.Sqrt(fast), more = cd + cl * wash, q = .5 * density * v * s.Area; double x = q * (-cl * up - more * u), y = q * (cl * u - more * up); return (back ? -x : x, y, cl);
         }
 
-        /// <summary>What it carries, in newtons, flying level at this speed with its strips as they are set.</summary>
-        public (double Lift, double Drag) Level(double speed, double density) { double lift = 0, wash = 0; for (int i = 0; i < 30; i++) { double cl = 0; foreach (var s in Strips) cl += Push(s, speed, 0, wash, density).Lift * s.Area; lift = cl / Math.Max(1e-6, Area); wash += .5 * (Downwash(lift) - wash); } double up = 0, ahead = 0; foreach (var s in Strips) { var (a, u, _) = Push(s, speed, 0, wash, density); up += u; ahead += a; } return (up, -ahead); }
+        /// <summary>What it carries, in newtons, flying level at this speed with its strips as they are set, or with the nose of the ship raised by so much more, in radians.</summary>
+        public (double Lift, double Drag) Level(double speed, double density, double nose = 0) { double c = Math.Cos(nose), n = Math.Sin(nose), ahead = speed * c, sinks = -speed * n, lift = 0, wash = 0; for (int i = 0; i < 30; i++) { double cl = 0; foreach (var s in Strips) cl += Push(s, ahead, sinks, wash, density).Lift * s.Area; lift = cl / Math.Max(1e-6, Area); wash += .5 * (Downwash(lift) - wash); } double up = 0, on = 0; foreach (var s in Strips) { var (a, u, _) = Push(s, ahead, sinks, wash, density); up += u * c - a * n; on += a * c + u * n; } return (up, -on); }
     }
 }
