@@ -69,9 +69,14 @@ namespace AtlasCore.Physics
         const int Through = 25, Across = 5; const double MostThrough = 1, MostAcross = .6;
         readonly float[,,] push = new float[2, Through, Across], drag = new float[2, Through, Across];
 
-        public RotorShape(IReadOnlyList<BladeShape> blades)
+        /// <summary>A ring close round the tips keeps the stream behind the disc from drawing together: this wide it leaves, as a share of the disc. Without a ring it draws together to half.</summary>
+        public const double Leaves = .9;
+        /// <summary>It turns in a ring that stands close round its tips.</summary>
+        public readonly bool Ringed;
+
+        public RotorShape(IReadOnlyList<BladeShape> blades, bool ringed = false)
         {
-            Blades = blades; Radius = blades.Count == 0 ? 0 : blades.Max(b => b.Tip); Kg = blades.Sum(b => b.Kg); Inertia = blades.Sum(b => b.Inertia); Area = Math.PI * Radius * Radius;
+            Ringed = ringed; Blades = blades; Radius = blades.Count == 0 ? 0 : blades.Max(b => b.Tip); Kg = blades.Sum(b => b.Kg); Inertia = blades.Sum(b => b.Inertia); Area = Math.PI * Radius * Radius;
             foreach (var b in blades) { double a = b.Arm * Math.PI / 2; OffX += b.Moment * Math.Cos(a); OffY += b.Moment * Math.Sin(a); }
             if (Radius <= 0) return;
             for (int way = 0; way < 2; way++) for (int i = 0; i < Through; i++) for (int j = 0; j < Across; j++) { var (t, q) = Work(way == 0 ? 1 : -1, (2.0 * i / (Through - 1) - 1) * MostThrough, MostAcross * j / (Across - 1), blades); (push[way, i, j], drag[way, i, j]) = ((float)t, (float)q); }
@@ -105,7 +110,7 @@ namespace AtlasCore.Physics
                 foreach (var b in blades) foreach (var (r, dr, fore, back) in b.Slices) { var s = way > 0 ? fore : back; double lo = Math.Max(k / (double)Rings, (r - dr / 2) / R), hi = Math.Min((k + 1.0) / Rings, (r + dr / 2) / R); if (hi > lo) { double solid = (hi - lo) * Rings * s.Chord / R / (2 * Math.PI * x); here.Add((solid, s)); all += solid; } }
                 if (here.Count == 0) continue; double room = Math.Min(1, 1 / all);            // blades that stand closer than they are wide hide behind each other
                 // Air slips round the tips: the outermost ring of a rotor with few blades carries less.
-                double loss = 2 / Math.PI * Math.Acos(Math.Exp(-Math.Max(1, blades.Count) / 2.0 * (1 - x) / (x * Math.Max(.05, Math.Abs(through) + .06))));
+                double loss = Ringed ? 1 : 2 / Math.PI * Math.Acos(Math.Exp(-Math.Max(1, blades.Count) / 2.0 * (1 - x) / (x * Math.Max(.05, Math.Abs(through) + .06))));
                 (double T, double Q) Blades(double v)
                 {
                     double inflow = through + v, fast = x * x + edge / 2 + inflow * inflow, at = Math.Atan2(inflow, x), c = Math.Cos(at), n = Math.Sin(at), t = 0, q = 0;
@@ -118,11 +123,13 @@ namespace AtlasCore.Physics
                 // How fast the air has to be moved to be pushed that hard. Sinking slowly into its own stream a rotor has to move it faster than momentum says (measured, Leishman); sinking fast the air drives it.
                 double Needs(double t)
                 {
-                    double hang = Math.Sqrt(Math.Abs(t) / (2 * loss)), way1 = Math.Sign(t); if (hang < 1e-9) return 0; double u = through * way1 / hang, e = edge / (hang * hang);
+                    // In a ring the stream leaves as wide as the ring lets it. So more air goes through for the same push, and the rim of the ring, where the air is drawn in, pushes along.
+                    if (Ringed && through * t >= 0) return Math.Sign(t) * Leaves * Math.Sqrt(through * through + 2 * Math.Abs(t)) - through;
+                    double hang = Ringed ? Leaves * Math.Sqrt(2 * Math.Abs(t)) : Math.Sqrt(Math.Abs(t) / (2 * loss)), way1 = Math.Sign(t); if (hang < 1e-9) return 0; double u = through * way1 / hang, e = edge / (hang * hang);
                     if (u >= 0 || e > 1) { double v = 1; for (int i = 0; i < 12; i++) v = .5 * v + .5 / Math.Sqrt((u + v) * (u + v) + e); return way1 * hang * v; }
                     double still = u > -2 ? 1 + u * (-1.125 + u * (-1.372 + u * (-1.718 - .655 * u))) : -u / 2 - Math.Sqrt(u * u / 4 - 1), past = 1; for (int i = 0; i < 12; i++) past = .5 * past + .5 / Math.Sqrt(Math.Max(.04, (u + past) * (u + past)) + e); return way1 * hang * (still + (past - still) * e);
                 }
-                double a = -1.2, z = 1.2; for (int i = 0; i < 20; i++) { double m = (a + z) / 2; if (Needs(Blades(m).T) > m) a = m; else z = m; } var (tr, qr) = Blades((a + z) / 2); thrust += tr * area; torque += qr * area;
+                double a = -1.2, z = 1.2; for (int i = 0; i < 20; i++) { double m = (a + z) / 2; if (Needs(Blades(m).T) > m) a = m; else z = m; } var (tr, qr) = Blades((a + z) / 2); thrust += tr * area * (Ringed ? 2 * Leaves / (1 + Math.Abs(through) / Math.Sqrt(through * through + 2 * Math.Abs(tr) + 1e-12)) : 1); torque += qr * area;
             }
             return (thrust, torque);
         }
