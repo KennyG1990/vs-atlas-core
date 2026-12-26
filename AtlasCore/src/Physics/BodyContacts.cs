@@ -114,6 +114,7 @@ namespace AtlasCore.Physics
             var hits = new Hits(); var map = body.Map; var turn = new M3(rot); V3 at = Rope.Of(pos), com = Rope.Of(body.LocalCenterOfMass);
             var bp = new BlockPos(0);
             var ba = world.BlockAccessor;
+            if (near == null) { var mid = turn.Out(map.Mid - com); var room = turn.Room(map.Half); if (!land.Any(at + mid - room, at + mid + room)) return hits; }
             foreach (var chunk in map.Chunks)
             {
                 if (chunk.Outer == chunk.OuterEnd) continue;

@@ -34,6 +34,8 @@ namespace AtlasCore.Physics
         {
             List<Contact> hits = null; var map = body.Map; var turn = body.Turn;
             var ba = world.BlockAccessor; var bp = new BlockPos(0); V3 at = Rope.Of(body.Position), com = Rope.Of(body.LocalCenterOfMass), lin = Rope.Of(body.LinearVelocity), ang = Rope.Of(body.AngularVelocity);
+            // High in the air one look at the room around the whole of it is enough.
+            if (near == null) { var mid = turn.Out(map.Mid - com); var room = turn.Room(map.Half); double far = lin.Length * dt + ang.Length * (mid.Length + 2 * map.Half.Length) * dt + .15; if (!land.Any(at + mid - room - new V3(far, far + 1.1, far), at + mid + room + new V3(far, far + 1.1, far))) return false; }
             foreach (var chunk in map.Chunks)
             {
                 // What has neither land nor another ship near it is done with here. In the air that is all of it.
