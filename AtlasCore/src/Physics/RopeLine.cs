@@ -39,6 +39,7 @@ namespace AtlasCore.Physics
         public const double Slow = 5;
         public double Kg = 10;           // how sluggish it is, as if that much hung on the rope
         public double Drag = 60;         // newtons it takes to turn it. A brake is a lot of drag: it holds that much, and slips before it breaks anything
+        public double Rub;               // and what it takes besides at one block a second, growing with the square
         public double Out = 60;          // never runs out faster than this
         public double Pull, Speed, Power = double.MaxValue;      // winds in: how strong, how fast at most, and how much of both together
         public double V;                 // blocks a second, running out
@@ -364,6 +365,8 @@ namespace AtlasCore.Physics
         void Turn(double h)
         {
             var d = Drum; if (d.Fast) return; double rub = d.Drag * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
+            // The faster the harder. Reckoned with the speed that is left at the end of the step, or a strong one would stop the drum dead every time.
+            if (d.Rub > 0 && d.V > 0) { double k = d.Rub * h / d.Kg; d.V = (System.Math.Sqrt(1 + 4 * k * d.V) - 1) / (2 * k); }
             if (d.Pull > 0) d.V = System.Math.Max(d.V - d.Pull * h / d.Kg, System.Math.Min(d.V, -System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1]))));
             d.V = System.Math.Min(d.V, d.Out);
         }
