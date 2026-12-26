@@ -2,7 +2,7 @@
 
 Real physics for things built from blocks in Vintage Story. Other mods build on it; by itself it does nothing a player sees.
 
-**Status: release candidate 0.3.0-rc.2**, for Vintage Story 1.22.7. [North star](docs/NORTH-STAR.md)
+**Status: release candidate 0.3.0-rc.3**, for Vintage Story 1.22.7. [North star](docs/NORTH-STAR.md)
 
 - **Ships and machines** are groups of blocks that move, turn, collide, and carry people, animals and working blocks.
 - **Weight** is density times volume, measured from each block's own model. [Where the numbers come from](docs/weights.md)
