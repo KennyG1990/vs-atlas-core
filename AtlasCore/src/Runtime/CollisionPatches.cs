@@ -70,6 +70,7 @@ namespace AtlasCore.Runtime
                 RopeHands.Install(harmony);
                 Ladders.Install(harmony);
                 DeckWalk.Install(harmony);
+                LandThread.Install(harmony);
             }
         }
 
