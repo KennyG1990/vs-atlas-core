@@ -1,6 +1,6 @@
 # One physics mod
 
-Ships and snow share one physics mod. A ship is a thing made of blocks that obeys the same rules as everything else.
+Direction, 2026-12-24: not a ship physics mod and a snow physics mod, but one physics mod. A ship is a thing made of blocks that obeys the same rules as everything else.
 
 ## One set of rules
 
