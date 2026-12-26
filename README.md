@@ -21,3 +21,7 @@ Real physics for things built from blocks in Vintage Story. Other mods build on 
 
 - `AtlasCore` is the mod, `docs` says how it works and why, `tests` holds the bench for ropes and paths.
 - The checks with ships run from [Horizons & Hulls](https://github.com/KennyG1990/vs-horizons-hulls/tree/holds-and-gauges/tests).
+
+## Licence
+
+Copyright (c) 2026 Moshine. All rights reserved. Free to use, to run on servers and to build on. Not to be uploaded again or copied from without my agreement. The whole text: [LICENSE](LICENSE).
