@@ -17,7 +17,7 @@ namespace AtlasCore.Client
         sealed class Track
         {
             public readonly List<(double T, V3[] P, float Pull, List<AtlasClimberDto> On, double Out)> Shapes = new();
-            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public double Lit = -9, Full; public float[] Bright; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs;
+            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public double Lit = -9, Full; public float[] Bright; public Vec4f Light; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs;
             public void Drop() { Mesh?.Dispose(); Rungs?.Dispose(); }
         }
 
@@ -343,7 +343,7 @@ namespace AtlasCore.Client
         {
             if (capi.World?.Player?.Entity is not { } me || Reg == null || Reg.Ropes.IsEmpty) return;
             var cam = me.CameraPos; double view = capi.World.Player.WorldData.DesiredViewDistance;
-            bool shadow = stage != EnumRenderStage.Opaque; var render = capi.Render; IShaderProgram before = null, dark = null; float[] both = null;
+            bool shadow = stage != EnumRenderStage.Opaque; var render = capi.Render; IShaderProgram before = null, dark = null; IStandardShaderProgram prog = null; int sheet = -1; float[] both = null;
             render.GlDisableCullFace();
             foreach (var r in Reg.Ropes.Values)
             {
@@ -369,16 +369,18 @@ namespace AtlasCore.Client
                     if (rungs) { dark.BindTexture2D("tex2d", Skin(Wood).atlasTextureId, 0); render.RenderMesh(t.Rungs); dark.BindTexture2D("tex2d", Skin(r.Spec.Texture).atlasTextureId, 0); }
                     continue;
                 }
-                var lit = t.LitAt;
-                var prog = render.PreparedStandardShader((int)lit.X, (int)lit.Y, (int)lit.Z);
-                prog.ViewMatrix = render.CameraMatrixOriginf; prog.ProjectionMatrix = render.CurrentProjectionMatrix; prog.ModelMatrix = model;
-                prog.AlphaTest = .05f; prog.TempGlowMode = 0; prog.RgbaGlowIn = new Vec4f(); prog.SsaoAttn = 0;
-                prog.Tex2D = Skin(r.Spec.Texture).atlasTextureId;
+                // One start for all of them. From rope to rope only the place, the light and the texture change.
+                if (prog == null)
+                {
+                    prog = render.PreparedStandardShader((int)t.LitAt.X, (int)t.LitAt.Y, (int)t.LitAt.Z);
+                    prog.ViewMatrix = render.CameraMatrixOriginf; prog.ProjectionMatrix = render.CurrentProjectionMatrix; prog.AlphaTest = .05f; prog.TempGlowMode = 0; prog.RgbaGlowIn = new Vec4f(); prog.SsaoAttn = 0;
+                }
+                if (t.Light != null) prog.RgbaLightIn = t.Light; prog.ModelMatrix = model; int skin = Skin(r.Spec.Texture).atlasTextureId; if (skin != sheet) prog.Tex2D = sheet = skin;
                 render.RenderMesh(t.Mesh);
                 // Wood and rope may lie on different sheets of the game's textures, and one shape can only be drawn from one.
-                if (rungs) { prog.Tex2D = Skin(Wood).atlasTextureId; render.RenderMesh(t.Rungs); }
-                prog.Stop();
+                if (rungs) { int wood = Skin(Wood).atlasTextureId; if (wood != sheet) prog.Tex2D = sheet = wood; render.RenderMesh(t.Rungs); }
             }
+            prog?.Stop();
             if (dark != null) { dark.Stop(); before?.Use(); }
             render.GlEnableCullFace();
         }
@@ -389,11 +391,12 @@ namespace AtlasCore.Client
         {
             var p = r.Line.P; int fine = near < 14 ? 3 : near < 45 ? 2 : 1;
             bool same = t.Drawn != null && t.Drawn.Length == p.Length && t.Fine == fine && t.Full == r.Full;
-            for (int i = 0; same && i < p.Length; i++) same = (p[i] - t.Drawn[i]).Length < .001;
+            // It is drawn from its own beginning. So a rope on a ship that only flies along stays as it is, and just a change of its shape has it drawn anew. From afar a small one does not show.
+            double off = near < 14 ? .001 : near < 45 ? .004 : .012; off *= off; for (int i = 1; same && i < p.Length; i++) { var d = p[i] - p[0] - (t.Drawn[i] - t.Drawn[0]); same = d.Dot(d) < off; }
             double now = capi.ElapsedMilliseconds / 1000.0;
             bool relit = now - t.Lit > .7;
-            if (same && !relit) return;
-            if (relit) { t.Lit = now + (r.Id.GetHashCode() & 15) * .01; Shine(t, p); }
+            if (same && !relit) { t.From = p[0]; return; }
+            if (relit) { t.Lit = now + (r.Id.GetHashCode() & 15) * .01; Shine(t, p); t.Light = capi.World.BlockAccessor.GetLightRGBs((int)t.LitAt.X, (int)t.LitAt.Y, (int)t.LitAt.Z); }
             t.Drawn = (V3[])p.Clone(); t.Fine = fine; t.From = p[0]; t.Full = r.Full;
             mesh.Clear();
             var skin = Skin(r.Spec.Texture); int sides = fine == 3 ? 6 : fine == 2 ? 4 : 3; double w = r.Spec.Thickness / 2;
