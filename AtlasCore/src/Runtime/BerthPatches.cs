@@ -29,6 +29,8 @@ namespace AtlasCore.Runtime
             h.Patch(target, M(prefix), M(postfix), null, M(finalizer));
         }
 
+        static void BlocksChanged(ChunkData __instance) => Land.Touched(__instance);
+
         static void Hook(Harmony h, Type t, string name, Type[] args, string prefix = null, string postfix = null, string finalizer = null) =>
             Hook(h, t == null ? null : AccessTools.Method(t, name, args), t?.Name + "." + name, typeof(BerthPatches), prefix, postfix, finalizer);
 
@@ -91,7 +93,31 @@ namespace AtlasCore.Runtime
 
             // Nothing flows in a berth, and none of it goes into the savegame: ships are saved with what they hold.
             Hook(h, typeof(BlockAccessorBase), "SetFluidBlockInternal", null, nameof(NoFluid));
+            // Whatever way a block changes, it ends up in one of these. The physics keeps a light map of the land near the ships and has to hear of it.
+            int before = Missing.Count; Hook(h, AccessTools.PropertySetter(typeof(ChunkData), "Item"), "ChunkData.Item", typeof(BerthPatches), postfix: nameof(BlocksChanged));
+            foreach (string name in new[] { "SetFluid", "SetBlockUnsafe", "SetBlockBulk", "SetBlockAir" }) Hook(h, AccessTools.Method(typeof(ChunkData), name), "ChunkData." + name, typeof(BerthPatches), postfix: nameof(BlocksChanged));
+            Land.Hears = Missing.Count == before;
             Hook(h, S("ServerSystemLoadAndSaveGame"), "PopulateChunksCopy", null, postfix: nameof(AfterChunksToSave));
+            Hook(h, typeof(Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor), "CheckWindSpeed", null, postfix: nameof(WindAboard));
+        }
+
+        static readonly AccessTools.FieldRef<Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor, double> windOf = AccessTools.FieldRefAccess<Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor, double>("windSpeed");
+        /// <summary>
+        /// A windmill on deck turns in the wind that blows past the ship: at anchor all of it, adrift next to none, and under way her own speed as well. It stands fast on the deck,
+        /// so it takes only what comes along its axle, from the front or from behind.
+        /// </summary>
+        static void WindAboard(Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor __instance)
+        {
+            if (__instance.Api is not { Side: EnumAppSide.Server } api || Berths.At(EnumAppSide.Server, __instance.Blockentity.Pos) is not { } body) return;
+            var pos = __instance.Blockentity.Pos; var axle = BlockFacing.FromCode(__instance.Block.Variant["side"])?.Normali; if (axle == null) return;
+            if (api.World.BlockAccessor.GetLightLevel(pos, EnumLightLevelType.OnlySunLight) < 5) { windOf(__instance) = 0; return; }
+            windOf(__instance) = System.Math.Abs(Past(body, pos).Dot(body.RotationQuat.RotateVector(new Vec3d(axle.X, axle.Y, axle.Z)))) / Air.StiffWind;
+        }
+
+        /// <summary>The wind that somebody feels who stands on this block of a ship, in blocks a second.</summary>
+        internal static Vec3d Past(SubGridBody body, BlockPos pos)
+        {
+            var cell = Berths.ToCell(body, pos); return body.Wind - body.VelocityAt(body.LocalToWorld(new Vec3d(cell.X + .5, cell.Y + .5, cell.Z + .5)));
         }
 
         static EnumAppSide Side(GameMain g) => ((IWorldAccessor)g).Side;

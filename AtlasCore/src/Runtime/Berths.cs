@@ -54,6 +54,16 @@ namespace AtlasCore.Runtime
             return true;
         }
 
+        /// <summary>Where somebody is in the world, also while a click aboard has them among the ship's blocks.</summary>
+        public static EntityPos Real(Entity e)
+        {
+            var p = e.Pos;
+            if (e.Api == null || !South(p.Z) || At(e.Api.Side, p.X, p.Z) is not { } body) return p;
+            var w = ToWorld(body, p.X, p.Y, p.Z); var r = p.Copy();
+            r.SetPos(w.X, w.Y, w.Z); r.Dimension = 0; r.Yaw += (float)body.RotationQuat.ExtractYawRad();
+            return r;
+        }
+
         public static BlockPos Real(EnumAppSide side, BlockPos pos)
         {
             if (pos == null || !South(pos.Z) || !Real(side, pos.X + .5, pos.Y + .5, pos.Z + .5, out _, out var w)) return null;

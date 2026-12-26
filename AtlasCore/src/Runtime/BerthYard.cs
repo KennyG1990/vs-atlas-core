@@ -104,7 +104,7 @@ namespace AtlasCore.Runtime
 
         sealed class Berth : ILiveBlocks
         {
-            sealed class Piece { public ServerChunk Chunk; public long Index; public int Cx, Cy, Cz; public readonly int[] Known = new int[32 * 32 * 32]; }
+            sealed class Piece { public ServerChunk Chunk; public long Index; public int Cx, Cy, Cz; public bool Any; public readonly int[] Known = new int[32 * 32 * 32]; }
 
             readonly ICoreServerAPI sapi;
             readonly ServerMain server;
@@ -151,7 +151,7 @@ namespace AtlasCore.Runtime
                     if (c.ResolvedBlockId == 0 || !pieces.TryGetValue((Down(c.X), Down(c.Y), Down(c.Z)), out var piece)) continue;
                     piece.Chunk.Unpack();
                     int i = IndexIn(c.X, c.Y, c.Z);
-                    piece.Chunk.Data[i] = piece.Known[i] = c.ResolvedBlockId;
+                    piece.Chunk.Data[i] = piece.Known[i] = c.ResolvedBlockId; piece.Any = true;
                     piece.Chunk.Empty = false;
                 }
                 var woken = new List<(BlockEntity Be, Piece Piece)>();
@@ -170,7 +170,7 @@ namespace AtlasCore.Runtime
                     try { be.Initialize(sapi); }
                     catch (Exception e) { piece.Chunk.BlockEntities.Remove(be.Pos); Failed(be.Block, e); }
                 foreach (var p in pieces.Values) { p.Chunk.MarkModified(); p.Chunk.DirtyForSaving = false; }
-                body.Reshape(Shape);
+                body.Reshape(Shape, null, Weight);
             }
 
             void Failed(Block block, Exception e) => sapi.Logger.Error($"[atlasphysics] {block?.Code} cannot be used aboard '{body.Name}', but what it holds is kept. {e}");
@@ -193,6 +193,9 @@ namespace AtlasCore.Runtime
                 return tree;
             }
 
+            /// <summary>What is left of a chiselled block, and of what. Nothing for any other.</summary>
+            double? Weight(int x, int y, int z) => Weights.Of(Ba.GetBlockEntity(Pos(x, y, z)));
+
             Cuboidf[] Shape(int x, int y, int z)
             {
                 var pos = Pos(x, y, z); var block = Ba.GetBlock(pos);
@@ -202,25 +205,26 @@ namespace AtlasCore.Runtime
             /// <summary>The game marks a chunk for saving whenever anything in it changes. These chunks are never saved, so the mark tells us where to look.</summary>
             public void Follow()
             {
-                List<(int, int, int, string)> changes = null; bool stirred = false;
+                List<(int, int, int, string)> changes = null; HashSet<(int, int, int)> stirred = null;
                 foreach (var ((cx, cy, cz), p) in pieces)
                 {
                     if (!p.Chunk.DirtyForSaving) continue;
                     p.Chunk.DirtyForSaving = false;
-                    stirred = true;
+                    (stirred ??= new()).Add((cx, cy, cz));
                     p.Chunk.Unpack();
                     var data = (ChunkData)p.Chunk.Data;
+                    if (data.blocksLayer == null) { if (!p.Any) continue; } else p.Any = true;
                     for (int i = 0; i < p.Known.Length; i++)
                     {
-                        int id = data.GetSolidBlock(i);
+                        int id = data.blocksLayer?.GetUnsafe_PaletteCheck(i) ?? 0;
                         if (id == p.Known[i]) continue;
                         p.Known[i] = id;
                         (changes ??= new()).Add((cx * Chunk + (i & 31), cy * Chunk + (i >> 10), cz * Chunk + (i >> 5 & 31), id == 0 ? null : sapi.World.GetBlock(id).Code.ToString()));
                     }
                 }
-                if (!stirred) return;
+                if (stirred == null) return;
                 if (changes != null && body.Adopt(changes) && body.BlockCount > 0) Room();
-                body.Reshape(Shape);
+                body.Reshape(Shape, (x, y, z) => stirred.Contains((Down(x), Down(y), Down(z))), Weight);
             }
 
             /// <summary>The game's own way of sending chunks, to every player near enough who has not got them.</summary>

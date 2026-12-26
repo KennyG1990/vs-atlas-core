@@ -1,0 +1,501 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using AtlasCore.Api;
+using AtlasCore.Net;
+using AtlasCore.Physics;
+using Vintagestory.API.Common;
+using Vintagestory.API.Common.Entities;
+using Vintagestory.API.MathTools;
+using Vintagestory.API.Server;
+
+namespace AtlasCore.Runtime
+{
+    /// <summary>All ropes on the server: what they are tied to, what they pull on, who hangs on them, and when they break.</summary>
+    internal sealed class RopeYard
+    {
+        readonly ICoreServerAPI sapi;
+        readonly SideRegistry reg;
+        readonly BlockPos at = new(0), beside = new(0);
+        readonly List<string> gone = new();
+        readonly Dictionary<long, (Guid Rope, AtlasGripPacket Grip, long Ms)> grips = new();
+        public event Action<IRope, IRope> Broke;
+        public event Action<IRope, bool> CameOff;
+        public event Action<AtlasRopesPacket> News;
+
+        public RopeYard(ICoreServerAPI sapi, SideRegistry reg) => (this.sapi, this.reg) = (sapi, reg);
+
+        // ------------------------------------------------------------ made, tied, cut
+
+        public Rope Add(RopeSpec spec, RopeEnd a, RopeEnd b, double length, double full, IReadOnlyList<Vec3d> points)
+        {
+            if (spec == null || !(length > 0)) return null;
+            length = System.Math.Max(.5, length);
+            V3[] p;
+            if (points is { Count: > 1 }) p = Rope.Along(points.Select(Rope.Of).ToList(), length, spec.Straight);
+            else
+            {
+                if (Knot(a) is not { } from) { if (Knot(b) is not { } only) return null; from = only; }
+                p = Rope.Between(from, Knot(b) ?? from - new V3(0, .1, 0), length, spec.Straight);
+            }
+            if (p.Any(x => !x.Sound)) return null;
+            // The ends are nowhere near each other. A stay is a single piece, however long it is.
+            double most = System.Math.Max(RopeLine.Torn, length / (p.Length - 1) * 1.5);
+            for (int i = 1; i < p.Length; i++) if ((p[i] - p[i - 1]).Length > most) return null;
+            var r = new Rope(spec, length, full, p) { A = a ?? RopeEnd.Loose(), B = b ?? RopeEnd.Loose() };
+            reg.Ropes[r.Id] = r;
+            return r;
+        }
+
+        public void Remove(Guid id) { if (reg.Ropes.TryRemove(id, out var r)) { gone.Add(id.ToString("N")); Rouse(r); } }
+
+        public void Tie(Guid id, bool endB, RopeEnd to)
+        {
+            if (!reg.Ropes.TryGetValue(id, out var r)) return;
+            Rouse(r);
+            if (endB) (r.B, r.HandKnownB) = (to ?? RopeEnd.Loose(), false); else (r.A, r.HandKnownA) = (to ?? RopeEnd.Loose(), false);
+            if (r.A.Tie is RopeTie.Loose or RopeTie.Hand || r.B.Tie is RopeTie.Loose or RopeTie.Hand) r.Limp();
+            Stir(r);
+        }
+
+        public void SetLength(Guid id, double length, double full)
+        {
+            if (!reg.Ropes.TryGetValue(id, out var r) || !(length > 0) || !(full > 0)) return;
+            if (System.Math.Abs(length - r.Length) > 1e-6) { r.Line.Resize(length); r.Changed = true; }
+            if (System.Math.Abs(full - r.Full) > 1e-6) { r.Full = System.Math.Max(full, r.Length); r.Changed = true; }
+        }
+
+        public void Throw(Guid id, Vec3d speed)
+        {
+            if (!reg.Ropes.TryGetValue(id, out var r) || speed == null || !SubGridBody.IsFinite(speed)) return;
+            r.Line.Throw(Knot(r.A) ?? r.Line.P[0], r.Line.P[^1], Rope.Of(speed));
+            Stir(r);
+        }
+
+        public void Turn(Guid id)
+        {
+            if (!reg.Ropes.TryGetValue(id, out var r)) return;
+            var v = (V3[])r.Line.V.Clone(); var p = (V3[])r.Line.P.Clone(); System.Array.Reverse(p); System.Array.Reverse(v);
+            r.Line.Lay(p); r.Line.V = v; (r.A, r.B) = (r.B, r.A); (r.HandKnownA, r.HandKnownB) = (false, false);
+            foreach (var (_, g, _) in grips.Values) if (g.RopeId == id.ToString("N")) g.Along = (float)(r.Length - g.Along);
+            Stir(r);
+        }
+
+        public void Ashore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block)
+        {
+            foreach (var r in reg.Ropes.Values)
+            {
+                if (r.A.Tie == RopeTie.Body && r.A.BodyId == body) Tie(r.Id, false, RopeEnd.ToWorld(knot(r.A.At), r.A.Cell == null ? null : block(r.A.Cell)));
+                if (r.B.Tie == RopeTie.Body && r.B.BodyId == body) Tie(r.Id, true, RopeEnd.ToWorld(knot(r.B.At), r.B.Cell == null ? null : block(r.B.Cell)));
+            }
+        }
+
+        void Stir(Rope r) { r.Changed = true; r.Line.Asleep = false; r.Line.Rest = 0; Rouse(r); }
+        /// <summary>What hangs on an axle sleeps together with its ropes, so it wakes with them too.</summary>
+        void Rouse(Rope r) { foreach (var e in new[] { r.A, r.B }) if (Axled(e) is { IsSleeping: true } b) b.Wake(); }
+        SubGridBody Axled(RopeEnd e) => e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b) && b.Axle != null ? b : null;
+        /// <summary>Every rope on this body has come to rest.</summary>
+        public bool Quiet(SubGridBody b) { foreach (var r in reg.Ropes.Values) if ((r.A.Tie == RopeTie.Body && r.A.BodyId == b.Id || r.B.Tie == RopeTie.Body && r.B.BodyId == b.Id) && !r.Line.Asleep) return false; return true; }
+
+        /// <summary>Where the knot is right now, or nothing for a loose end.</summary>
+        public V3? Knot(RopeEnd e) => e?.Tie switch
+        {
+            RopeTie.World => Rope.Of(e.At),
+            RopeTie.Body when reg.Bodies.TryGetValue(e.BodyId, out var b) => Rope.Of(b.LocalToWorld(e.At)),
+            RopeTie.Hand when sapi.World.GetEntityById(e.EntityId) is { } who => Hand(who),
+            _ => null
+        };
+
+        public static V3 Hand(Entity e)
+        {
+            var p = Berths.Real(e); double s = System.Math.Sin(p.Yaw), c = System.Math.Cos(p.Yaw);
+            return new V3(p.X + s * .4 - c * .28, p.Y + (e.LocalEyePos?.Y ?? 1.6) * .68, p.Z + c * .4 + s * .28);
+        }
+
+        /// <summary>Blocks turned into a ship: what was tied to them now sails.</summary>
+        public void Aboard(SubGridBody body, IEnumerable<BlockPos> blocks, System.Func<Vec3d, Vec3d> toLocal, System.Func<BlockPos, BlockPos> toCell)
+        {
+            if (reg.Ropes.IsEmpty) return;
+            var set = new HashSet<BlockPos>(blocks);
+            foreach (var r in reg.Ropes.Values)
+            {
+                if (r.A.Tie == RopeTie.World && r.A.Cell != null && set.Contains(r.A.Cell)) Tie(r.Id, false, RopeEnd.ToBody(body.Id, toLocal(r.A.At), toCell(r.A.Cell)));
+                if (r.B.Tie == RopeTie.World && r.B.Cell != null && set.Contains(r.B.Cell)) Tie(r.Id, true, RopeEnd.ToBody(body.Id, toLocal(r.B.At), toCell(r.B.Cell)));
+            }
+        }
+
+        /// <summary>Blocks have become a body here, or a body has become blocks. Every rope that lies on them has to know at once.</summary>
+        public void Changed(SubGridBody b)
+        {
+            double reach = b.BoundingRadius + 2; var middle = Rope.Of(b.Position);
+            foreach (var r in reg.Ropes.Values) foreach (var p in r.Line.P) if ((p - middle).Length < reach) { r.Line.Forget(); break; }
+        }
+
+        // ------------------------------------------------------------ people on ropes
+
+        public void Grip(long entity, AtlasGripPacket m)
+        {
+            if (m == null || !Guid.TryParse(m.RopeId ?? "", out var id) || !reg.Ropes.TryGetValue(id, out var r)) { LetGo(entity); return; }
+            if (!float.IsFinite(m.Along + m.X + m.Z + m.SwayX + m.SwayZ) || sapi.World.GetEntityById(entity) is not { } e) return;
+            m.Along = System.Math.Clamp(m.Along, 0, (float)r.Length);
+            (m.X, m.Z) = (System.Math.Clamp(m.X, -.6f, .6f), System.Math.Clamp(m.Z, -.6f, .6f)); (m.SwayX, m.SwayZ) = (System.Math.Clamp(m.SwayX, -1, 1), System.Math.Clamp(m.SwayZ, -1, 1));
+            // Taking hold needs the rope within reach. Climbing on needs only that it is the same rope.
+            if ((!grips.TryGetValue(entity, out var was) || was.Rope != id) && (Rope.Of(r.Line.PointAt(m.Along)) - e.Pos.XYZ).Length() > 9) return;
+            if (was.Rope != id) LetGo(entity);
+            grips[entity] = (id, m, sapi.World.ElapsedMilliseconds);
+            RopeHands.Server[entity] = 1;
+            if (r.Line.Asleep) Stir(r);
+        }
+
+        public void LetGo(long entity)
+        {
+            RopeHands.Server.TryRemove(entity, out _);
+            if (grips.Remove(entity, out var was) && reg.Ropes.TryGetValue(was.Rope, out var r)) { r.Climbers.Remove(entity); r.Line.Asleep = false; }
+        }
+
+        /// <summary>Climbers hang where their rope is, whatever the line to their game is doing.</summary>
+        public void CarryClimbers()
+        {
+            foreach (var r in reg.Ropes.Values) if (r.Climbers.Count > 0) r.Climbers.Clear();
+            foreach (var (eid, g) in grips.ToArray())
+            {
+                if (!reg.Ropes.TryGetValue(g.Rope, out var r) || sapi.World.GetEntityById(eid) is not { Alive: true } e || sapi.World.ElapsedMilliseconds - g.Ms > 15000) { LetGo(eid); continue; }
+                var p = r.Line.PointAt(g.Grip.Along);
+                e.Pos.SetPos(p.X + g.Grip.X, p.Y - 1.1, p.Z + g.Grip.Z); e.Pos.Motion.Set(0, 0, 0);
+                if (e is EntityAgent) e.PositionBeforeFalling.Set(e.Pos.X, e.Pos.Y, e.Pos.Z);
+                r.Climbers[eid] = new AtlasClimberDto { EntityId = eid, Along = g.Grip.Along, X = g.Grip.X, Z = g.Grip.Z };
+            }
+        }
+
+        // ------------------------------------------------------------ one physics step
+
+        readonly Dictionary<Guid, (RopeWeight W, SubGridBody B)> weights = new();
+
+        public void Step(double dt)
+        {
+            if (reg.Ropes.IsEmpty) return;
+            weights.Clear();
+            var work = new List<Rope>();
+            foreach (var r in reg.Ropes.Values)
+            {
+                Check(r, dt);
+                Hands(r, dt);
+                foreach (var g in grips.Values)
+                    if (g.Rope == r.Id)
+                    {
+                        const double kg = 80;
+                        r.Line.Hang(g.Grip.Along, kg);
+                        Sway(r.Line, g.Grip, dt);
+                    }
+                if (!r.Line.Asleep && Unseen(r, dt)) continue;
+                if (r.Line.Asleep && !Tugged(r))
+                {
+                    // Now and then it looks whether what it lies on is still there.
+                    if ((r.WakeIn -= dt) > 0 || Axled(r.A) != null || Axled(r.B) != null) continue;
+                    (r.WakeIn, r.Line.Rest) = (4 + sapi.World.Rand.NextDouble() * 2, 1);
+                }
+                r.Line.A = Hold(r.A, r.HandA, r.HandKnownA); r.Line.B = Hold(r.B, r.HandB, r.HandKnownB);
+                r.Line.Asleep = r.Measured = false;
+                if (r.Line.Drum is { } drum) { drum.Most = r.Full; if (RopeLine.PiecesFor(r.Length, false) != r.Line.Pieces) r.Line.Resize(r.Length); }
+                work.Add(r);
+            }
+            if (work.Count == 0) return;
+            var hulls = new Dictionary<Guid, RopeHull>(); foreach (var r in work) r.Line.Hulls = r.Spec.Straight ? System.Array.Empty<RopeHull>() : Near(r.Line, hulls, dt);
+            // Ropes that share a ship are worked out together, all others by themselves.
+            var root = new Dictionary<RopeWeight, RopeWeight>();
+            RopeWeight Top(RopeWeight w) { while (root.TryGetValue(w, out var up) && up != w) w = up; return w; }
+            void Together(RopeWeight a, RopeWeight b) { if (a != null && b != null && Top(a) != Top(b)) root[Top(a)] = Top(b); }
+            RopeWeight One(RopeLine l) => l.A?.On ?? l.B?.On ?? (l.Hulls.Count > 0 ? l.Hulls[0].On : null);
+            foreach (var r in work) { Together(r.Line.A?.On, r.Line.B?.On); foreach (var h in r.Line.Hulls) Together(One(r.Line), h.On); }
+            foreach (var group in work.GroupBy(r => (object)(One(r.Line) is { } w ? Top(w) : r.Line)))
+            {
+                var on = group.SelectMany(r => r.Line.Hulls.Select(h => h.On).Append(r.Line.A?.On).Append(r.Line.B?.On)).Where(w => w != null).Distinct().ToList();
+                RopeLine.Step(group.Select(r => r.Line).ToList(), on, dt, Wind, Solids, Water);
+            }
+            foreach (var (w, b) in weights.Values)
+            {
+                if (!w.Moves) continue;
+                if (b.Axle != null) w.V = w.W.Cross(Rope.Of(b.Position - b.Hub));
+                V3 v = w.V - Rope.Of(b.LinearVelocity), s = w.W - Rope.Of(b.AngularVelocity);
+                if (b.IsSleeping) { if (v.Length + s.Length < .004) continue; b.Wake(); }
+                if (!w.V.Sound || !w.W.Sound) continue;
+                b.LinearVelocity = Rope.Of(w.V); b.AngularVelocity = Rope.Of(w.W);
+                b.AccumulatedForce.Set(0, 0, 0); b.AccumulatedTorque.Set(0, 0, 0);
+            }
+            foreach (var r in work) Break(r, dt);
+
+            RopeHold Hold(RopeEnd e, V3 hand, bool known)
+            {
+                if (e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b))
+                {
+                    var w = Weight(b, dt); var p = Rope.Of(b.LocalToWorld(e.At));
+                    return new RopeHold { On = w, From = p, Arm = p - Rope.Of(b.Hub) };
+                }
+                if (Knot(e) is not { } at) return null;
+                return new RopeHold { From = at, Speed = e.Tie == RopeTie.Hand && known ? hand : new V3() };
+            }
+        }
+
+        RopeWeight Weight(SubGridBody b, double dt)
+        {
+            if (weights.TryGetValue(b.Id, out var known)) return known.W;
+            var w = new RopeWeight { V = Rope.Of(b.LinearVelocity), W = Rope.Of(b.AngularVelocity) };
+            if (!b.IsAnchored && b.Axle is { } axle)
+            {
+                // It can only turn, and only one way: what a rope does to it is a push on a lever.
+                var a = Rope.Of(axle.Along); double g = 1 / axle.Inertia(b); w.Moves = true; w.V = default; w.W = a * a.Dot(w.W); w.Turn = new[] { a.X * a.X * g, a.Y * a.Y * g, a.Z * a.Z * g, a.X * a.Y * g, a.X * a.Z * g, a.Y * a.Z * g };
+                if (!b.IsSleeping) w.PushW = a * (axle.Torque(b) * g * dt);
+            }
+            else if (!b.IsAnchored)
+            {
+                w.Give = 1 / b.Moves; w.Moves = true;
+                Vec3d x = b.Spin(new Vec3d(1, 0, 0)), y = b.Spin(new Vec3d(0, 1, 0)), z = b.Spin(new Vec3d(0, 0, 1));
+                w.Turn = new[] { x.X, y.Y, z.Z, (x.Y + y.X) / 2, (x.Z + z.X) / 2, (y.Z + z.Y) / 2 };
+                if (!b.IsSleeping) { w.PushV = Rope.Of(b.AccumulatedForce) * (dt / b.Moves); w.PushW = Rope.Of(b.Spin(b.AccumulatedTorque)) * dt; }
+            }
+            weights[b.Id] = (w, b);
+            return w;
+        }
+
+        /// <summary>A rope at rest is left alone until something it is tied to moves.</summary>
+        bool Tugged(Rope r)
+        {
+            bool Moved(RopeEnd e, V3 was) => e.Tie != RopeTie.Loose && Knot(e) is { } now && (now - was).Length > .01;
+            // What hangs on it only stays up as long as it is reckoned with.
+            bool Hangs(RopeEnd e) => e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b) && !b.IsSleeping;
+            return Hangs(r.A) || Hangs(r.B) || Moved(r.A, r.Line.P[0]) || Moved(r.B, r.Line.P[^1]) || Met(r);
+        }
+
+        /// <summary>How far away a rope can still be made out, with some to spare.</summary>
+        const double Sight = 160;
+        /// <summary>
+        /// Hangs or lies somewhere with nobody near, and nothing that moves on it. It keeps still until somebody comes: a rope that sways in the wind for no one only costs the server.
+        /// </summary>
+        bool Unseen(Rope r, double dt)
+        {
+            if ((r.LookIn -= dt) <= 0)
+            {
+                r.LookIn = 1; var players = sapi.World.AllOnlinePlayers; r.Seen = players.Length == 0; var at = r.Line.P[r.Line.P.Length / 2];
+                foreach (var p in players) if (p.Entity is { } e) { double x = e.Pos.X - at.X, y = e.Pos.Y - at.Y, z = e.Pos.Z - at.Z, far = Sight + r.Length; r.Seen |= x * x + y * y + z * z < far * far; }
+            }
+            return !r.Seen && r.Climbers.Count == 0 && !Tugged(r);
+        }
+
+        /// <summary>Something that moves touches it or is about to: a load that lies in its loop without being tied to it, or a ship that comes along.</summary>
+        bool Met(Rope r)
+        {
+            if (r.Spec.Straight) return false;
+            var p = r.Line.P;
+            if (!r.Measured)
+            {
+                V3 lo = p[0], hi = p[0]; foreach (var q in p) { lo = new V3(System.Math.Min(lo.X, q.X), System.Math.Min(lo.Y, q.Y), System.Math.Min(lo.Z, q.Z)); hi = new V3(System.Math.Max(hi.X, q.X), System.Math.Max(hi.Y, q.Y), System.Math.Max(hi.Z, q.Z)); }
+                (r.Middle, r.Reach, r.Measured) = ((lo + hi) * .5, (hi - lo).Length * .5, true);
+            }
+            foreach (var b in reg.Bodies.Values)
+            {
+                if (b.IsSleeping || b.IsAnchored || b.BlockCount == 0) continue;
+                double far = b.BoundingRadius + 1; var off = Rope.Of(b.Position) - r.Middle; if (off.Dot(off) > (far + r.Reach) * (far + r.Reach)) continue;
+                foreach (var q in p)
+                {
+                    off = q - Rope.Of(b.Position); if (off.Dot(off) > far * far) continue;
+                    var l = b.WorldToLocal(Rope.Of(q)); if (l.X < b.LocalMin.X - 1 || l.Y < b.LocalMin.Y - 1 || l.Z < b.LocalMin.Z - 1 || l.X > b.LocalMax.X + 1 || l.Y > b.LocalMax.Y + 1 || l.Z > b.LocalMax.Z + 1) continue;
+                    int x = (int)System.Math.Floor(l.X), y = (int)System.Math.Floor(l.Y), z = (int)System.Math.Floor(l.Z);
+                    for (int i = 0; i < 27; i++) if (b.HasCell(x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1)) return true;
+                }
+            }
+            return false;
+        }
+
+        void Hands(Rope r, double dt)
+        {
+            V3 Follow(RopeEnd e, V3 was) => Knot(e) is { } now && (now - was) is var d && d.Length < 3 ? d * (1 / dt * .5) : new V3();
+            // Somebody's hand is where their game last said. It is followed, not jumped to. Whoever is suddenly elsewhere has let go.
+            if (r.A.Tie == RopeTie.Hand && Knot(r.A) is { } a && (a - r.Line.P[0]).Length > RopeLine.Torn) { Tie(r.Id, false, RopeEnd.Loose()); CameOff?.Invoke(r, false); }
+            if (r.B.Tie == RopeTie.Hand && Knot(r.B) is { } b && (b - r.Line.P[^1]).Length > RopeLine.Torn) { Tie(r.Id, true, RopeEnd.Loose()); CameOff?.Invoke(r, true); }
+            if (r.A.Tie == RopeTie.Hand) { r.HandA = r.HandKnownA ? Follow(r.A, r.Line.P[0]) : new V3(); r.HandKnownA = true; }
+            if (r.B.Tie == RopeTie.Hand) { r.HandB = r.HandKnownB ? Follow(r.B, r.Line.P[^1]) : new V3(); r.HandKnownB = true; }
+        }
+
+        static void Sway(RopeLine l, AtlasGripPacket g, double dt)
+        {
+            if (g.SwayX == 0 && g.SwayZ == 0) return;
+            double s = g.Along / l.Length * l.Pieces; int k = System.Math.Clamp((int)System.Math.Round(s), 1, l.Pieces);
+            l.V[k] += new V3(g.SwayX, 0, g.SwayZ) * (2.2 * dt);
+        }
+
+        /// <summary>Is everything it is tied to still there?</summary>
+        void Check(Rope r, double dt)
+        {
+            if ((r.CheckIn -= dt) > 0) return;
+            r.CheckIn = .25;
+            bool There(RopeEnd e)
+            {
+                switch (e.Tie)
+                {
+                    case RopeTie.World:
+                        if (e.Cell == null || sapi.World.BlockAccessor.GetChunkAtBlockPos(e.Cell) == null) return true;
+                        return sapi.World.BlockAccessor.GetBlock(e.Cell, BlockLayersAccess.Solid) is { Id: not 0 };
+                    case RopeTie.Body: return reg.Bodies.TryGetValue(e.BodyId, out var b) && (e.Cell == null || b.GetBlockCode(e.Cell.X, e.Cell.Y, e.Cell.Z) != null);
+                    case RopeTie.Hand: return sapi.World.GetEntityById(e.EntityId) is { Alive: true };
+                    default: return true;
+                }
+            }
+            if (!There(r.A)) { Tie(r.Id, false, RopeEnd.Loose()); CameOff?.Invoke(r, false); }
+            if (!There(r.B)) { Tie(r.Id, true, RopeEnd.Loose()); CameOff?.Invoke(r, true); }
+        }
+
+        void Break(Rope r, double dt)
+        {
+            // A short jerk only makes it groan. A tenth of a second over its strength is the end.
+            r.Over = r.Line.Tension > r.Spec.Breaks ? r.Over + dt : 0;
+            if (r.Over < .1 && r.Line.Tension < r.Spec.Breaks * 1.6) return;
+            double cut = r.Line.Tightest * r.Line.Piece, spare = r.Full - r.Length;
+            Divide(r, r.Line.Snap(r.Line.Tightest), cut, spare);
+        }
+
+        /// <summary>How the drum at end B is held or turned. Nothing: an ordinary knot, which does not give.</summary>
+        public void Drive(Guid id, RopeDrive d)
+        {
+            if (!reg.Ropes.TryGetValue(id, out var r) || r.Spec.Straight) return;
+            if (d == null) { if (r.Line.Drum != null) { r.Line.Drum = null; Stir(r); } return; }
+            var was = r.Line.Drum; if (was != null && was.Drag == d.Holds && was.Out == d.OutAtMost && was.Pull == d.Pulls && was.Speed == d.InAtMost && was.Power == d.Power) return;
+            r.Line.Drum = new RopeDrum { V = was?.V ?? 0, Felt = was?.Felt ?? 0, Drag = System.Math.Max(0, d.Holds), Out = System.Math.Clamp(d.OutAtMost, 0, 60), Pull = System.Math.Max(0, d.Pulls), Speed = System.Math.Clamp(d.InAtMost, 0, 20), Power = System.Math.Max(1, d.Power), Most = r.Full };
+            // A brake put on what sleeps and is held anyway changes nothing.
+            if (!(r.Line.Asleep && was == null && d.Pulls <= 0 && d.Holds > r.Tension * 1.05)) Stir(r);
+        }
+
+        /// <summary>Cuts a rope at a place along it. What still lies coiled at end B stays there. Null when a side would be too short to be a rope.</summary>
+        public IRope[] Part(Guid id, double along)
+        {
+            const double least = .5;
+            if (!reg.Ropes.TryGetValue(id, out var r) || !(along >= least) || !(r.Length - along >= least)) return null;
+            double spare = r.Full - r.Length;
+            return new IRope[] { r, Divide(r, r.Line.Cut(along), along, spare) };
+        }
+
+        Rope Divide(Rope r, RopeLine other, double cut, double spare)
+        {
+            Rouse(r); var second = new Rope(Rope.Same(r.Spec), other.Length, other.Length + spare, other.P) { B = r.B };
+            second.Line.V = other.V; (second.Line.Drum, r.Line.Drum) = (r.Line.Drum, null); if (second.Line.Drum != null) second.Line.Drum.Most = second.Full; r.B = RopeEnd.Loose(); r.Limp(); r.Full = r.Length; r.Over = 0; Stir(r);
+            reg.Ropes[second.Id] = second;
+            foreach (var (eid, g) in grips.Where(g => g.Value.Rope == r.Id && g.Value.Grip.Along > cut).ToArray()) { g.Grip.RopeId = second.Id.ToString("N"); g.Grip.Along = (float)System.Math.Max(0, g.Grip.Along - cut); grips[eid] = (second.Id, g.Grip, g.Ms); }
+            Broke?.Invoke(r, second);
+            return second;
+        }
+
+        // ------------------------------------------------------------ the world around it
+
+        V3 Wind(V3 p) { var w = sapi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(p.X, p.Y, p.Z)); return new V3(w.X * Air.StiffWind, 0, w.Z * Air.StiffWind); }
+
+        bool Water(V3 p)
+        {
+            if (Land != null && !Land.Any(p, p, true)) return false;
+            at.Set((int)System.Math.Floor(p.X), (int)System.Math.Floor(p.Y), (int)System.Math.Floor(p.Z));
+            var b = sapi.World.BlockAccessor.GetBlock(at, BlockLayersAccess.Fluid);
+            return b != null && b.Id != 0 && b.IsLiquid() && !CollisionPatches.Dry(reg, p.X, p.Y, p.Z);
+        }
+
+        /// <summary>What the physics knows of the land already. In the air it answers at once that there is nothing.</summary>
+        public Land Land;
+        void Solids(V3 lo, V3 hi, List<RopeWall> into)
+        {
+            if (Land != null && !Land.Any(lo, hi)) return;
+            var ba = sapi.World.BlockAccessor;
+            for (int x = (int)System.Math.Floor(lo.X); x <= (int)System.Math.Floor(hi.X); x++)
+                for (int z = (int)System.Math.Floor(lo.Z); z <= (int)System.Math.Floor(hi.Z); z++)
+                    for (int y = (int)System.Math.Floor(lo.Y); y <= (int)System.Math.Floor(hi.Y); y++)
+                    {
+                        if (Land != null && !Land.Solid(x, y, z)) continue;
+                        at.Set(x, y, z);
+                        var b = ba.GetBlock(at, BlockLayersAccess.MostSolid);
+                        if (b == null || b.Id == 0 || b.IsLiquid() || b.GetCollisionBoxes(ba, at) is not { Length: > 0 } boxes) continue;
+                        int shut = 0;
+                        foreach (var f in BlockFacing.ALLFACES)
+                        {
+                            beside.Set(x + f.Normali.X, y + f.Normali.Y, z + f.Normali.Z);
+                            var n = ba.GetBlock(beside, BlockLayersAccess.MostSolid);
+                            if (n != null && n.Id != 0 && n.SideSolid[f.Opposite.Index]) shut |= 1 << Side(f);
+                        }
+                        foreach (var c in boxes)
+                        {
+                            if (c == null) continue;
+                            int s = shut;
+                            if (c.X1 > .01) s &= ~1; if (c.X2 < .99) s &= ~2; if (c.Y1 > .01) s &= ~4; if (c.Y2 < .99) s &= ~8; if (c.Z1 > .01) s &= ~16; if (c.Z2 < .99) s &= ~32;
+                            into.Add(new RopeWall { Min = new V3(x + c.X1, y + c.Y1, z + c.Z1), Max = new V3(x + c.X2, y + c.Y2, z + c.Z2), Shut = s });
+                        }
+                    }
+        }
+        static int Side(BlockFacing f) => f == BlockFacing.WEST ? 0 : f == BlockFacing.EAST ? 1 : f == BlockFacing.DOWN ? 2 : f == BlockFacing.UP ? 3 : f == BlockFacing.NORTH ? 4 : 5;
+
+        /// <summary>The ships and balloons that a rope can touch during this step. They lie at any angle, so each is asked in its own directions.</summary>
+        List<RopeHull> Near(RopeLine l, Dictionary<Guid, RopeHull> known, double dt)
+        {
+            var near = new List<RopeHull>();
+            foreach (var b in reg.Bodies.Values)
+            {
+                double reach = b.BoundingRadius + 1; bool any = false; var middle = Rope.Of(b.Position);
+                for (int i = 0; i < l.P.Length && !any; i++) { var off = l.P[i] - middle; any = off.Dot(off) < reach * reach; }
+                if (!any || b.BlockCount == 0) continue;
+                if (!known.TryGetValue(b.Id, out var h))
+                {
+                    var from = Rope.Of(b.LocalHub);
+                    known[b.Id] = h = new RopeHull
+                    {
+                        Key = b.Id, On = Weight(b, dt), Reach = b.BoundingRadius + (Rope.Of(b.Hub) - middle).Length, Middle = Rope.Of(b.Hub), X = Rope.Of(b.DirectionToWorld(new Vec3d(1, 0, 0))), Y = Rope.Of(b.DirectionToWorld(new Vec3d(0, 1, 0))), Z = Rope.Of(b.DirectionToWorld(new Vec3d(0, 0, 1))),
+                        Solids = (lo, hi, into) => Skin(b, from, lo + from, hi + from, into)
+                    };
+                }
+                near.Add(h);
+            }
+            return near;
+        }
+
+        static void Skin(SubGridBody b, V3 from, V3 lo, V3 hi, List<RopeWall> into)
+        {
+            for (int x = (int)System.Math.Floor(lo.X); x <= (int)System.Math.Floor(hi.X); x++)
+                for (int z = (int)System.Math.Floor(lo.Z); z <= (int)System.Math.Floor(hi.Z); z++)
+                    for (int y = (int)System.Math.Floor(lo.Y); y <= (int)System.Math.Floor(hi.Y); y++)
+                    {
+                        var boxes = b.Boxes(x, y, z); if (boxes.Length == 0) continue; int shut = 0;
+                        foreach (var f in BlockFacing.ALLFACES) if (Covers(b.Boxes(x + f.Normali.X, y + f.Normali.Y, z + f.Normali.Z), Side(f))) shut |= 1 << Side(f);
+                        foreach (var c in boxes)
+                        {
+                            if (c == null) continue;
+                            int s = shut;
+                            if (c.X1 > .01) s &= ~1; if (c.X2 < .99) s &= ~2; if (c.Y1 > .01) s &= ~4; if (c.Y2 < .99) s &= ~8; if (c.Z1 > .01) s &= ~16; if (c.Z2 < .99) s &= ~32;
+                            into.Add(new RopeWall { Min = new V3(x + c.X1, y + c.Y1, z + c.Z1) - from, Max = new V3(x + c.X2, y + c.Y2, z + c.Z2) - from, Shut = s });
+                        }
+                    }
+        }
+
+        /// <summary>Does what stands behind this side close it?</summary>
+        static bool Covers(Cuboidf[] behind, int side)
+        {
+            foreach (var c in behind)
+            {
+                bool x = c.X1 < .05 && c.X2 > .95, y = c.Y1 < .05 && c.Y2 > .95, z = c.Z1 < .05 && c.Z2 > .95;
+                if (side switch { 0 => y && z && c.X2 > .99, 1 => y && z && c.X1 < .01, 2 => x && z && c.Y2 > .99, 3 => x && z && c.Y1 < .01, 4 => x && y && c.Z2 > .99, _ => x && y && c.Z1 < .01 }) return true;
+            }
+            return false;
+        }
+
+        // ------------------------------------------------------------ what everybody else needs to know
+
+        public void Tell(double time)
+        {
+            var pkt = new AtlasRopesPacket { Time = time };
+            if (gone.Count > 0) { pkt.Gone = new(gone); gone.Clear(); }
+            foreach (var r in reg.Ropes.Values)
+            {
+                if (r.Changed) { r.Changed = false; (pkt.Ropes ??= new()).Add(r.Pack()); Sent(r); continue; }
+                bool moved = r.Sent == null || r.Sent.Length != r.Line.P.Length || r.Climbers.Count > 0;
+                if (!moved && !r.Spec.Straight) for (int i = 0; i < r.Sent.Length && !moved; i++) moved = (r.Sent[i] - r.Line.P[i]).Length > .004;
+                // A stay is drawn from knot to knot. Only how hard it pulls is news, and that can wait.
+                if (moved ? false : time - r.SentAt < (r.Line.Asleep ? 5 : r.Spec.Straight ? .5 : 1)) continue;
+                (pkt.Shapes ??= new()).Add(r.Shape()); Sent(r);
+            }
+            if (pkt.Ropes != null || pkt.Gone != null || pkt.Shapes != null) News?.Invoke(pkt);
+            void Sent(Rope r) { r.Sent = (V3[])r.Line.P.Clone(); r.SentAt = time; }
+        }
+    }
+}

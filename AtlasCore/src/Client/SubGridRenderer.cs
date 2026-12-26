@@ -30,6 +30,7 @@ namespace AtlasCore.Client
         {
             this.capi = capi;
             BerthView.Shade = (body, at) => meshCache.TryGetValue(body.Id, out var d) ? d.ShadeAt(at) : 1;
+            Picture.Drawn = id => meshCache.TryGetValue(id, out var d) ? d : null;
         }
 
         public void OnRenderFrame(float deltaTime, EnumRenderStage stage)

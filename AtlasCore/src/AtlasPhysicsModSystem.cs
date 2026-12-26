@@ -73,6 +73,8 @@ namespace AtlasCore
         long serverListenerId;
         Motion motion;
         BerthYard yard;
+        RopeYard ropes;
+        RopeView ropeView;
         bool deltaDirty;
         bool restoredFromSave;
 
@@ -82,6 +84,7 @@ namespace AtlasCore
 
         public override void Start(ICoreAPI api)
         {
+            Weights.Api ??= api;
             coreApi = api;
             api.RegisterItemClass("AtlasCore.DevWrenchItem", typeof(DevWrenchItem));
             if (api.ObjectCache != null) api.ObjectCache[ObjectCacheApiKey] = (IAtlasPhysicsApi)this;
@@ -94,17 +97,24 @@ namespace AtlasCore
             AtlasGridRegistry.ResetSide(EnumAppSide.Server);
             AtlasGridRegistry.ServerBlockAccessor = api.World?.BlockAccessor;
             yard = new BerthYard(api);
+            ropes = new RopeYard(api, AtlasGridRegistry.ForSide(EnumAppSide.Server));
+            ropes.Broke += (a, b) => RopeBroke?.Invoke(a, b);
+            ropes.CameOff += (r, end) => RopeCameOff?.Invoke(r, end);
+            ropes.News += pkt => serverNet?.BroadcastPacket(pkt);
             BerthPatches.ServerAboard = id => players.TryGetValue(id, out var r) ? (r.Body, r.Local) : null;
             foreach (string what in BerthPatches.Missing) api.Logger.Error($"[atlasphysics] {what} is not where it was in this version of the game. Something aboard moving ships will not work.");
 
             serverNet = api.Network.RegisterChannel(AtlasPackets.ChannelName);
             AtlasPackets.Register(serverNet);
             serverNet.SetMessageHandler<AtlasAboardPacket>(OnAboard);
+            serverNet.SetMessageHandler<AtlasGripPacket>((from, m) => { if (from?.Entity != null) ropes.Grip(from.Entity.EntityId, m); });
 
             api.Event.SaveGameLoaded += OnSaveGameLoaded;
             api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, OnSaveGameLoaded);
             api.Event.GameWorldSave += OnGameWorldSave;
             api.Event.PlayerNowPlaying += player => SendFullSync(player);
+            // Whoever appears or wakes up aboard belongs to the ship at once, also with no player near.
+            api.Event.OnEntitySpawn += CollisionPatches.Appears; api.Event.OnEntityLoaded += CollisionPatches.Appears;
             serverListenerId = api.Event.RegisterGameTickListener(OnServerTick, 50);
 
             RegisterServerCommands(api);
@@ -124,13 +134,15 @@ namespace AtlasCore
             clientNet.SetMessageHandler<AtlasBodyDeltaPacket>(OnBodyDeltaPacket);
             clientNet.SetMessageHandler<AtlasBodyRemovePacket>(OnBodyRemovePacket);
             clientNet.SetMessageHandler<AtlasCellsPacket>(OnCellsPacket);
+            clientNet.SetMessageHandler<AtlasRopesPacket>(pkt => ropeView?.Receive(pkt));
 
             clientRenderer = new SubGridRenderer(api);
             foreach (var stage in new[] { EnumRenderStage.Before, EnumRenderStage.ShadowFar, EnumRenderStage.ShadowNear, EnumRenderStage.Opaque })
                 api.Event.RegisterRenderer(clientRenderer, stage, "atlasphysics-subgrids");
             api.Event.RegisterRenderer(new WaterLid(api), EnumRenderStage.Opaque, "atlasphysics-dryhull");
             api.Event.RegisterRenderer(clientRenderer, EnumRenderStage.AfterFinalComposition, "atlasphysics-wireframes");
-            motion = new Motion(api, clientNet);
+            ropeView = new RopeView(api, clientNet);
+            motion = new Motion(api, clientNet, ropeView);
 
             api.ChatCommands.Create("atlasclient")
                 .WithDescription("Atlas Core client debug lines toggle.")
@@ -159,14 +171,17 @@ namespace AtlasCore
                 if (AtlasGridRegistry.ForSide(EnumAppSide.Server) is { } ending) foreach (var body in ending.Bodies.Values) yard?.Clear(ending, body);
                 AtlasGridRegistry.ServerBlockAccessor = null;
                 BerthPatches.ServerAboard = null;
+                // Whoever left the world while on a rope would hang on nothing in the next one.
+                RopeHands.Server.Clear();
                 sapi.Event.SaveGameLoaded -= OnSaveGameLoaded;
-                sapi.Event.GameWorldSave -= OnGameWorldSave;
+                sapi.Event.GameWorldSave -= OnGameWorldSave; sapi.Event.OnEntitySpawn -= CollisionPatches.Appears; sapi.Event.OnEntityLoaded -= CollisionPatches.Appears;
                 if (serverListenerId != 0) sapi.Event.UnregisterGameTickListener(serverListenerId);
             }
             if (capi != null)
             {
                 AtlasGridRegistry.ClientBlockAccessor = null;
                 motion?.Dispose();
+                ropeView?.Dispose();
                 if (clientRenderer != null)
                 {
                     foreach (var stage in new[] { EnumRenderStage.Before, EnumRenderStage.ShadowFar, EnumRenderStage.ShadowNear, EnumRenderStage.Opaque })
@@ -215,13 +230,14 @@ namespace AtlasCore
         /// <summary>Physics runs in fixed steps of a fortieth of a second, however unevenly the server ticks.</summary>
         public const double StepSeconds = 0.025;
         double owedTime, simTime;
+        Land land;
 
         void OnServerTick(float dt)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null) return;
             owedTime = System.Math.Min(owedTime + System.Math.Clamp(dt, 0, 0.25), 0.25);
-            if (reg.Bodies.IsEmpty) { simTime += owedTime; owedTime = 0; return; }
+            if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty) { simTime += owedTime; owedTime = 0; ropes.Tell(simTime); return; }
             yard.Tick(reg, reg.Bodies.Values.ToList(), dt, id => RemoveBody(id));
             var list = reg.Bodies.Values.ToList();
             foreach (var body in list)
@@ -230,10 +246,15 @@ namespace AtlasCore
                 body.PrevRotationQuat = body.RotationQuat;
                 body.LastStepDeltaYaw = 0.0;
             }
+            ropes.Land = land ??= new Land(sapi.World); land.Begin(dt);
+            Doze(reg, list, dt);
             while (owedTime >= StepSeconds) { owedTime -= StepSeconds; simTime += StepSeconds; Step(reg, list, StepSeconds); }
 
             CarryRiders(reg);
+            Blows.Deal(reg, sapi, simTime, dt, players.Select(p => KeyValuePair.Create(p.Key, p.Value.Body)).Concat(reg.EntityCarriers.Select(c => KeyValuePair.Create(c.Key, c.Value.BodyId))));
             BroadcastPoses(reg);
+            ropes.CarryClimbers();
+            ropes.Tell(simTime);
             // Blocks and tags changed through the API (a mod furling a sail, say) reach the clients too.
             foreach (var body in list)
             {
@@ -256,7 +277,7 @@ namespace AtlasCore
             var stepFrom = new Dictionary<Guid, (Vec3d Pos, QuaternionD Rot)>();
             foreach (var body in list)
             {
-                stepFrom[body.Id] = (body.Position.Clone(), body.RotationQuat);
+                body.TakeAir(); stepFrom[body.Id] = (body.Position.Clone(), body.RotationQuat);
                 body.CarrierBodyId = null;
 
                 if (body.IsAnchored)
@@ -265,20 +286,23 @@ namespace AtlasCore
                     body.AngularVelocity = new Vec3d();
                     body.AccumulatedForce.Set(0, 0, 0);
                     body.AccumulatedTorque.Set(0, 0, 0);
-                    foreach (var bag in body.Map.Bags) if (!double.IsNaN(bag.Celsius)) bag.Cool(simDt);
                     Forces.Weather(body, sapi.World, simDt);
+                    foreach (var bag in body.Map.Bags) { (bag.Outside, bag.AboveSea) = (body.OutsideCelsius, body.Position.Y - sapi.World.SeaLevel); if (!double.IsNaN(bag.Celsius)) bag.Cool(simDt); }
                 }
                 foreach (var fp in forceProviders.Values)
                 {
                     try { fp.ApplyForces(body, simDt, sapi); }
                     catch (Exception ex) { sapi.Logger.Error($"[atlasphysics] ForceProvider '{fp.ProviderId}' error: {ex}"); }
                 }
-                if (!body.IsSleeping && !body.IsAnchored) Forces.Apply(body, sapi.World, buoyancyFields.Values, simDt);
+                if (body.IsSleeping || body.IsAnchored) continue;
+                Forces.Apply(body, sapi.World, land, buoyancyFields.Values, simDt);
+                if (body.Axle != null) Tread(body, (at, kg) => body.AddAmbientForce(new Vec3d(0, -kg * Air.Gravity, 0), at));
             }
 
             var jointed = new HashSet<Guid>();
             foreach (var js in reg.Joints.SnapshotSpecs())
             {
+                if (js.Type == JointType.Axle) continue;                      // that one is worked out exactly, and like everything else
                 jointed.Add(js.BodyAId);
                 if (js.BodyBId != Guid.Empty) jointed.Add(js.BodyBId);
             }
@@ -291,6 +315,7 @@ namespace AtlasCore
             }
 
             reg.Joints.SolveStep(simDt, sapi.World, id => reg.Bodies.TryGetValue(id, out var b) ? b : null, list);
+            ropes.Step(simDt);
 
             foreach (var body in list)
             {
@@ -302,8 +327,9 @@ namespace AtlasCore
                     body.AccumulatedTorque.Set(0, 0, 0);
                     continue;
                 }
+                if (body.Axle != null) { Turn(body, reg, list, simDt); continue; }
 
-                body.LinearVelocity = body.LinearVelocity + body.AccumulatedForce * (simDt / body.Mass);
+                body.LinearVelocity = body.LinearVelocity + body.AccumulatedForce * (simDt / body.Moves);
                 body.AngularVelocity = body.AngularVelocity + body.Spin(body.AccumulatedTorque) * simDt;
                 body.AccumulatedForce.Set(0, 0, 0);
                 body.AccumulatedTorque.Set(0, 0, 0);
@@ -313,14 +339,8 @@ namespace AtlasCore
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X * System.Math.Pow(0.997, part), body.LinearVelocity.Y * System.Math.Pow(0.988, part), body.LinearVelocity.Z * System.Math.Pow(0.997, part));
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X * spin, body.AngularVelocity.Y * System.Math.Pow(0.98, part), body.AngularVelocity.Z * spin);
                 }
-                List<SubGridBody> near = null;
-                foreach (var other in list)
-                {
-                    double reach = body.BoundingRadius + other.BoundingRadius + 1.0;
-                    if (other.Id == body.Id || other.BlockCount == 0 || body.Position.SquareDistanceTo(other.Position) > reach * reach) continue;
-                    (near ??= new List<SubGridBody>()).Add(other);
-                }
-                bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, near, simDt);
+                var near = Near(body, list);
+                bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, simDt);
 
                 ClampSpeeds(body, reg.Config);
 
@@ -330,7 +350,7 @@ namespace AtlasCore
                 double yawBefore = body.RotationQuat.ExtractYawRad();
                 body.RotationQuat = body.RotationQuat.IntegrateAngularVelocity(body.AngularVelocity, simDt);
                 // Wheeled and hitched bodies climb steps on their suspension; everything else is stopped by what it hits.
-                if (!jointed.Contains(body.Id)) BodyContacts.Resolve(body, fromPos, fromRot, sapi.World, near);
+                if (!jointed.Contains(body.Id)) BodyContacts.Resolve(body, fromPos, fromRot, sapi.World, land, near);
                 double dYaw = body.RotationQuat.ExtractYawRad() - yawBefore;
                 while (dYaw > System.Math.PI) dYaw -= 2.0 * System.Math.PI;
                 while (dYaw < -System.Math.PI) dYaw += 2.0 * System.Math.PI;
@@ -396,6 +416,51 @@ namespace AtlasCore
                         body.LinearVelocity.Y,
                         body.LinearVelocity.Z + (carrierVelAtBody.Z - body.LinearVelocity.Z) * 0.95);
                 }
+            }
+        }
+
+        static List<SubGridBody> Near(SubGridBody body, List<SubGridBody> list)
+        {
+            List<SubGridBody> near = null;
+            foreach (var other in list)
+            {
+                double reach = body.BoundingRadius + other.BoundingRadius + 1.0;
+                if (other.Id == body.Id || other.BlockCount == 0 || body.Position.SquareDistanceTo(other.Position) > reach * reach) continue;
+                (near ??= new List<SubGridBody>()).Add(other);
+            }
+            return near;
+        }
+
+        /// <summary>One step of a body on an axle. It sleeps where it lies, and also where ropes hold it, together with them.</summary>
+        void Turn(SubGridBody body, SideRegistry reg, List<SubGridBody> list, double dt)
+        {
+            var axle = body.Axle; double was = axle.Angle;
+            if (axle.Loaded(body, sapi.World)) axle.Step(body, sapi.World, Near(body, list), reg.Config.MaxAngularSpeed, dt); else body.LinearVelocity = body.AngularVelocity = new Vec3d();
+            body.AccumulatedForce.Set(0, 0, 0); body.AccumulatedTorque.Set(0, 0, 0);
+            body.LastStepDeltaYaw += (axle.Angle - was) * axle.Along.Y; body.Grounded = axle.Stopped != 0; body.LowMotionTimer = axle.Still;
+            if (axle.Still < reg.Config.SleepDelaySec || !ropes.Quiet(body)) return;
+            body.IsSleeping = true; body.LinearVelocity = new Vec3d(); body.AngularVelocity = new Vec3d(); trodden[body.Id] = Trodden(body);
+        }
+
+        readonly Dictionary<Guid, double> trodden = new(); double dozed;
+        double Trodden(SubGridBody body) { double sum = 0; Tread(body, (at, kg) => sum += SubGridBody.Cross(at - body.Axle.At, new Vec3d(0, -kg * Air.Gravity, 0)).Dot(body.Axle.Along)); return sum; }
+
+        /// <summary>Who stands on it, where, and how heavy they are.</summary>
+        void Tread(SubGridBody body, System.Action<Vec3d, double> with)
+        {
+            if (!ridersOf.TryGetValue(body.Id, out var riders)) return;
+            foreach (var r in riders) if (sapi.World.GetEntityById(r.EntityId) is { } e) with(body.LocalToWorld(new Vec3d(r.X, r.Y, r.Z)), e is EntityHumanoid ? 80 : System.Math.Max(1, e.Properties?.Weight ?? 1));
+        }
+
+        /// <summary>A sleeping deck wakes when somebody steps on it or off it who could move it, and when what it lies on has gone.</summary>
+        void Doze(SideRegistry reg, List<SubGridBody> list, double dt)
+        {
+            if ((dozed += dt) < .2) return; dozed = 0;
+            foreach (var body in list)
+            {
+                if (body.Axle is not { } axle || !body.IsSleeping) continue;
+                double now = Trodden(body), more = now - (trodden.TryGetValue(body.Id, out double was) ? was : 0);
+                if (System.Math.Abs(more) > 50 && System.Math.Sign(more) != axle.Stopped || !axle.Held(body, sapi.World, Near(body, list))) body.Wake();
             }
         }
 
@@ -584,6 +649,7 @@ namespace AtlasCore
             var pkt = new AtlasFullSyncPacket();
             foreach (var b in reg.Bodies.Values) pkt.Bodies.Add(AtlasSaveStore.ToSnapshotDto(b));
             foreach (var j in reg.Joints.SnapshotSpecs()) pkt.Joints.Add(AtlasSaveStore.ToJointDto(j));
+            foreach (var r in reg.Ropes.Values) pkt.Ropes.Add(r.Pack());
             return pkt;
         }
 
@@ -594,6 +660,7 @@ namespace AtlasCore
             var known = reg.Bodies.ToDictionary(b => b.Key, b => b.Value);
             var carriers = reg.EntityCarriers.ToArray();
             reg.ClearAll();
+            ropeView?.StartOver(pkt.Ropes);
             foreach (var bDto in pkt.Bodies)
             {
                 var b = AtlasSaveStore.FromSnapshotDto(bDto, capi?.World);
@@ -680,6 +747,13 @@ namespace AtlasCore
             return found != null;
         }
 
+        public EntityPos PosInWorld(Entity entity) => entity == null ? null : Berths.Real(entity);
+
+        public ISubGridBody Aboard(Entity entity) => DeckWalk.Aboard(entity);
+
+        public IReadOnlyList<Vec3d> FindWayAboard(EntityAgent who, Vec3d goal) =>
+            DeckWalk.Aboard(who) is { } b && goal != null ? DeckWalk.MapOf(b, who).Find(Rope.Of(b.WorldToLocal(who.Pos.XYZ)), Rope.Of(goal))?.ConvertAll(l => new Vec3d(l.At.X, l.At.Y, l.At.Z)) : null;
+
         public BlockPos LivePos(Guid bodyId, int x, int y, int z) =>
             GetBody(bodyId) is SubGridBody { Berth: > 0 } body ? Berths.Pos(body.Berth, x, y, z) : null;
 
@@ -707,9 +781,9 @@ namespace AtlasCore
         {
             blocks = new List<BlockPos>();
             error = "Nothing to assemble here.";
-            if (sapi?.World == null || seedPos == null) return false;
-            var ba = sapi.World.BlockAccessor;
-            int cap = AtlasGridRegistry.ForSide(EnumAppSide.Server).Config.MaxBlocksPerGrid;
+            if (coreApi?.World == null || seedPos == null) return false;
+            var ba = coreApi.World.BlockAccessor;
+            int cap = AtlasGridRegistry.ForSide(coreApi.Side).Config.MaxBlocksPerGrid;
             var visited = new HashSet<BlockPos> { seedPos.Copy() };
             var queue = new Queue<BlockPos>();
             queue.Enqueue(seedPos.Copy());
@@ -751,41 +825,68 @@ namespace AtlasCore
         /// <summary>Turns everything built onto the block at seedPos into one body, or takes nothing and says why.</summary>
         public bool TryAssembleFromWorld(string name, BlockPos seedPos, int maxRadius, out ISubGridBody assembled, out string error)
         {
-            assembled = null;
-            if (!TryScanBuild(seedPos, maxRadius, out var blocks, out error)) return false;
-            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            assembled = TryScanBuild(seedPos, maxRadius, out var blocks, out error) ? Assemble(name, blocks) : null;
+            return assembled != null;
+        }
+
+        public ISubGridBody Assemble(string name, IReadOnlyList<BlockPos> blocks)
+        {
+            if (sapi?.World == null || blocks == null || blocks.Count == 0) return null;
+            var seedPos = blocks[0]; var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             var ba = sapi.World.BlockAccessor;
             var collected = blocks.Select(p => (Pos: p, Block: ba.GetBlock(p, BlockLayersAccess.Solid))).ToList();
 
             var body = new SubGridBody(Guid.NewGuid(), name, new Vec3d(seedPos.X + 0.5, seedPos.Y + 0.5, seedPos.Z + 0.5), sapi.World);
-            foreach (var (pos, blk) in collected)
+            byte[] Held(BlockPos pos)
             {
-                byte[] nbt = null;
-                if (ba.GetBlockEntity(pos) is { } be)
-                {
-                    var tree = new TreeAttribute();
-                    be.ToTreeAttributes(tree);
-                    nbt = tree.ToBytes();
-                }
-                body.SetBlock(pos.X - seedPos.X, pos.Y - seedPos.Y, pos.Z - seedPos.Z, blk.Code.ToString(), nbt);
+                if (ba.GetBlockEntity(pos) is not { } be) return null;
+                var tree = new TreeAttribute();
+                be.ToTreeAttributes(tree);
+                return tree.ToBytes();
             }
+            // All at once: what a ship weighs is then worked out a single time, and not anew for every one of ten thousand blocks.
+            body.SetBlocks(collected.Select(c => (c.Pos.X - seedPos.X, c.Pos.Y - seedPos.Y, c.Pos.Z - seedPos.Z, c.Block.Code.ToString(), Held(c.Pos))));
+            body.Draw();
             // LocalToWorld measures from the centre of mass, so start the body exactly where the blocks stood.
             body.Position = new Vec3d(seedPos.X + body.LocalCenterOfMass.X, seedPos.Y + body.LocalCenterOfMass.Y, seedPos.Z + body.LocalCenterOfMass.Z);
             body.PrevPosition = body.Position.Clone();
             // Players hear of the body before its blocks go away, so nobody standing on them falls in between.
             reg.Bodies[body.Id] = body;
             yard.Book(reg, body);
+            ropes.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0));
             BroadcastDelta(body.Id);
             body.SyncedVersion = body.Version;
             body.News.Clear();
             body.NewsAll = false;
             foreach (var (pos, _) in collected) if (ba.GetBlockEntity(pos) is { } open) BerthYard.CloseFor(sapi, open);
-            foreach (var (pos, _) in collected) ba.SetBlock(0, pos, BlockLayersAccess.Solid);
+            var bulk = sapi.World.GetBlockAccessorBulkUpdate(true, true);
+            foreach (var (pos, _) in collected) bulk.SetBlock(0, pos, BlockLayersAccess.Solid);
+            bulk.Commit();
             CloseWaterBehind(ba, collected.Select(c => c.Pos).ToList());
             foreach (var (pos, _) in collected) ba.TriggerNeighbourBlockUpdate(pos);
+            ropes.Changed(body);
             yard.Fill(reg, body);
-            assembled = body;
-            error = null;
+            return body;
+        }
+
+        public bool SetDown(Guid id)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            if (reg == null || !reg.Bodies.TryGetValue(id, out var body) || body.BlockCount == 0) return false;
+            var o = body.LocalToWorld(new Vec3d()); var q = body.RotationQuat; int ox = (int)System.Math.Round(o.X), oy = (int)System.Math.Round(o.Y), oz = (int)System.Math.Round(o.Z);
+            if (o.SquareDistanceTo(ox, oy, oz) > .02 * .02 || System.Math.Abs(q.W) < .999999) return false;
+            var ba = sapi.World.BlockAccessor; var cells = body.SnapshotCells(); BlockPos To(int x, int y, int z) => new(ox + x, oy + y, oz + z, 0);
+            foreach (var c in cells) if (ba.GetChunkAtBlockPos(To(c.X, c.Y, c.Z)) == null || ba.GetBlock(To(c.X, c.Y, c.Z), BlockLayersAccess.Solid) is { Id: not 0, Replaceable: < 6000 }) return false;
+            foreach (var c in cells)
+            {
+                var to = To(c.X, c.Y, c.Z); ba.SetBlock(c.ResolvedBlockId, to);
+                if (c.BlockEntityNbt == null || ba.GetBlockEntity(to) is not { } be) continue;
+                var tree = new TreeAttribute(); tree.FromBytes(c.BlockEntityNbt); tree.SetInt("posx", to.X); tree.SetInt("posy", to.InternalY); tree.SetInt("posz", to.Z);
+                be.FromTreeAttributes(tree, sapi.World); be.MarkDirty(true);
+            }
+            ropes.Ashore(id, l => new Vec3d(ox + l.X, oy + l.Y, oz + l.Z), c => To(c.X, c.Y, c.Z));
+            ropes.Changed(body); RemoveBody(id);                              // after the blocks are there, so nobody falls in between
+            foreach (var c in cells) ba.TriggerNeighbourBlockUpdate(To(c.X, c.Y, c.Z));
             return true;
         }
 
@@ -794,7 +895,7 @@ namespace AtlasCore
             if (capi == null || blocks.Count == 0) return null;
             var o = blocks[0].At;
             var body = new SubGridBody(Guid.NewGuid(), "model", new Vec3d(), capi.World);
-            body.SetBlocks(blocks.Select(b => (b.At.X - o.X, b.At.Y - o.Y, b.At.Z - o.Z, b.Block.Code.ToString())));
+            body.SetBlocks(blocks.Select(b => (b.At.X - o.X, b.At.Y - o.Y, b.At.Z - o.Z, b.Block.Code.ToString(), (byte[])null)));
             body.Position = new Vec3d(o.X + body.LocalCenterOfMass.X, o.Y + body.LocalCenterOfMass.Y, o.Z + body.LocalCenterOfMass.Z);
             body.PrevPosition = body.Position.Clone();
             return body;
@@ -858,15 +959,15 @@ namespace AtlasCore
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null) { error = "Server registry unavailable."; return false; }
             bool ok = reg.Joints.TryAdd(spec, id => reg.Bodies.TryGetValue(id, out var b) ? b : null, out handle, out error);
-            if (ok) deltaDirty = true;
+            if (ok && spec.Type != JointType.Axle) deltaDirty = true;          // clients only see a body on an axle turn. They need not hear about every ship again for it
             return ok;
         }
 
         public bool RemoveJoint(Guid jointId)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
-            if (reg == null || !reg.Joints.Remove(jointId)) return false;
-            deltaDirty = true;
+            if (reg == null || reg.Joints.GetHandle(jointId) is not { } was || !reg.Joints.Remove(jointId)) return false;
+            if (was.Type != JointType.Axle) deltaDirty = true;
             return true;
         }
 
@@ -875,6 +976,24 @@ namespace AtlasCore
 
         public JointHandle GetJoint(Guid jointId) =>
             AtlasGridRegistry.ForSide(EnumAppSide.Server)?.Joints.GetHandle(jointId);
+
+        public IReadOnlyCollection<IRope> Ropes => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Ropes.Values.ToArray() ?? Array.Empty<IRope>();
+        public IRope GetRope(Guid id) => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Ropes.TryGetValue(id, out var r) == true ? r : null;
+        public IRope AddRope(RopeSpec spec, RopeEnd a, RopeEnd b, double length, double full, IReadOnlyList<Vec3d> points = null) => ropes?.Add(spec, a, b, length, full, points);
+        public void RemoveRope(Guid id) => ropes?.Remove(id);
+        public void TieRope(Guid id, bool endB, RopeEnd to) => ropes?.Tie(id, endB, to);
+        public void SetRopeLength(Guid id, double length, double full) => ropes?.SetLength(id, length, full);
+        public void ThrowRope(Guid id, Vec3d speed) => ropes?.Throw(id, speed);
+        public void DriveRope(Guid id, RopeDrive drive) => ropes?.Drive(id, drive);
+        public IRope[] PartRope(Guid id, double along) => ropes?.Part(id, along);
+        public void TurnRope(Guid id) => ropes?.Turn(id);
+        public void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block) => ropes?.Ashore(body, knot, block);
+        public bool IsOnRope(long entityId) => RopeHands.Has(coreApi?.Side ?? EnumAppSide.Server, entityId);
+        public bool GrabRope(Guid id, double along) => ropeView?.Grab(id, along) == true;
+        public void LetGoOfRope() => ropeView?.LetGo(false);
+        public IRope Climbing => ropeView?.Held;
+        public event System.Action<IRope, IRope> RopeBroke;
+        public event System.Action<IRope, bool> RopeCameOff;
 
         public void RegisterForceProvider(IForceProvider provider)
         {
@@ -1075,8 +1194,8 @@ namespace AtlasCore
         {
             var p = api.ChatCommands.Parsers;
             api.ChatCommands.Create("atlas")
-                .WithDescription("Atlas Core physics engine inspection and verification commands.")
-                .RequiresPrivilege(Privilege.chat)
+                .WithDescription("Looks into the physics and tests it. For whoever runs the server: some of these remove ships.")
+                .RequiresPrivilege(Privilege.controlserver)
                 .BeginSubCommand("status")
                     .HandleWith(_ =>
                     {

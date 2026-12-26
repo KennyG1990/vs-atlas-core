@@ -1,0 +1,572 @@
+using System;
+using System.Collections.Generic;
+using AtlasCore.Api;
+using AtlasCore.Net;
+using AtlasCore.Physics;
+using AtlasCore.Runtime;
+using Vintagestory.API.Client;
+using Vintagestory.API.Common;
+using Vintagestory.API.Common.Entities;
+using Vintagestory.API.MathTools;
+
+namespace AtlasCore.Client
+{
+    /// <summary>Ropes on a player's screen: played back in step with the ships, tied to them exactly, drawn round and in the light they hang in. And the player who climbs one.</summary>
+    internal sealed class RopeView : IRenderer
+    {
+        sealed class Track
+        {
+            public readonly List<(double T, V3[] P, float Pull, List<AtlasClimberDto> On, double Out)> Shapes = new();
+            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public double Lit = -9, Full; public float[] Bright; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs;
+            public void Drop() { Mesh?.Dispose(); Rungs?.Dispose(); }
+        }
+
+        readonly ICoreClientAPI capi;
+        readonly IClientNetworkChannel net;
+        readonly Dictionary<Guid, Track> tracks = new();
+        readonly CollisionTester feel = new();
+        readonly float[] model = Mat4f.Create(), mvp = Mat4f.Create();
+        readonly MeshData mesh = new(4096, 6144, false, true, true, true);
+        readonly Dictionary<string, TextureAtlasPosition> skins = new();
+        ILoadedSound creak;
+        double time;
+        /// <summary>Ropes keep the same clock as ships, also when there is no ship.</summary>
+        public Action<double> Heard;
+
+        public double RenderOrder => .46;
+        public int RenderRange => 256;
+
+        public RopeView(ICoreClientAPI capi, IClientNetworkChannel net)
+        {
+            (this.capi, this.net) = (capi, net);
+            foreach (var s in new[] { EnumRenderStage.Opaque, EnumRenderStage.ShadowFar, EnumRenderStage.ShadowNear }) capi.Event.RegisterRenderer(this, s, "atlasphysics-ropes");
+        }
+
+        static SideRegistry Reg => AtlasGridRegistry.ForSide(EnumAppSide.Client);
+
+        // ------------------------------------------------------------ what the server says
+
+        public void StartOver(List<AtlasRopeDto> all)
+        {
+            foreach (var t in tracks.Values) t.Drop();
+            tracks.Clear();
+            if (all != null) foreach (var d in all) Take(d, 0);
+            if (Held != null && !Reg.Ropes.ContainsKey(Held.Id)) LetGo(false);
+        }
+
+        void Take(AtlasRopeDto d, double at)
+        {
+            if (Rope.Unpack(d) is not { } r) return;
+            if (!tracks.TryGetValue(r.Id, out var t)) tracks[r.Id] = t = new Track();
+            // Tied differently or longer now, but still the same rope on screen: it carries on from where it is drawn.
+            if (Reg.Ropes.TryGetValue(r.Id, out var old)) { r.Line.P = old.Line.P.Length == r.Line.P.Length ? old.Line.P : Rope.Along(old.Line.P, r.Length, r.Spec.Straight); if (Held == old) Held = r; }
+            Reg.Ropes[r.Id] = r;
+            Add(t, at, Rope.Points(d.Shape), d.Shape);
+        }
+
+        static void Add(Track t, double at, V3[] p, AtlasRopeShapeDto d)
+        {
+            if (p == null || t.Shapes.Count > 0 && t.Shapes[^1].T >= at) return;
+            t.Shapes.Add((at, p, d.Tension, d.Climbers, d.Length));
+            if (t.Shapes.Count > 20) t.Shapes.RemoveAt(0);
+        }
+
+        public void Receive(AtlasRopesPacket m)
+        {
+            if (m == null || Reg == null) return;
+            Heard?.Invoke(m.Time);
+            if (m.Ropes != null) foreach (var d in m.Ropes) Take(d, m.Time);
+            if (m.Shapes != null) foreach (var s in m.Shapes) if (Guid.TryParse(s.Id, out var id) && tracks.TryGetValue(id, out var t)) Add(t, m.Time, Rope.Points(s), s);
+            if (m.Gone == null) return;
+            foreach (var g in m.Gone)
+            {
+                if (!Guid.TryParse(g, out var id)) continue;
+                if (Held?.Id == id) LetGo(false);
+                Reg.Ropes.TryRemove(id, out _);
+                if (tracks.Remove(id, out var t)) t.Drop();
+            }
+        }
+
+        // ------------------------------------------------------------ once per frame, right after the ships
+
+        V3? Knot(RopeEnd e) => e.Tie switch
+        {
+            RopeTie.World => Rope.Of(e.At),
+            RopeTie.Body when Reg.Bodies.TryGetValue(e.BodyId, out var b) => Rope.Of(b.LocalToWorld(e.At)),
+            RopeTie.Hand when capi.World.GetEntityById(e.EntityId) is { } who => RopeYard.Hand(who),
+            _ => null
+        };
+
+        public void Place(double play, float dt, Action<Vec3d> moveSelf)
+        {
+            var reg = Reg; time = play;
+            foreach (var r in reg.Ropes.Values)
+            {
+                if (!tracks.TryGetValue(r.Id, out var t) || t.Shapes.Count == 0) continue;
+                var l = t.Shapes; while (l.Count > 2 && l[1].T <= play) l.RemoveAt(0);
+                if (l[0].Out > 0 && !r.Spec.Straight)
+                {
+                    // It runs off a drum: longer with every moment.
+                    double q = l.Count > 1 && l[1].Out > 0 ? l[0].Out + (l[1].Out - l[0].Out) * System.Math.Clamp((play - l[0].T) / (l[1].T - l[0].T), 0, 1) : l[0].Out;
+                    r.Line.Length = q; if (RopeLine.PiecesFor(q, false) != r.Line.Pieces) r.Line.Lay(Rope.Along(r.Line.P, q, false));
+                }
+                int n = r.Line.Pieces;
+                V3[] Fit(V3[] p) => p.Length == n + 1 ? p : Rope.Along(p, r.Length, r.Spec.Straight);
+                V3[] a = Fit(l[0].P), b = l.Count > 1 ? Fit(l[1].P) : a; double s = l.Count > 1 ? System.Math.Clamp((play - l[0].T) / (l[1].T - l[0].T), 0, 1) : 1;
+                var p = r.Line.P;
+                for (int i = 0; i <= n; i++) p[i] = a[i] + (b[i] - a[i]) * s;
+                r.Line.Tension = l.Count > 1 ? l[0].Pull + (l[1].Pull - l[0].Pull) * s : l[0].Pull;
+                // The ends sit on what they are tied to as it is drawn, and what is wrong with that is shared out along the rope.
+                V3 da = Knot(r.A) is { } ka ? ka - p[0] : new V3(), db = Knot(r.B) is { } kb ? kb - p[n] : new V3();
+                for (int i = 0; i <= n; i++) { double q = (double)i / n; p[i] += da * (1 - q) + db * q; }
+            }
+            Climb(dt, moveSelf);
+            Creak();
+        }
+
+        public void PlaceClimbers(double play)
+        {
+            long me = capi.World.Player?.Entity?.EntityId ?? 0;
+            var now = new HashSet<long>();
+            foreach (var (id, t) in tracks)
+            {
+                if (t.Shapes.Count == 0 || !Reg.Ropes.TryGetValue(id, out var r)) continue;
+                var (_, _, _, on, _) = t.Shapes[0]; var next = t.Shapes.Count > 1 ? t.Shapes[1] : t.Shapes[0]; if (next.On == null) continue;
+                double s = t.Shapes.Count > 1 ? System.Math.Clamp((play - t.Shapes[0].T) / (next.T - t.Shapes[0].T), 0, 1) : 1;
+                foreach (var c in next.On)
+                {
+                    if (c.EntityId == me || capi.World.GetEntityById(c.EntityId) is not { } e) continue;
+                    now.Add(c.EntityId);
+                    var was = on?.Find(o => o.EntityId == c.EntityId) ?? c;
+                    var p = r.Line.PointAt(was.Along + (c.Along - was.Along) * s);
+                    e.Pos.SetPos(p.X + was.X + (c.X - was.X) * s, p.Y - Grip, p.Z + was.Z + (c.Z - was.Z) * s);
+                    RopeHands.Client[c.EntityId] = 1;
+                }
+            }
+            foreach (var e in RopeHands.Client.Keys) if (e != me && !now.Contains(e)) RopeHands.Client.TryRemove(e, out _);
+        }
+
+        // ------------------------------------------------------------ this player on a rope
+
+        const double Grip = 1.1, Arms = .36;
+        public Rope Held { get; private set; }
+        double along, speed; V3 side, pulled; float tellIn; bool jumpWas;
+
+        bool Fits(V3 at) => !feel.IsColliding(capi.World.BlockAccessor, capi.World.Player.Entity.CollisionBox, new Vec3d(at.X, at.Y, at.Z), false);
+
+        /// <summary>How far up from here there is ground to stand on, or null. A post is none, ground goes on to at least three sides. Neither is a ship: against her side one hangs, and swings.</summary>
+        double? Floor(V3 feet)
+        {
+            for (double h = .05; h <= Grip + .2; h += .05)
+            {
+                var p = feet + new V3(0, h, 0); if (!Fits(p)) continue;
+                int sides = 0; foreach (var (x, z) in new[] { (.7, 0.0), (-.7, 0.0), (0.0, .7), (0.0, -.7) }) if (Land(p + new V3(x, -.1, z))) sides++;
+                return sides >= 3 ? h : null;
+            }
+            return null;
+        }
+
+        bool Land(V3 at)
+        {
+            var pos = new BlockPos((int)System.Math.Floor(at.X), (int)System.Math.Floor(at.Y), (int)System.Math.Floor(at.Z), 0); var ba = capi.World.BlockAccessor;
+            foreach (var k in ba.GetBlock(pos).GetCollisionBoxes(ba, pos) ?? System.Array.Empty<Cuboidf>())
+                if (at.X >= pos.X + k.X1 && at.X <= pos.X + k.X2 && at.Y >= pos.Y + k.Y1 && at.Y <= pos.Y + k.Y2 && at.Z >= pos.Z + k.Z1 && at.Z <= pos.Z + k.Z2) return true;
+            return false;
+        }
+
+        /// <summary>Where there is room to hang at this point of the rope: in front of the climber if possible, on another side of it if not.</summary>
+        V3? Room(double s, V3 want)
+        {
+            var p = Held.Line.PointAt(s) - new V3(0, Grip, 0);
+            if (Fits(p + side)) { var turn = side + (want - side) * .08; return Fits(p + turn) ? turn : side; }
+            for (int k = 0; k < 9; k++)
+            {
+                double a = (k + 1) / 2 * (k % 2 == 0 ? 1 : -1) * System.Math.PI / 4, c = System.Math.Cos(a), q = System.Math.Sin(a);
+                var d = new V3(want.X * c - want.Z * q, 0, want.X * q + want.Z * c);
+                if (Fits(p + d)) return d;
+            }
+            return null;
+        }
+
+        V3 Back() { double y = capi.Input.MouseYaw; return new V3(-System.Math.Sin(y) * Arms, 0, -System.Math.Cos(y) * Arms); }
+
+        public bool Grab(Guid id, double at)
+        {
+            var me = capi.World.Player?.Entity;
+            if (me == null || !me.Alive || me.MountedOn != null || !Reg.Ropes.TryGetValue(id, out var r) || r.Spec.Grip == RopeGrip.None || r.Spec.Straight) return false;
+            var old = Held; Held = r; side = Back();
+            // Whoever stands on the deck it is tied to takes hold a little further down, where there is room to hang.
+            for (double off = 0; off <= 3.2; off += .1)
+                foreach (double s in new[] { at + off, at - off })
+                {
+                    if (s < .1 || s > r.Length - .1 || Room(s, Back()) is not { } d) continue;
+                    (along, side, speed) = (s, d, 0);
+                    pulled = Rope.Of(me.Pos.XYZ) - (r.Line.PointAt(s) - new V3(0, Grip, 0) + d);
+                    if (pulled.Length > 6) continue;
+                    RopeHands.Client[me.EntityId] = 1; Reg.EntityCarriers.TryRemove(me.EntityId, out _);
+                    (tellIn, jumpWas) = (0, true);
+                    return true;
+                }
+            Held = old;
+            return false;
+        }
+
+        public void LetGo(bool push)
+        {
+            if (Held == null) return;
+            var me = capi.World.Player?.Entity; var r = Held; Held = null;
+            net.SendPacket(new AtlasGripPacket());
+            if (me == null) return;
+            RopeHands.Client.TryRemove(me.EntityId, out _);
+            me.Controls.IsClimbing = false;
+            me.PositionBeforeFalling.Set(me.Pos.X, me.Pos.Y, me.Pos.Z);
+            var v = swing * (1 / 60.0);
+            if (push) { double y = capi.Input.MouseYaw; v += new V3(System.Math.Sin(y) * .06, .09, System.Math.Cos(y) * .06); }
+            me.Pos.Motion.Set(v.X, v.Y, v.Z);
+        }
+
+        V3 swing, lastAt;
+
+        void Climb(float dt, Action<Vec3d> moveSelf)
+        {
+            if (Held == null) return;
+            var me = capi.World.Player.Entity; var c = me.Controls; var r = Held;
+            if (!me.Alive || me.MountedOn != null || !Reg.Ropes.ContainsKey(r.Id)) { LetGo(false); return; }
+            if (capi.World.Player.WorldData.CurrentGameMode == EnumGameMode.Spectator) { LetGo(false); return; }
+            if (c.Jump && !jumpWas) { LetGo(true); return; }
+            jumpWas = c.Jump;
+            double len = r.Length; along = System.Math.Clamp(along, .05, System.Math.Max(.05, len - .05));
+            // Which way is up? Judged over an arm's length each way, because behind its knot a rope makes a hump before it hangs down over the edge.
+            // Where it hangs level, forwards is where the climber looks.
+            V3 d = r.Line.PointAt(System.Math.Min(len, along + 1.5)) - r.Line.PointAt(System.Math.Max(0, along - 1.5)); d *= 1 / System.Math.Max(1e-6, d.Length);
+            var look = Back() * (-1 / Arms); double up = System.Math.Abs(d.Y) > .35 ? System.Math.Sign(d.Y) : d.Dot(look) >= 0 ? 1 : -1;
+            bool ladder = r.Spec.Grip == RopeGrip.Ladder;
+            double want = c.Sneak ? -up * (ladder ? 3 : 4.5) : ((c.Forward ? 1 : 0) - (c.Backward ? 1 : 0)) * up * (ladder ? 2.2 : c.Backward ? 1.8 : 1.3);
+            speed += System.Math.Clamp(want - speed, -dt * 12, dt * 12);
+            double next = System.Math.Clamp(along + speed * dt, .05, len - .05);
+            bool rising = speed * up > 0;
+            // The last of the rope, and ground to stand on: that was it.
+            if (speed != 0 && !rising && (next < .06 || next > len - .06) && Fits(r.Line.PointAt(next) - new V3(0, Grip, 0) + side) && !Fits(r.Line.PointAt(next) - new V3(0, Grip + .6, 0) + side)) { LetGo(false); return; }
+            if (Room(next, Back()) is { } room) (along, side) = (next, room);
+            else
+            {
+                // At the top it is off the rope and onto the deck, if there is a deck.
+                if (rising && c.Forward && StepOff(moveSelf, want < 0)) return;
+                // A rail or a ledge in the way: the climber pushes off with the feet and goes round it, as long as the rope goes on behind it.
+                bool past = false; int way = System.Math.Sign(speed);
+                for (double off = .1; way != 0 && !past && off <= 3.2; off += .1)
+                {
+                    double s = along + way * off; if (s < .05 || s > len - .05) break;
+                    if (Room(s, Back()) is not { } beyond) continue;
+                    var from = r.Line.PointAt(along) + side; (along, side, past) = (s, beyond, true); pulled += from - (r.Line.PointAt(s) + beyond);
+                }
+                if (!past)
+                {
+                    if (Room(along, Back()) is { } still) side = still;
+                    // Off the rope at the bottom, but only where there is something to stand on.
+                    var feet = r.Line.PointAt(along) - new V3(0, Grip, 0) + side;
+                    if (speed != 0 && !rising && Fits(feet) && !Fits(feet - new V3(0, .6, 0))) { LetGo(false); return; }
+                    speed = 0;
+                }
+            }
+            bool end = rising && (next <= .06 || next >= len - .06 || speed == 0);
+            if (c.Forward && (end || speed == 0) && StepOff(moveSelf, want < 0)) return;
+            if (end) speed = 0;
+            var at = r.Line.PointAt(along);
+            swing = dt > 0 ? swing + ((at - lastAt) * (1 / dt) - swing) * System.Math.Min(1, dt * 8) : swing; lastAt = at; if (swing.Length > 25) swing = new V3();
+            pulled *= System.Math.Exp(-dt * 9);
+            var to = at - new V3(0, Grip, 0) + side + pulled;
+            if (!to.Sound || (to - Rope.Of(me.Pos.XYZ)).Length > 60) { LetGo(false); return; }
+            // A rope gives under a climber's weight. Where that would draw the feet into the ground, they stand on it: down here, only climbing keeps anyone on the rope.
+            if (pulled.Length < .1 && !Fits(to) && Floor(to) is { } lift)
+            {
+                to += new V3(0, lift, 0);
+                if (!c.Forward && !rising) { moveSelf(new Vec3d(to.X, to.Y, to.Z)); me.PositionBeforeFalling.Set(to.X, to.Y, to.Z); LetGo(false); return; }
+            }
+            moveSelf(new Vec3d(to.X, to.Y, to.Z));
+            me.PositionBeforeFalling.Set(to.X, to.Y, to.Z);
+            if ((tellIn -= dt) > 0) return;
+            tellIn = .05f;
+            double sway = (c.Right ? 1 : 0) - (c.Left ? 1 : 0); var right = new V3(-look.Z, 0, look.X);
+            net.SendPacket(new AtlasGripPacket { RopeId = r.Id.ToString("N"), Along = (float)along, X = (float)side.X, Z = (float)side.Z, SwayX = (float)(right.X * sway), SwayZ = (float)(right.Z * sway) });
+        }
+
+        /// <summary>At the top: up onto whatever it is tied to, or beside it, wherever there is a floor and room to stand. The top is the end the climber is on the way to.</summary>
+        bool StepOff(Action<Vec3d> moveSelf, bool atA)
+        {
+            var r = Held; var e = atA ? r.A : r.B;
+            if (e.Tie is not (RopeTie.World or RopeTie.Body) || Knot(e) is not { } knot || (atA ? along : r.Length - along) > 3) return false;
+            var me = capi.World.Player.Entity; var ahead = Back() * (-1 / Arms); double best = double.MaxValue; V3 to = default;
+            for (int k = 0; k < 8; k++)
+                for (double far = 0; far < 1.5; far += .35)
+                {
+                    if (far == 0 && k > 0) continue;
+                    double a = k * System.Math.PI / 4, c = System.Math.Cos(a), q = System.Math.Sin(a);
+                    var o = knot + new V3(ahead.X * c - ahead.Z * q, 0, ahead.X * q + ahead.Z * c) * far;
+                    for (double h = -.6; h <= 1.6; h += .1)
+                    {
+                        var p = o + new V3(0, h, 0); double cost = far * .5 + System.Math.Abs(h) + (1 - c) * (far > 0 ? .6 : 0);
+                        if (cost >= best || !Fits(p) || Fits(p - new V3(0, .16, 0))) continue;
+                        (best, to) = (cost, p);
+                    }
+                }
+            if (best == double.MaxValue) return false;
+            swing = new V3();
+            LetGo(false);
+            moveSelf(new Vec3d(to.X, to.Y, to.Z)); me.PositionBeforeFalling.Set(to.X, to.Y, to.Z);
+            if (e.Tie == RopeTie.Body && Reg.Bodies.TryGetValue(e.BodyId, out var b)) CollisionPatches.Board(Reg, b, me);
+            return true;
+        }
+
+        void Creak()
+        {
+            Rope worst = null; double most = .55; var me = capi.World.Player.Entity.Pos;
+            foreach (var r in Reg.Ropes.Values) if (r.Strain > most && (r.Line.PointAt(r.Length / 2) - Rope.Of(me.XYZ)).Length < 24) (worst, most) = (r, r.Strain);
+            if (worst == null) { if (creak?.IsPlaying == true) creak.Stop(); return; }
+            creak ??= capi.World.LoadSound(new SoundParams { Location = new AssetLocation("sounds/effect/ropestretch"), ShouldLoop = true, DisposeOnFinish = false, Volume = .5f, ReferenceDistance = 5, Range = 24 });
+            if (creak == null) return;
+            if (!creak.IsPlaying) creak.Start();
+            var at = worst.Line.PointAt(worst.Length / 2);
+            creak.SetPosition((float)at.X, (float)at.Y, (float)at.Z); creak.SetVolume((float)System.Math.Clamp((most - .5) * 2, .1, 1)); creak.SetPitch((float)System.Math.Clamp(.6 + most * .6, .7, 1.3));
+        }
+
+        // ------------------------------------------------------------ drawing
+
+        TextureAtlasPosition Skin(string path)
+        {
+            if (skins.TryGetValue(path ?? "", out var known)) return known;
+            capi.BlockTextureAtlas.GetOrInsertTexture(new AssetLocation(path ?? "game:block/cloth/reedrope"), out _, out var pos);
+            return skins[path ?? ""] = pos ?? capi.BlockTextureAtlas.UnknownTexturePosition;
+        }
+
+        public void OnRenderFrame(float dt, EnumRenderStage stage)
+        {
+            if (capi.World?.Player?.Entity is not { } me || Reg == null || Reg.Ropes.IsEmpty) return;
+            var cam = me.CameraPos; double view = capi.World.Player.WorldData.DesiredViewDistance;
+            bool shadow = stage != EnumRenderStage.Opaque; var render = capi.Render; IShaderProgram before = null, dark = null; float[] both = null;
+            render.GlDisableCullFace();
+            foreach (var r in Reg.Ropes.Values)
+            {
+                if (!tracks.TryGetValue(r.Id, out var t)) continue;
+                var p = r.Line.P; double near = System.Math.Min((p[0] - Rope.Of(cam)).Length, System.Math.Min((p[^1] - Rope.Of(cam)).Length, (r.Line.PointAt(r.Length / 2) - Rope.Of(cam)).Length));
+                if (near - r.Length > view) continue;
+                if (!shadow) Build(r, t, near);
+                if (t.Mesh == null || t.Mesh.Disposed) continue;
+                bool rungs = t.Rungs is { Disposed: false };
+                Mat4f.Identity(model); Mat4f.Translate(model, model, (float)(t.From.X - cam.X), (float)(t.From.Y - cam.Y), (float)(t.From.Z - cam.Z));
+                if (shadow)
+                {
+                    if (dark == null)
+                    {
+                        before = render.CurrentActiveShader; before?.Stop();
+                        dark = capi.Shader.GetProgram(render.UseSSBOs ? (int)EnumShaderProgram.Chunkshadowmap_NoSSBOs : (int)EnumShaderProgram.Chunkshadowmap);
+                        dark.Use(); dark.Uniform("origin", 0f, 0f, 0f);
+                        both = Mat4f.Mul(new float[16], (float[])render.CurrentProjectionMatrix.Clone(), render.CurrentModelviewMatrix);
+                        dark.BindTexture2D("tex2d", Skin(r.Spec.Texture).atlasTextureId, 0);
+                    }
+                    dark.UniformMatrix("mvpMatrix", Mat4f.Mul(mvp, both, model));
+                    render.RenderMesh(t.Mesh);
+                    if (rungs) { dark.BindTexture2D("tex2d", Skin(Wood).atlasTextureId, 0); render.RenderMesh(t.Rungs); dark.BindTexture2D("tex2d", Skin(r.Spec.Texture).atlasTextureId, 0); }
+                    continue;
+                }
+                var lit = t.LitAt;
+                var prog = render.PreparedStandardShader((int)lit.X, (int)lit.Y, (int)lit.Z);
+                prog.ViewMatrix = render.CameraMatrixOriginf; prog.ProjectionMatrix = render.CurrentProjectionMatrix; prog.ModelMatrix = model;
+                prog.AlphaTest = .05f; prog.TempGlowMode = 0; prog.RgbaGlowIn = new Vec4f(); prog.SsaoAttn = 0;
+                prog.Tex2D = Skin(r.Spec.Texture).atlasTextureId;
+                render.RenderMesh(t.Mesh);
+                // Wood and rope may lie on different sheets of the game's textures, and one shape can only be drawn from one.
+                if (rungs) { prog.Tex2D = Skin(Wood).atlasTextureId; render.RenderMesh(t.Rungs); }
+                prog.Stop();
+            }
+            if (dark != null) { dark.Stop(); before?.Use(); }
+            render.GlEnableCullFace();
+        }
+
+        readonly List<(V3 At, double W)> way = new();
+
+        void Build(Rope r, Track t, double near)
+        {
+            var p = r.Line.P; int fine = near < 14 ? 3 : near < 45 ? 2 : 1;
+            bool same = t.Drawn != null && t.Drawn.Length == p.Length && t.Fine == fine && t.Full == r.Full;
+            for (int i = 0; same && i < p.Length; i++) same = (p[i] - t.Drawn[i]).Length < .001;
+            double now = capi.ElapsedMilliseconds / 1000.0;
+            bool relit = now - t.Lit > .7;
+            if (same && !relit) return;
+            if (relit) { t.Lit = now + (r.Id.GetHashCode() & 15) * .01; Shine(t, p); }
+            t.Drawn = (V3[])p.Clone(); t.Fine = fine; t.From = p[0]; t.Full = r.Full;
+            mesh.Clear();
+            var skin = Skin(r.Spec.Texture); int sides = fine == 3 ? 6 : fine == 2 ? 4 : 3; double w = r.Spec.Thickness / 2;
+            way.Clear();
+            for (int i = 0; i < p.Length - 1; i++)
+            {
+                V3 a = p[System.Math.Max(0, i - 1)], b = p[i], c = p[i + 1], d = p[System.Math.Min(p.Length - 1, i + 2)];
+                int steps = r.Spec.Straight ? 1 : fine;
+                for (int k = 0; k < steps; k++)
+                {
+                    double s = (double)k / steps, s2 = s * s, s3 = s2 * s;
+                    way.Add((b * (1.5 * s3 - 2.5 * s2 + 1) + a * (-.5 * s3 + s2 - .5 * s) + c * (-1.5 * s3 + 2 * s2 + .5 * s) + d * (.5 * s3 - .5 * s2), i + s));
+                }
+            }
+            way.Add((p[^1], p.Length - 1));
+            if (r.Spec.Straight && r.Length > (p[^1] - p[0]).Length + .02 && fine > 1)
+            {
+                // Slack: it hangs down as far as it is too long.
+                double d = (p[^1] - p[0]).Length, sag = System.Math.Sqrt(.375 * System.Math.Max(d, .3) * (r.Length - d)); way.Clear();
+                for (int k = 0; k <= 8; k++) { double s = k / 8.0; way.Add((p[0] + (p[^1] - p[0]) * s - new V3(0, 4 * sag * s * (1 - s), 0), s * (p.Length - 1))); }
+            }
+            if (r.Spec.Grip == RopeGrip.Ladder) Ladder(r, t, skin, w, sides);
+            else if (r.Spec.Chain) Links(t, way, skin, w);
+            else Tube(t, way, skin, w, sides, new V3());
+            if (fine > 1 && !r.Spec.Chain && r.Spec.Grip != RopeGrip.Ladder)
+            {
+                // Knots, and what is left of it, coiled up where it ends.
+                if (r.A.Tie is RopeTie.World or RopeTie.Body) Knob(t, skin, p[0], p[1], w);
+                if (r.B.Tie is RopeTie.World or RopeTie.Body) Knob(t, skin, p[^1], p[^2], w);
+                if (r.Full - r.Length > .7 && r.B.Tie != RopeTie.Hand) Coil(t, skin, p[^1], w, System.Math.Min(6, 1 + (int)((r.Full - r.Length) / 4)), r.B.Tie != RopeTie.Loose);
+            }
+            if (r.Spec.Grip == RopeGrip.Ladder) Upload(ref t.Rungs, ref t.RungRoom, ref t.RungRoomI); else Upload(ref t.Mesh, ref t.Room, ref t.RoomI);
+        }
+        const string Wood = "game:block/wood/debarked/oak";
+
+        void Shine(Track t, V3[] p)
+        {
+            var ba = capi.World.BlockAccessor; float day = capi.World.Calendar.GetDayLightStrength(p[0].X, p[0].Z), best = -1;
+            t.Bright = new float[p.Length]; int top = ba.MapSizeY - 1;
+            for (int i = 0; i < p.Length; i++)
+            {
+                int x = (int)System.Math.Floor(p[i].X), y = System.Math.Clamp((int)System.Math.Floor(p[i].Y), 1, top), z = (int)System.Math.Floor(p[i].Z);
+                float b = 0; V3 lit = default;
+                // The end of it sits in the block it is tied to, and in there it is dark.
+                foreach (var (dx, dy, dz) in around) { var l = ba.GetLightRGBs(x + dx, System.Math.Min(top, y + dy), z + dz); float v = System.Math.Max(l.A * day, System.Math.Max(l.R, System.Math.Max(l.G, l.B))); if (v > b) (b, lit) = (v, new V3(x + dx, System.Math.Min(top, y + dy), z + dz)); }
+                t.Bright[i] = b; if (b > best) (best, t.LitAt) = (b, lit);
+            }
+            for (int i = 0; i < p.Length; i++) t.Bright[i] = best > .001f ? t.Bright[i] / best : 1;
+        }
+        static readonly (int, int, int)[] around = { (0, 0, 0), (0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1) };
+
+        static byte Light(Track t, double w) { int i = System.Math.Clamp((int)w, 0, t.Bright.Length - 1), j = System.Math.Min(i + 1, t.Bright.Length - 1); return (byte)(255 * (t.Bright[i] + (t.Bright[j] - t.Bright[i]) * (float)(w - i))); }
+
+        /// <summary>A round line through these points. Its cross-section is carried along without twisting.</summary>
+        void Tube(Track t, List<(V3 At, double W)> line, TextureAtlasPosition skin, double w, int sides, V3 shift, V3[] shifts = null)
+        {
+            if (line.Count < 2) return;
+            V3 u = default; float du = skin.x2 - skin.x1, dv = skin.y2 - skin.y1;
+            for (int i = 0; i < line.Count; i++)
+            {
+                V3 At(int k) => line[k].At + (shifts == null ? shift : shifts[k]);
+                var here = At(i); var d = At(System.Math.Min(line.Count - 1, i + 1)) - At(System.Math.Max(0, i - 1)); d *= 1 / System.Math.Max(1e-9, d.Length);
+                if (i == 0) u = System.Math.Abs(d.Y) < .9 ? d.Cross(new V3(0, 1, 0)) : d.Cross(new V3(1, 0, 0));
+                u -= d * u.Dot(d); u *= 1 / System.Math.Max(1e-9, u.Length); var v = d.Cross(u);
+                byte light = Light(t, line[i].W);
+                // Two rings where they meet, so that each stretch shows its own piece of the texture.
+                for (int copy = i == 0 ? 1 : 0; copy < (i == line.Count - 1 ? 1 : 2); copy++)
+                {
+                    int part = (i - 1 + copy) & 3; double q = (part + (copy == 0 ? 1 : 0)) / 4.0;
+                    for (int k = 0; k <= sides; k++)
+                    {
+                        double a = 2 * System.Math.PI * k / sides; var n = u * System.Math.Cos(a) + v * System.Math.Sin(a); var at = here + n * w - t.From;
+                        int flags = VertexFlags.PackNormal(n.X, n.Y, n.Z);
+                        mesh.AddVertexWithFlags((float)at.X, (float)at.Y, (float)at.Z, skin.x1 + du * (float)(k / (double)sides), skin.y1 + dv * (float)q, light | light << 8 | light << 16 | 255 << 24, flags);
+                    }
+                }
+            }
+            int first = mesh.VerticesCount - (line.Count - 1) * 2 * (sides + 1);
+            for (int i = 0; i < line.Count - 1; i++)
+                for (int k = 0; k < sides; k++)
+                {
+                    int a = first + i * 2 * (sides + 1) + k, b = a + sides + 1;
+                    mesh.AddIndices(a, b, a + 1, a + 1, b, b + 1);
+                }
+        }
+
+        /// <summary>Two flat strips of links, crossed, one half a link further on.</summary>
+        void Links(Track t, List<(V3 At, double W)> line, TextureAtlasPosition skin, double w)
+        {
+            V3 u = default; int n = line.Count - 1; float du = skin.x2 - skin.x1, dv = skin.y2 - skin.y1;
+            for (int i = 0; i <= n; i++)
+            {
+                var here = line[i].At; var d = line[System.Math.Min(n, i + 1)].At - line[System.Math.Max(0, i - 1)].At; d *= 1 / System.Math.Max(1e-9, d.Length);
+                if (i == 0) u = System.Math.Abs(d.Y) < .9 ? d.Cross(new V3(0, 1, 0)) : d.Cross(new V3(1, 0, 0));
+                u -= d * u.Dot(d); u *= 1 / System.Math.Max(1e-9, u.Length); var v = d.Cross(u); byte light = Light(t, line[i].W);
+                for (int copy = i == 0 ? 1 : 0; copy < (i == n ? 1 : 2); copy++)
+                    for (int strip = 0; strip < 2; strip++)
+                    {
+                        var side = strip == 0 ? u : v; var along = strip == 0 ? new V3() : d * .06; int flags = VertexFlags.PackNormal((strip == 0 ? v : u).X, (strip == 0 ? v : u).Y, (strip == 0 ? v : u).Z);
+                        for (int k = -1; k <= 1; k += 2)
+                        {
+                            var at = here + along + side * (w * k) - t.From;
+                            mesh.AddVertexWithFlags((float)at.X, (float)at.Y, (float)at.Z, k < 0 ? skin.x1 : skin.x1 + du, copy == 0 ? skin.y1 + dv : skin.y1, light | light << 8 | light << 16 | 255 << 24, flags);
+                        }
+                    }
+            }
+            int first = mesh.VerticesCount - n * 8;
+            for (int i = 0; i < n; i++) for (int strip = 0; strip < 2; strip++) { int a = first + i * 8 + strip * 2, b = a + 4; mesh.AddIndices(a, a + 1, b, a + 1, b + 1, b); }
+        }
+
+        readonly List<(V3, double)> bit = new();
+
+        void Knob(Track t, TextureAtlasPosition skin, V3 at, V3 to, double w)
+        {
+            var d = to - at; double l = d.Length; if (l < 1e-6) return; d *= 1 / l; double e = at.X == t.From.X && at.Z == t.From.Z ? 0 : t.Bright.Length - 1;
+            bit.Clear(); foreach (var s in new[] { -.05, .01, .07, .13 }) bit.Add((at + d * s, e));
+            Tube(t, bit, skin, w * 1.9, 6, new V3());
+        }
+
+        void Coil(Track t, TextureAtlasPosition skin, V3 at, double w, int rings, bool hangs)
+        {
+            bit.Clear(); double e = t.Bright.Length - 1;
+            for (int i = 0; i <= rings * 8; i++)
+            {
+                double a = i * System.Math.PI / 4, up = (double)i / 8 * w * 1.7;
+                bit.Add(hangs ? (at + new V3(System.Math.Cos(a) * .07 + up - rings * w * .8, -.2 + System.Math.Sin(a) * .2, System.Math.Cos(a) * .14), e) : (at + new V3(System.Math.Cos(a) * .24, up, System.Math.Sin(a) * .24), e));
+            }
+            Tube(t, bit, skin, w, 5, new V3());
+        }
+
+        void Ladder(Rope r, Track t, TextureAtlasPosition skin, double w, int sides)
+        {
+            // It keeps facing the way it was hung up, and leans with the rope.
+            double yaw = r.A.Tie is RopeTie.World or RopeTie.Body ? r.A.Facing : r.B.Facing; var across = new V3(System.Math.Cos(yaw), 0, -System.Math.Sin(yaw));
+            var e = r.A.Tie == RopeTie.Body ? r.A : r.B;
+            if (e.Tie == RopeTie.Body && Reg.Bodies.TryGetValue(e.BodyId, out var b)) across = Rope.Of(b.DirectionToWorld(Rope.Of(across)));
+            var left = new V3[way.Count]; var right = new V3[way.Count];
+            for (int i = 0; i < way.Count; i++)
+            {
+                var d = way[System.Math.Min(way.Count - 1, i + 1)].At - way[System.Math.Max(0, i - 1)].At; d *= 1 / System.Math.Max(1e-9, d.Length);
+                var s = across - d * across.Dot(d); if (s.Length < .2) s = d.Cross(new V3(0, 1, 0)); s *= .21 / System.Math.Max(1e-9, s.Length); left[i] = s; right[i] = s * -1;
+            }
+            Tube(t, way, skin, w, sides, default, left); Tube(t, way, skin, w, sides, default, right);
+            Upload(ref t.Mesh, ref t.Room, ref t.RoomI); mesh.Clear();
+            var wood = Skin(Wood); double each = .32, len = r.Length;
+            if (t.Fine == 1) each = .64;
+            for (double s = each * .7; s < len; s += each)
+            {
+                double q = s / len * (way.Count - 1); int i = System.Math.Min(way.Count - 2, (int)q); double f = q - i;
+                var c = way[i].At + (way[i + 1].At - way[i].At) * f; var l = left[i] + (left[i + 1] - left[i]) * f; double at = way[i].W + (way[i + 1].W - way[i].W) * f;
+                bit.Clear(); bit.Add((c + l * 1.18, at)); bit.Add((c - l * 1.18, at));
+                Tube(t, bit, wood, .024, t.Fine == 1 ? 3 : 4, new V3());
+            }
+        }
+
+        void Upload(ref MeshRef on, ref int room, ref int roomI)
+        {
+            if (mesh.VerticesCount == 0) { on?.Dispose(); on = null; return; }
+            if (on == null || on.Disposed || mesh.VerticesCount > room || mesh.IndicesCount > roomI)
+            {
+                on?.Dispose();
+                room = mesh.VerticesCount * 5 / 4 + 32; roomI = mesh.IndicesCount * 5 / 4 + 96;
+                // Not AllocateEmptyMesh: where the game draws the land from SSBOs, that makes a piece of land, which no other shader can draw.
+                on = capi.Render.UploadMesh(new MeshData(room, roomI, false, true, true, true) { VerticesCount = room, IndicesCount = roomI, XyzStatic = false, UvStatic = false, RgbaStatic = false, FlagsStatic = false, IndicesStatic = false });
+            }
+            capi.Render.UpdateMesh(on, mesh);
+        }
+
+        public void Dispose()
+        {
+            foreach (var s in new[] { EnumRenderStage.Opaque, EnumRenderStage.ShadowFar, EnumRenderStage.ShadowNear }) capi.Event.UnregisterRenderer(this, s);
+            foreach (var t in tracks.Values) t.Drop();
+            tracks.Clear(); creak?.Dispose(); RopeHands.Client.Clear();
+        }
+    }
+}

@@ -11,6 +11,8 @@ namespace AtlasCore.Physics
     {
         public JointSpec Spec { get; }
         public JointHandle Handle { get; }
+        /// <summary>The body that hangs on this axle.</summary>
+        public SubGridBody Turns { get; set; }
 
         public JointState(JointSpec spec)
         {
@@ -64,13 +66,15 @@ namespace AtlasCore.Physics
 
         public bool Remove(Guid id)
         {
-            lock (gate) return joints.Remove(id);
+            lock (gate) { if (!joints.Remove(id, out var j)) return false; Loosen(j); return true; }
         }
 
         public void Clear()
         {
-            lock (gate) joints.Clear();
+            lock (gate) { foreach (var j in joints.Values) Loosen(j); joints.Clear(); }
         }
+
+        static void Loosen(JointState j) { if (j.Turns?.Axle is { } a && a.Handle == j.Handle) { j.Turns.Axle = null; j.Turns.Wake(); } }
 
         public bool TryAdd(JointSpec spec, System.Func<Guid, SubGridBody> lookup, out JointHandle handle, out string error)
         {
@@ -79,6 +83,7 @@ namespace AtlasCore.Physics
             var bodyA = lookup(spec.BodyAId);
             if (bodyA == null) { error = $"BodyA {spec.BodyAId} does not exist."; return false; }
             if (spec.BodyBId != Guid.Empty && spec.BodyBId == spec.BodyAId) { error = "Cannot connect a body to itself."; return false; }
+            if (spec.Type == JointType.Axle && (spec.BodyBId != Guid.Empty || bodyA.Axle is { } has && has.Handle.Id != spec.Id || !(spec.LocalAxisA?.LengthSq() > 1e-6) || !(spec.LocalAxisB?.LengthSq() > 1e-6))) { error = "An axle holds one body to the world."; return false; }
 
             lock (gate)
             {
@@ -103,6 +108,7 @@ namespace AtlasCore.Physics
                 if (spec.Id == Guid.Empty) spec.Id = Guid.NewGuid();
                 var state = new JointState(spec);
                 joints[spec.Id] = state;
+                if (spec.Type == JointType.Axle) { state.Turns = bodyA; bodyA.Axle = new Axle(spec, state.Handle, bodyA); }
                 handle = state.Handle;
                 error = null;
                 bodyA.Wake();
@@ -165,12 +171,9 @@ namespace AtlasCore.Physics
             System.Func<Guid, SubGridBody> getBody,
             IReadOnlyCollection<SubGridBody> allBodies)
         {
-            List<JointState> active;
-            lock (gate)
-            {
-                if (joints.Count == 0) return;
-                active = new List<JointState>(joints.Values);
-            }
+            var active = new List<JointState>();
+            lock (gate) foreach (var j in joints.Values) if (j.Turns == null) active.Add(j);       // what hangs on an axle needs no solving
+            if (active.Count == 0) return;
 
             const int subSteps = 4;
             const double forceScale = 1.0 / subSteps;
@@ -236,7 +239,7 @@ namespace AtlasCore.Physics
             double dist = err.Length();
             j.Handle.LastStrain = dist;
 
-            double invMass = (a.IsAnchored ? 0.0 : 1.0 / a.Mass) + (b == null || b.IsAnchored ? 0.0 : 1.0 / b.Mass);
+            double invMass = (a.IsAnchored ? 0.0 : 1.0 / a.Moves) + (b == null || b.IsAnchored ? 0.0 : 1.0 / b.Moves);
             if (invMass <= 0.0) return;
 
             var stiffness = System.Math.Clamp(j.Spec.Stiffness, 0.05, 1.0);

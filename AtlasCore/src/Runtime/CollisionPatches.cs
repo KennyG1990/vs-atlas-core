@@ -67,6 +67,9 @@ namespace AtlasCore.Runtime
                 var tests = AccessTools.Method(typeof(Vintagestory.GameContent.EntityBehaviorControlledPhysics), "ApplyTests");
                 if (tests != null) harmony.Patch(tests, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterPhysics)));
                 BerthPatches.Install(harmony);
+                RopeHands.Install(harmony);
+                Ladders.Install(harmony);
+                DeckWalk.Install(harmony);
             }
         }
 
@@ -98,8 +101,11 @@ namespace AtlasCore.Runtime
             }
         }
 
-        static void AfterApplyTerrainCollision(Entity entity, EntityPos entityPos, float dtFactor, ref Vec3d newPosition, float stepHeight, float yExtra)
+        [ThreadStatic] static bool level;
+
+        static void AfterApplyTerrainCollision(CollisionTester __instance, Entity entity, EntityPos entityPos, float dtFactor, ref Vec3d newPosition, float stepHeight, float yExtra)
         {
+            if (level) return;
             if (entity?.World == null || entityPos == null || newPosition == null || entityPos.Dimension != 0) return;
             var reg = AtlasGridRegistry.ForSide(entity.Api?.Side);
             if (reg == null || reg.Bodies.IsEmpty) return;
@@ -113,10 +119,21 @@ namespace AtlasCore.Runtime
 
             var startW = new Vec3d(entityPos.X, entityPos.Y, entityPos.Z);
             var endW = new Vec3d(newPosition.X, newPosition.Y, newPosition.Z);
-            double stepLimit = System.Math.Max(0.55, stepHeight);
+            double stepLimit = System.Math.Max(0.55, stepHeight), stride = -1;
+            bool aboard = reg.EntityCarriers.TryGetValue(entity.EntityId, out var stood) && entity.World.ElapsedMilliseconds - stood.LastContactMs < 200;
+
+            if (aboard && entity.CollidedHorizontally && entityPos.Motion.Y <= 0)
+            {
+                // The game knows of no deck and believes them to be sinking, so land that is level with the deck stops them like a wall. Once more without the sinking, and they walk ashore.
+                var on = new Vec3d(); double sinking = entityPos.Motion.Y; bool stands = entity.CollidedVertically; level = true; entityPos.Motion.Y = 0;
+                try { __instance.ApplyTerrainCollision(entity, entityPos, dtFactor, ref on, stepHeight, yExtra); } finally { level = false; entityPos.Motion.Y = sinking; }
+                if (System.Math.Abs(on.X - newPosition.X) + System.Math.Abs(on.Z - newPosition.Z) > 1e-6) { newPosition.Set(on.X, startW.Y, on.Z); endW = newPosition.Clone(); } else (entity.CollidedHorizontally, entity.CollidedVertically) = (true, stands);
+            }
 
             SubGridBody bestBody = null;
             double bestTop = double.MinValue;
+            // The land under their feet already holds them up here. A deck a finger's breadth lower beside it must not pull them down into it: they would fall through the quay.
+            double land = entity.CollidedVertically && entityPos.Motion.Y <= 0 ? newPosition.Y : double.MinValue;
 
             foreach (var body in reg.Bodies.Values)
             {
@@ -128,7 +145,20 @@ namespace AtlasCore.Runtime
                 var eL = body.WorldToLocal(endW);
 
                 // Walls and ceilings first, then what there is to stand on.
-                if (ResolveWalls(body, ref eL, hw, hd, entHeight, stepLimit)) endW = body.LocalToWorld(eL);
+                double lift = 0;
+                if (aboard && stood.BodyId == body.Id && entity is EntityAgent { Controls: { TriesToMove: true, Sneak: false, IsClimbing: false } })
+                {
+                    // A step or a stair in the way: up it, as high as they can on land.
+                    EachBox(body, eL.X - hw, sL.Y + .35, eL.Z - hd, eL.X + hw, sL.Y + 1.3, eL.Z + hd, b => { if (b.Y2 > sL.Y + .35 && b.Y2 <= sL.Y + 1.25) lift = System.Math.Max(lift, (stride = stride < 0 ? Stride(entity) : stride) >= b.Y2 - sL.Y - .01 ? b.Y2 - sL.Y : 0); });
+                    if (lift > 0)
+                    {
+                        var up = new Vec3d(eL.X, sL.Y + lift, eL.Z); ResolveWalls(body, ref up, hw, hd, entHeight, .02); bool free = true;
+                        EachBox(body, up.X - hw * .98, up.Y + .03, up.Z - hd * .98, up.X + hw * .98, up.Y + entHeight - .05, up.Z + hd * .98, _ => free = false);
+                        if (free) { eL = new Vec3d(up.X, eL.Y, up.Z); endW = body.LocalToWorld(eL); } else lift = 0;
+                    }
+                }
+                double reach = System.Math.Max(stepLimit, lift + .01);
+                if (lift == 0 && ResolveWalls(body, ref eL, hw, hd, entHeight, stepLimit)) endW = body.LocalToWorld(eL);
                 if (entityPos.Motion.Y > 0 && Ceiling(body, sL, eL, hw, hd, entHeight) is { } under)
                 {
                     eL.Y = under;
@@ -139,10 +169,10 @@ namespace AtlasCore.Runtime
 
                 double deck = double.MinValue;
                 if (entityPos.Motion.Y <= 0.12)
-                    EachBox(body, eL.X - hw * .9, eL.Y - .5, eL.Z - hd * .9, eL.X + hw * .9, System.Math.Max(sL.Y, eL.Y) + stepLimit, eL.Z + hd * .9, b =>
+                    EachBox(body, eL.X - hw * .9, eL.Y - .5, eL.Z - hd * .9, eL.X + hw * .9, System.Math.Max(sL.Y, eL.Y) + reach, eL.Z + hd * .9, b =>
                     {
                         double top = b.Y2;
-                        if (sL.Y + 0.08 >= top - stepLimit && eL.Y <= top + 0.03 && top > deck) deck = top;
+                        if (sL.Y + 0.08 >= top - reach && eL.Y <= top + 0.03 && top > deck) deck = top;
                     });
                 if (deck > double.MinValue)
                 {
@@ -150,19 +180,36 @@ namespace AtlasCore.Runtime
                     var n = body.RotationQuat.RotateVector(new Vec3d(0, 1, 0));
                     var on = body.LocalToWorld(new Vec3d(eL.X, deck, eL.Z));
                     double y = n.Y < .3 ? on.Y : on.Y + ((on.X - endW.X) * n.X + (on.Z - endW.Z) * n.Z) / n.Y;
+                    // Too steep to stand on: down they slide, the faster the steeper.
+                    if (n.Y < Slope)
+                    {
+                        var down = body.RotationQuat.UnrotateVector(new Vec3d(0, -1, 0)); double flat = System.Math.Sqrt(down.X * down.X + down.Z * down.Z), slip = 9 * (System.Math.Sqrt(1 - n.Y * n.Y) - System.Math.Sqrt(1 - Slope * Slope)) * dtFactor / 60 / flat;
+                        var to = body.LocalToWorld(new Vec3d(eL.X + down.X * slip, deck, eL.Z + down.Z * slip)); bool free; level = true;
+                        try { free = !__instance.IsColliding(entity.World.BlockAccessor, box, new Vec3d(to.X, System.Math.Max(to.Y, startW.Y - .02) + .02, to.Z), false); } finally { level = false; }
+                        if (free) { endW = to; y = to.Y; }
+                    }
                     if (y > bestTop) (bestTop, bestBody) = (y, body);
                 }
             }
+            if (bestBody != null) bestTop = System.Math.Max(bestTop, Shore(entity.World.BlockAccessor, endW.X, bestTop, endW.Z, hw, hd));
 
             newPosition.X = endW.X;
             newPosition.Y = endW.Y;
             newPosition.Z = endW.Z;
+            if (bestTop < land - 1e-4) bestBody = null;
+            // The last step off a deck that has just moved a hair's breadth down: the land is right there, only the game no longer sees it.
+            if (bestBody == null && aboard && land == double.MinValue && entityPos.Motion.Y <= 0 && Shore(entity.World.BlockAccessor, endW.X, startW.Y, endW.Z, hw, hd) is > double.MinValue and var shore)
+            {
+                newPosition.Y = land = shore; entityPos.Motion.Y = 0; entity.OnGround = true; entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
+            }
             if (bestBody != null)
             {
-                newPosition.Y = bestTop;
+                // Up a step takes a moment, as on land, or the eye would jump.
+                newPosition.Y = aboard && stood.BodyId == bestBody.Id ? System.Math.Min(bestTop, System.Math.Max(endW.Y, startW.Y + .085 * System.Math.Max(.2, dtFactor))) : bestTop;
                 if (entityPos.Motion.Y < 0.0) entityPos.Motion.Y = 0.0;
                 entity.OnGround = true;
-                entity.CollidedVertically = true;
+                // Beside a ladder the game counts them as climbing and presses nobody down. If they had landed all the same, every moment anew, it would neither let them walk nor climb.
+                entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
                 reg.EntityCarriers[entity.EntityId] = new CarrierState
                 {
                     BodyId = bestBody.Id,
@@ -170,9 +217,31 @@ namespace AtlasCore.Runtime
                     LastContactMs = entity.World.ElapsedMilliseconds
                 };
             }
-            else if (entity.World.Side == EnumAppSide.Server && reg.EntityCarriers.TryGetValue(entity.EntityId, out var prev) && entity.World.ElapsedMilliseconds - prev.LastContactMs > 250)
+            // Whoever stands on land has gone ashore, and the deck takes them along no more. Whoever is in the air may only be jumping.
+            else if (entity.World.Side == EnumAppSide.Server && reg.EntityCarriers.TryGetValue(entity.EntityId, out var prev) && (land > double.MinValue || entity.World.ElapsedMilliseconds - prev.LastContactMs is > 250 and var since && !Leaps(reg, entity, prev, endW, since)))
                 reg.EntityCarriers.TryRemove(entity.EntityId, out _);
         }
+
+        /// <summary>In the air over the deck, on the way down again: a jump does not end the ride. The same rule holds for the player on their own screen.</summary>
+        static bool Leaps(SideRegistry reg, Entity e, CarrierState ride, Vec3d at, long since) => since < 2500 && e is not EntityPlayer && !e.OnGround && !e.Swimming && reg.Bodies.TryGetValue(ride.BodyId, out var b) && b.BlockCount > 0 && b.WorldToLocal(at) is var l &&
+            l.X > b.LocalMin.X - .5 && l.X < b.LocalMax.X + .5 && l.Z > b.LocalMin.Z - .5 && l.Z < b.LocalMax.Z + .5 && l.Y > b.LocalMin.Y && l.Y < b.LocalMax.Y + 4;
+
+        /// <summary>A deck steeper than some forty degrees is no place to stand.</summary>
+        const double Slope = .766;
+
+        /// <summary>Land at the height of the feet, or a finger's breadth above them. Whoever walks from a deck onto it has to stand on it exactly, or the game lets them sink through.</summary>
+        static double Shore(IBlockAccessor ba, double x, double y, double z, double hw, double hd)
+        {
+            double top = double.MinValue; var p = new BlockPos(0); int cy = (int)System.Math.Floor(y + .06 - 1e-9);
+            for (int cx = (int)System.Math.Floor(x - hw); cx <= (int)System.Math.Floor(x + hw); cx++) for (int cz = (int)System.Math.Floor(z - hd); cz <= (int)System.Math.Floor(z + hd); cz++) for (int up = 0; up <= 1; up++)
+            {
+                p.Set(cx, cy - up, cz); if (ba.GetBlock(p, BlockLayersAccess.MostSolid) is not { Id: > 0 } b || b.IsLiquid() || b.GetCollisionBoxes(ba, p) is not { } boxes) continue;
+                foreach (var c in boxes) if (c != null && cx + c.X2 > x - hw && cx + c.X1 < x + hw && cz + c.Z2 > z - hd && cz + c.Z1 < z + hd && p.Y + c.Y2 is var t && t > y - .001 && t < y + .06 && t > top) top = t;
+            }
+            return top;
+        }
+
+        static double Stride(Entity e) => e.GetBehavior<Vintagestory.GameContent.EntityBehaviorControlledPhysics>()?.StepHeight ?? .6;
 
         /// <summary>Blocks have just become a body under someone's feet: they are aboard from the first moment, before the body has moved at all.</summary>
         internal static void Board(SideRegistry reg, SubGridBody body, Entity e)
@@ -183,8 +252,14 @@ namespace AtlasCore.Runtime
             if (on) reg.EntityCarriers[e.EntityId] = new CarrierState { BodyId = body.Id, LastLocalPos = l, LastContactMs = e.World.ElapsedMilliseconds };
         }
 
+        internal static void Appears(Entity e)
+        {
+            if (e is not EntityAgent || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg || e.Pos.Dimension != 0) return;
+            foreach (var b in reg.Bodies.Values) if (b.BlockCount > 0 && e.Pos.XYZ.SquareDistanceTo(b.Position) < (b.BoundingRadius + 3) * (b.BoundingRadius + 3)) Board(reg, b, e);
+        }
+
         /// <summary>Every collision box of a body that touches this local space.</summary>
-        static void EachBox(SubGridBody body, double x1, double y1, double z1, double x2, double y2, double z2, Action<Cuboidd> with)
+        internal static void EachBox(SubGridBody body, double x1, double y1, double z1, double x2, double y2, double z2, Action<Cuboidd> with)
         {
             for (int lx = (int)System.Math.Floor(x1); lx <= (int)System.Math.Floor(x2); lx++)
                 for (int ly = (int)System.Math.Floor(y1) - 1; ly <= (int)System.Math.Floor(y2); ly++)          // fences reach into the cell above
@@ -225,7 +300,7 @@ namespace AtlasCore.Runtime
 
         static void AfterIsColliding(IBlockAccessor blockAccessor, Cuboidf entityBoxRel, Vec3d pos, bool alsoCheckTouch, ref bool __result)
         {
-            if (__result || blockAccessor == null || entityBoxRel == null || pos == null) return;
+            if (level || __result || blockAccessor == null || entityBoxRel == null || pos == null) return;
             if (pos.Y < -512 || pos.Y > 4096) return;
             var reg = ResolveRegistry(blockAccessor);
             if (reg == null || reg.Bodies.IsEmpty) return;
@@ -284,7 +359,8 @@ namespace AtlasCore.Runtime
             foreach (var kv in reg.EntityCarriers)
             {
                 var ent = world.GetEntityById(kv.Key);
-                if (!reg.Bodies.TryGetValue(kv.Value.BodyId, out var body) || body.BlockCount == 0 || ent == null || ent.State != EnumEntityState.Active)
+                // With no player near the game puts them to sleep. The ship may sail on all the same, and takes them along.
+                if (!reg.Bodies.TryGetValue(kv.Value.BodyId, out var body) || body.BlockCount == 0 || ent == null || ent.State == EnumEntityState.Despawned)
                 {
                     reg.EntityCarriers.TryRemove(kv.Key, out _);
                     continue;

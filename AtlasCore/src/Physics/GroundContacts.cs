@@ -13,120 +13,141 @@ namespace AtlasCore.Physics
     internal static class GroundContacts
     {
         const double Friction = 0.5;
-        struct Contact { public Vec3d R, Ro, N; public double Depth, Push, Kn, Kt; public Vec3d Rub; public SubGridBody On; }
+        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; }
 
-        public static bool Solve(SubGridBody body, IWorldAccessor world, List<SubGridBody> near, double dt)
+        /// <summary>A body as the sums need it: how it moves, and how it gives way when it is pushed.</summary>
+        sealed class Moving
         {
-            var hits = new List<Contact>();
-            var ba = world.BlockAccessor; var bp = new BlockPos(0);
-            var com = body.LocalCenterOfMass;
-            foreach (var (fx, fy, fz) in body.Map.Feet)
-            {
-                var r = body.RotationQuat.RotateVector(new Vec3d(fx - com.X, fy - com.Y, fz - com.Z));
-                var p = body.Position + r;
-                // Look a little inwards, so that a hull lying along a wall does not stand on the wall.
-                double qx = p.X - System.Math.Sign(r.X) * .1, qz = p.Z - System.Math.Sign(r.Z) * .1;
-                double top = double.NegativeInfinity;
-                int y0 = (int)System.Math.Floor(p.Y - .02);
-                for (int y = y0; y <= y0 + 1; y++)
-                {
-                    bp.Set((int)System.Math.Floor(qx), y, (int)System.Math.Floor(qz));
-                    var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                    double was = top;
-                    if (b != null && b.Id != 0 && !b.IsLiquid() && b.GetCollisionBoxes(ba, bp) is { } boxes)
-                        foreach (var x in boxes)
-                            if (x != null && qx - bp.X >= x.X1 && qx - bp.X <= x.X2 && qz - bp.Z >= x.Z1 && qz - bp.Z <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01))
-                                top = System.Math.Max(top, y + x.Y2);
-                    if (top == was) break;
-                }
-                if (top - p.Y > -.02 && top - p.Y < 1.35) hits.Add(new Contact { R = r, N = new Vec3d(0, 1, 0), Depth = top - p.Y });
-                if (near == null) continue;
-                foreach (var o in near)
-                {
-                    if (p.SquareDistanceTo(o.Position) > (o.BoundingRadius + 1) * (o.BoundingRadius + 1)) continue;
-                    var l = o.WorldToLocal(new Vec3d(qx, p.Y, qz));
-                    int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y - .02), cz = (int)System.Math.Floor(l.Z);
-                    foreach (var x in o.Boxes(cx, cy, cz))
-                    {
-                        double d = cy + x.Y2 - l.Y;
-                        if (l.X - cx < x.X1 || l.X - cx > x.X2 || l.Z - cz < x.Z1 || l.Z - cz > x.Z2 || d < -.02 || d > .6 || o.HasCell(cx, cy + 1, cz)) continue;
-                        hits.Add(new Contact { R = r, Ro = p - o.Position, N = o.RotationQuat.RotateVector(new Vec3d(0, 1, 0)), Depth = d, On = o });
-                    }
-                }
-            }
-            foreach (var (fx, fy, fz) in body.Map.Rim)
-            {
-                var r = body.RotationQuat.RotateVector(new Vec3d(fx - com.X, fy - com.Y, fz - com.Z));
-                var p = body.Position + r;
-                var v = body.LinearVelocity + SubGridBody.Cross(body.AngularVelocity, r);
-                var q = p + v * dt;                                                   // where this corner would be a step from now
-                int bx = (int)System.Math.Floor(q.X), by = (int)System.Math.Floor(q.Y), bz = (int)System.Math.Floor(q.Z);
-                bp.Set(bx, by, bz);
-                var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                if (b != null && b.Id != 0 && !b.IsLiquid() && b.GetCollisionBoxes(ba, bp) is { } boxes)
-                {
-                    bool Open(int dx, int dy, int dz)
-                    {
-                        bp.Set(bx + dx, by + dy, bz + dz);
-                        var next = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                        if (next == null || next.Id == 0 || next.IsLiquid() || next.GetCollisionBoxes(ba, bp) is not { } there) return true;
-                        double nx = dx < 0 ? .999 : dx > 0 ? .001 : q.X - bx, ny = dy < 0 ? .999 : dy > 0 ? .001 : q.Y - by, nz = dz < 0 ? .999 : dz > 0 ? .001 : q.Z - bz;
-                        foreach (var t in there) if (t != null && nx >= t.X1 && nx <= t.X2 && ny >= t.Y1 && ny <= t.Y2 && nz >= t.Z1 && nz <= t.Z2) return false;
-                        return true;
-                    }
-                    if (WayOut(boxes, q.X - bx, q.Y - by, q.Z - bz, Open, out var n, out double d)) hits.Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt });
-                }
-                if (near == null) continue;
-                foreach (var o in near)
-                {
-                    if (q.SquareDistanceTo(o.Position) > (o.BoundingRadius + 1) * (o.BoundingRadius + 1)) continue;
-                    var ro = p - o.Position;
-                    var rel = v - o.LinearVelocity - SubGridBody.Cross(o.AngularVelocity, ro);
-                    var l = o.WorldToLocal(p + rel * dt);
-                    int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z);
-                    if (!WayOut(o.Boxes(cx, cy, cz), l.X - cx, l.Y - cy, l.Z - cz, (dx, dy, dz) => !o.HasCell(cx + dx, cy + dy, cz + dz), out var n, out double d)) continue;
-                    n = o.RotationQuat.RotateVector(n);
-                    hits.Add(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o });
-                }
-            }
-            if (hits.Count == 0) return false;
+            public readonly SubGridBody Body; public V3 V, W; public readonly double Give; public readonly bool Fixed; readonly M3 turn; readonly double[] inv; readonly Axle axle; readonly V3 along, arm; readonly double ease;
+            public Moving(SubGridBody b) { Body = b; V = Rope.Of(b.LinearVelocity); W = Rope.Of(b.AngularVelocity); Fixed = b.IsAnchored; Give = 1 / b.Moves; turn = b.Turn; inv = b.InverseInertia;
+                if ((axle = b.Axle) != null) (along, arm, ease) = (Rope.Of(axle.Along), Rope.Of(b.Position - axle.At), 1 / axle.Inertia(b)); }
+            V3 Spun(V3 t) { t = turn.In(t); return turn.Out(inv[0] * t.X + inv[3] * t.Y + inv[4] * t.Z, inv[3] * t.X + inv[1] * t.Y + inv[5] * t.Z, inv[4] * t.X + inv[5] * t.Y + inv[2] * t.Z); }
+            public V3 At(V3 r) => V + W.Cross(r);
+            /// <summary>What hangs on an axle can only turn: a push on it is a push on a lever.</summary>
+            double Lever(V3 r, V3 n) => (r + arm).Cross(n).Dot(along);
+            public double Gives(V3 r, V3 n) { if (axle == null) return Give + Spun(r.Cross(n)).Cross(r).Dot(n); double l = Lever(r, n); return l * l * ease; }
+            public void Kick(V3 r, V3 j) { if (axle != null) { W = along * (W.Dot(along) + Lever(r, j) * ease); V = W.Cross(arm); return; } V += j * Give; W += Spun(r.Cross(j)); }
+            public void Tell() { Body.LinearVelocity = Rope.Of(V); Body.AngularVelocity = Rope.Of(W); }
+        }
 
-            static double Give(SubGridBody b, Vec3d r, Vec3d n) => 1 / b.Mass + SubGridBody.Cross(b.Spin(SubGridBody.Cross(r, n)), r).Dot(n);
-            var c = hits.ToArray();
+        public static bool Solve(SubGridBody body, IWorldAccessor world, Land land, List<SubGridBody> near, double dt)
+        {
+            List<Contact> hits = null; var map = body.Map; var turn = body.Turn;
+            var ba = world.BlockAccessor; var bp = new BlockPos(0); V3 at = Rope.Of(body.Position), com = Rope.Of(body.LocalCenterOfMass), lin = Rope.Of(body.LinearVelocity), ang = Rope.Of(body.AngularVelocity);
+            foreach (var chunk in map.Chunks)
+            {
+                // What has neither land nor another ship near it is done with here. In the air that is all of it.
+                var mid = turn.Out(chunk.Mid - com); var room = turn.Room(chunk.Half); double far = (lin + ang.Cross(mid)).Length * dt + ang.Length * chunk.Half.Length * dt + .15;
+                V3 lo = at + mid - room, hi = at + mid + room; var more = new V3(far, far + 1.1, far); bool ground = land.Any(lo - more, hi + more); List<SubGridBody> by = null;
+                if (near != null) foreach (var o in near) if (o.Map.Near(o.Turn.In(at + mid - Rope.Of(o.Position)) + Rope.Of(o.LocalCenterOfMass), o.Turn.RoomIn(room + new V3(far + .7, far + .7, far + .7)))) (by ??= new()).Add(o);
+                if (!ground && by == null) continue;
+                for (int i = chunk.Feet; i < chunk.FeetEnd; i++)
+                {
+                    var f = map.Feet[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r;
+                    // Look a little inwards, so that a hull lying along a wall does not stand on the wall.
+                    double qx = p.X - System.Math.Sign(r.X) * .1, qz = p.Z - System.Math.Sign(r.Z) * .1;
+                    if (ground)
+                    {
+                        double top = double.NegativeInfinity; int y0 = (int)System.Math.Floor(p.Y - .02), wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz);
+                        for (int y = y0; y <= y0 + 1; y++)
+                        {
+                            if (!land.Solid(wx, y, wz)) break;
+                            bp.Set(wx, y, wz);
+                            var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
+                            double was = top;
+                            if (b != null && b.Id != 0 && !b.IsLiquid() && b.GetCollisionBoxes(ba, bp) is { } boxes)
+                                foreach (var x in boxes)
+                                    if (x != null && qx - bp.X >= x.X1 && qx - bp.X <= x.X2 && qz - bp.Z >= x.Z1 && qz - bp.Z <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01))
+                                        top = System.Math.Max(top, y + x.Y2);
+                            if (top == was) break;
+                        }
+                        if (top - p.Y > -.02 && top - p.Y < 1.35) (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y });
+                    }
+                    if (by == null) continue;
+                    foreach (var o in by)
+                    {
+                        var ro = p - Rope.Of(o.Position); if (ro.Dot(ro) > (o.BoundingRadius + 1) * (o.BoundingRadius + 1)) continue;
+                        var l = o.Turn.In(new V3(qx, p.Y, qz) - Rope.Of(o.Position)) + Rope.Of(o.LocalCenterOfMass);
+                        int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y - .02), cz = (int)System.Math.Floor(l.Z);
+                        foreach (var x in o.Boxes(cx, cy, cz))
+                        {
+                            double d = cy + x.Y2 - l.Y;
+                            if (l.X - cx < x.X1 || l.X - cx > x.X2 || l.Z - cz < x.Z1 || l.Z - cz > x.Z2 || d < -.02 || d > .6 || o.HasCell(cx, cy + 1, cz)) continue;
+                            (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = o.Turn.Out(0, 1, 0), Depth = d, On = o });
+                        }
+                    }
+                }
+                for (int i = chunk.Rim; i < chunk.RimEnd; i++)
+                {
+                    var f = map.Rim[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r; var v = lin + ang.Cross(r);
+                    var q = p + v * dt;                                                   // where this corner would be a step from now
+                    int bx = (int)System.Math.Floor(q.X), by1 = (int)System.Math.Floor(q.Y), bz = (int)System.Math.Floor(q.Z);
+                    if (ground && land.Solid(bx, by1, bz))
+                    {
+                        bp.Set(bx, by1, bz);
+                        var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
+                        if (b != null && b.Id != 0 && !b.IsLiquid() && b.GetCollisionBoxes(ba, bp) is { } boxes)
+                        {
+                            bool Open(int dx, int dy, int dz)
+                            {
+                                if (!land.Solid(bx + dx, by1 + dy, bz + dz)) return true;
+                                bp.Set(bx + dx, by1 + dy, bz + dz);
+                                var next = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
+                                if (next == null || next.Id == 0 || next.IsLiquid() || next.GetCollisionBoxes(ba, bp) is not { } there) return true;
+                                double nx = dx < 0 ? .999 : dx > 0 ? .001 : q.X - bx, ny = dy < 0 ? .999 : dy > 0 ? .001 : q.Y - by1, nz = dz < 0 ? .999 : dz > 0 ? .001 : q.Z - bz;
+                                foreach (var t in there) if (t != null && nx >= t.X1 && nx <= t.X2 && ny >= t.Y1 && ny <= t.Y2 && nz >= t.Z1 && nz <= t.Z2) return false;
+                                return true;
+                            }
+                            if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, Open, out var n, out double d)) (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt });
+                        }
+                    }
+                    if (by == null) continue;
+                    foreach (var o in by)
+                    {
+                        var ro = p - Rope.Of(o.Position); var off = ro + v * dt; if (off.Dot(off) > (o.BoundingRadius + 1) * (o.BoundingRadius + 1)) continue;
+                        var rel = v - Rope.Of(o.LinearVelocity) - Rope.Of(o.AngularVelocity).Cross(ro);
+                        var l = o.Turn.In(ro + rel * dt) + Rope.Of(o.LocalCenterOfMass);
+                        int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z); var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
+                        if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, (dx, dy, dz) => !o.HasCell(cx + dx, cy + dy, cz + dz), out var n, out double d)) continue;
+                        n = o.Turn.Out(n);
+                        (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o });
+                    }
+                }
+            }
+            if (hits == null) return false;
+
+            var c = hits.ToArray(); var me = new Moving(body); var others = new Moving[c.Length];
             for (int i = 0; i < c.Length; i++)
             {
                 ref var h = ref c[i];
-                var side = System.Math.Abs(h.N.X) < .7 ? new Vec3d(1, 0, 0) : new Vec3d(0, 0, 1);
-                h.Kn = Give(body, h.R, h.N); h.Kt = Give(body, h.R, side);
-                if (h.On is { IsAnchored: false } o) { h.Kn += Give(o, h.Ro, h.N); h.Kt += Give(o, h.Ro, side); }
-                h.Rub = new Vec3d();
-            }
-            void Kick(ref Contact h, Vec3d j)
-            {
-                body.LinearVelocity = body.LinearVelocity + j * (1 / body.Mass);
-                body.AngularVelocity = body.AngularVelocity + body.Spin(SubGridBody.Cross(h.R, j));
-                if (h.On is not { IsAnchored: false } o) return;
-                o.LinearVelocity = o.LinearVelocity - j * (1 / o.Mass);
-                o.AngularVelocity = o.AngularVelocity - o.Spin(SubGridBody.Cross(h.Ro, j));
+                if (h.On != null) { for (int k = 0; k < i && others[i] == null; k++) if (ReferenceEquals(c[k].On, h.On)) others[i] = others[k]; others[i] ??= new Moving(h.On); }
+                var side = System.Math.Abs(h.N.X) < .7 ? new V3(1, 0, 0) : new V3(0, 0, 1);
+                h.Kn = me.Gives(h.R, h.N); h.Kt = me.Gives(h.R, side);
+                if (others[i] is { Fixed: false } o) { h.Kn += o.Gives(h.Ro, h.N); h.Kt += o.Gives(h.Ro, side); }
             }
             for (int round = 0; round < 10; round++)
                 for (int i = 0; i < c.Length; i++)
                 {
-                    ref var h = ref c[i];
-                    Vec3d Slip(ref Contact k) => body.LinearVelocity + SubGridBody.Cross(body.AngularVelocity, k.R) - (k.On == null ? new Vec3d() : k.On.LinearVelocity + SubGridBody.Cross(k.On.AngularVelocity, k.Ro));
+                    ref var h = ref c[i]; var o = others[i];
                     double want = h.Depth > .004 ? System.Math.Min(2.0, (h.Depth - .004) * .2 / dt) : h.Depth < 0 ? h.Depth / dt : 0;
-                    double push = System.Math.Max(0, h.Push + (want - Slip(ref h).Dot(h.N)) / h.Kn);
-                    Kick(ref h, h.N * (push - h.Push));
+                    var slip = me.At(h.R); if (o != null) slip -= o.At(h.Ro);
+                    double push = System.Math.Max(0, h.Push + (want - slip.Dot(h.N)) / h.Kn);
+                    if (push == 0 && h.Push == 0) continue;
+                    var j = h.N * (push - h.Push); me.Kick(h.R, j); if (o is { Fixed: false }) o.Kick(h.Ro, j * -1);
                     h.Push = push;
-                    var v = Slip(ref h); var t = v - h.N * v.Dot(h.N);
+                    slip = me.At(h.R); if (o != null) slip -= o.At(h.Ro); var t = slip - h.N * slip.Dot(h.N);
                     var rub = h.Rub - t * (1 / h.Kt);
-                    double len = rub.Length(), most = Friction * h.Push;
-                    if (len > most) rub = most <= 0 ? new Vec3d() : rub * (most / len);
-                    Kick(ref h, rub - h.Rub);
+                    double len = rub.Length, most = Friction * h.Push;
+                    if (len > most) rub = most <= 0 ? default : rub * (most / len);
+                    j = rub - h.Rub; me.Kick(h.R, j); if (o is { Fixed: false }) o.Kick(h.Ro, j * -1);
                     h.Rub = rub;
                 }
-            bool held = false;
-            foreach (var h in c) { held |= h.Push > 0 && h.N.Y > .5; if (h.Push > 0 && h.On is { IsAnchored: false } o && o.IsSleeping) o.Wake(); }
+            me.Tell(); bool held = false;
+            for (int i = 0; i < c.Length; i++)
+            {
+                held |= c[i].Push > 0 && c[i].N.Y > .5; if (others[i] is not { Fixed: false } o) continue;
+                o.Tell(); if (c[i].Push > 0 && o.Body.IsSleeping) o.Body.Wake();
+            }
             return held;
         }
 
@@ -134,19 +155,19 @@ namespace AtlasCore.Physics
         /// The shortest way out of a solid block for a point inside it, sideways or down, through a side with nothing behind it.
         /// False when the point is outside, or when up is shorter: then it stands on the block, which is the feet's business.
         /// </summary>
-        static bool WayOut(Cuboidf[] boxes, double x, double y, double z, System.Func<int, int, int, bool> open, out Vec3d normal, out double depth)
+        static bool WayOut(Cuboidf[] boxes, double x, double y, double z, System.Func<int, int, int, bool> open, out V3 normal, out double depth)
         {
-            normal = null; depth = double.MaxValue;
+            normal = default; depth = double.MaxValue;
             foreach (var b in boxes)
             {
                 if (b == null || x < b.X1 || x > b.X2 || y < b.Y1 || y > b.Y2 || z < b.Z1 || z > b.Z2) continue;
-                void Try(double d, bool edge, int dx, int dy, int dz, ref Vec3d n, ref double best) { if (d < best && (!edge || open(dx, dy, dz))) { best = d; n = new Vec3d(dx, dy, dz); } }
+                void Try(double d, bool edge, int dx, int dy, int dz, ref V3 n, ref double best) { if (d < best && (!edge || open(dx, dy, dz))) { best = d; n = new V3(dx, dy, dz); } }
                 Try(b.Y2 - y, b.Y2 > .99, 0, 1, 0, ref normal, ref depth);
                 Try(x - b.X1, b.X1 < .01, -1, 0, 0, ref normal, ref depth); Try(b.X2 - x, b.X2 > .99, 1, 0, 0, ref normal, ref depth);
                 Try(z - b.Z1, b.Z1 < .01, 0, 0, -1, ref normal, ref depth); Try(b.Z2 - z, b.Z2 > .99, 0, 0, 1, ref normal, ref depth);
                 Try(y - b.Y1, b.Y1 < .01, 0, -1, 0, ref normal, ref depth);
             }
-            return normal != null && normal.Y < .5;
+            return depth < double.MaxValue && normal.Y < .5;
         }
     }
 }
