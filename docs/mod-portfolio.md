@@ -1,6 +1,6 @@
 # Gameplay mod portfolio
 
-**Checked on 2026-12-24.** Each repo now has a `docs/scope-check.md` that compares the pitch with the game and other mods. The outcome is [three mods instead of seven](three-mods.md), which waits for Ken's decision.
+**Checked on 2026-12-24.** Each repo now has a `docs/scope-check.md` that compares the pitch with the game and other mods. The outcome is [three mods instead of seven](three-mods.md), which awaits a decision.
 
 | Mod | In one line | Board |
 |---|---|---|
