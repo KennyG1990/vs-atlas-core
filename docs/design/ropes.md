@@ -1,58 +1,66 @@
-# Ropes you can climb, also from a moving ship
+# Ropes with weight and tension
 
 
-**A mod of its own.** Ropes are as useful in a cave or on a cliff as below an airship. The rope's physics belong in Atlas Core, the ropes and hooks in their own small mod, and ships simply use them.
+**The trip it makes possible:** park the ship over a place you want to explore, throw a rope down, rappel, tie the rope to something solid so that the ship stays moored, look around, climb back up the rope or a rope ladder, untie and fly on.
 
-## What there is already
+**Two parts.** The physics are in Atlas Core, for every mod to use. The coils, chains and ladders are in a small mod of their own, Real Ropes. It works in a cave or on a cliff without any ship.
 
-| | Does | Does not |
+## A rope is real
+
+- **Tension.** A slack rope hangs in a curve and pulls on nothing. A tight one pulls on both ends with the same force. The pull follows at every step from what hangs and tugs on it.
+- **It breaks** when the pull stays above what its material bears for a tenth of a second. A jerk of 1.6 times that breaks it at once. Above half of it, the rope creaks. Then it is two ropes, and what hung from it falls.
+- **Length** from half a block to 60 blocks. Two coils make a longer one, one cut in half makes two.
+- **Weight.** A long rope is heavy, and a climber weighs 80 kg. The ship carries both.
+- **It stretches** a little under load: flax by 8 percent before it breaks.
+
+| Material | Rope bears | Ladder bears |
 |---|---|---|
-| **The game's rope** | Hangs, swings, ties animals and blocks together. You set its length half a block at a time. | Carry a climbing player |
-| **The game's rope ladder** | Rolled down from above, block by block, and climbed | Hang from anything that moves |
-| [Grappling Hooks](https://mods.vintagestory.at/grapplinghooks) | Hook and climbing rope for 1.22 | Say anything about moving ships |
-| [Wanda's Gadgets](https://mods.vintagestory.at/wgmt) | Climb, rappel and swing, up to 1.20 | Say anything about moving ships |
-| [VSA - Replica](https://mods.vintagestory.at/show/mod/52674) | Ropes and pulleys between moving ships | Mention climbing them |
+| Reed | 0.5 t | 1 t |
+| Leather | 1 t | 2 t |
+| Flax | 4 t | 8 t |
+| Iron chain | 10 t | |
+| Steel chain | 25 t | |
 
-A rope that hangs from a flying ship and that people climb is the part nobody describes.
+**What that means for a moored ship.** The air is as thick as the one that carries ships, so wind pulls hard. A 13 t airship in a wind of 3 blocks a second pulls 2.3 t on its rope, which flax holds. The pull grows with the square of the wind: at 4 blocks a second it is 4 t and flax gives way. For storms take chain, or several ropes.
 
-**Atlas Core** has a rope joint between two bodies, or a body and a fixed point. It pulls only when tight. It has no shape in between, and it doesn't carry players.
+## In your hands
 
-## Parts
-
-| Part | What it does |
+| You want to | Do this |
 |---|---|
-| **Rope drum** | On a rail, a deck or a cliff edge. Right-click lets rope down until it touches the ground. Sneak and right-click hauls it in. |
-| **Rope ladder drum** | The same with a ladder. Slower to let down, easier to climb. |
-| **Harness** | Lets you slide down fast without hurting your hands, and stop where you like |
-| **Cargo hook** | Goes on the end of a rope and lifts a crate, an animal or a smaller body |
+| Tie an end | Right-click a block with the coil, on land or aboard. The rest pays out while you walk. |
+| Throw the rest | Aim into the air, hold right-click, let go |
+| Pick up a loose end | Right-click it with an empty hand |
+| Take hold | Right-click the rope, or its knot |
+| Climb | W up, S down, Shift slides, A and D swing, Space lets go. Keep W pressed at the top to step off. |
+| Haul in | Hold right-click on a knot. You can pull 70 kg. |
+| Let out | The same with Shift |
+| Coil it up | Ctrl and right-click a knot or a loose end |
+| Hang a ladder | Right-click the edge of a deck or a wall with it |
 
-## On the rope
+Look at a rope to see its length, how much it carries and how close that is to breaking.
 
-- Right-click takes hold. **W** climbs, **S** climbs down, **Shift** slides, **Space** lets go with a jump.
-- You swing with the rope. The ship's motion, the wind and your own weight move it.
-- Slide too fast without a harness and it burns your hands.
-- Your weight hangs from the ship. A small ship feels it.
-- If the ship flies off, you go with it. A rope that catches on something goes tight and holds the ship, or breaks.
+## Balloons on ropes
 
-## How
+A bag tied to a hull with ropes is a body of its own. The capstan finds it by following the ropes up, launches both together and turns both back into blocks after landing.
 
-- The server works out the rope as a short chain of points: weight, wind, blocks in the way, and both ends. One point per 2 blocks.
-- Each player's game draws it as a smooth curve and moves its own player along it at once, so climbing doesn't lag.
-- A climber's place is kept as *so far along this rope*, the way a place on deck is kept today. That is what stops people from being shaken off on a slow line.
+- A rope between a hull and balloon cloth is a **stay**: a straight line with no bends, as cheap to work out as a joint.
+- Every stay carries its share. When one breaks, the others take over its load. When they cannot, the balloon flies off without you.
+- A balloon over a ship that lies still keeps itself up with a small flame.
+- Ships in one piece, held together by rigging blocks, fly as before.
 
-## Order
+## How it works
 
-1. Ordinary ladders aboard a flying ship. They probably can't be climbed today.
-2. A rope ladder that hangs below a moving hull.
-3. A free rope: climb, slide, swing.
-4. The cargo hook.
-5. Ropes that hold [balloons](https://github.com/KennyG1990/vs-horizons-hulls/blob/ship-parts/docs/design/balloons-and-fans.md).
+- The server works out each rope as a chain of points, one every 0.8 blocks. All the pulls of ropes that share a ship are solved together, so a moored ship with twelve stays doesn't shake.
+- Ropes run round blocks and over the rails of ships that lie at any angle.
+- A rope at rest costs nothing until something moves it. Every few seconds it checks that what it lies on is still there.
+- Each player's game draws the rope in step with the ships and ties its ends exactly to them. The climber moves in their own game at once and tells the server *so far along this rope*. Nobody is shaken off on a slow line.
 
-## Done when
+## For other mods
 
-- A robot player slides 30 blocks down from a ship that [holds its place](https://github.com/KennyG1990/vs-horizons-hulls/blob/ship-parts/docs/design/flight-controls.md) in the wind, and climbs back up.
-- The same while the ship flies at 3 blocks a second, at 100 ms and on a stalling line, without being thrown off once.
-- Two players on one rope.
-- A rope in a cave works with no ship and no ship mod installed.
-- A crate of 500 kg is lifted from the ground to the deck, and the ship heels for it.
-- 20 ropes in use cost less than 1 ms a tick.
+`IAtlasPhysicsApi`: `AddRope`, `TieRope`, `SetRopeLength`, `ThrowRope`, `RemoveRope`, `GrabRope`, and the events `RopeBroke` and `RopeCameOff`. An end is loose, in somebody's hand, or tied to the world or to a body.
+
+## Left for later
+
+- A drum that hauls in more than a hand can, and a cargo hook on the end of a rope
+- A grapnel that catches an edge or a tree
+- Ropes in three thicknesses, and wear before the break
