@@ -4,6 +4,7 @@ using System.Linq;
 
 namespace AtlasCore.Physics
 {
+    using Math = System.Math;
     /// <summary>One blade on its hub, as it was built: slices from the root to the tip, what it weighs and where.</summary>
     public sealed class BladeShape
     {

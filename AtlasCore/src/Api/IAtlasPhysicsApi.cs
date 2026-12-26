@@ -266,6 +266,8 @@ namespace AtlasCore.Api
         /// <summary>Applied to the mesh before it is placed on the body. Update it in <see cref="Update"/>.</summary>
         public float[] Matrix = Mat4f.Create();
         public System.Action<GridPart, ISubGridBody, float> Update;
+        /// <summary>Asked before each picture: a new mesh when the part looks different now, null when it does not. For parts whose looks come from a block entity, which may arrive later than the block.</summary>
+        public System.Func<MeshData> Renew;
         public int Glow;
         public bool Hidden, TwoSided;
         /// <summary>Hangs out in the open, like a balloon: nothing aboard shades it.</summary>
@@ -317,6 +319,8 @@ namespace AtlasCore.Api
         IReadOnlyList<Vec3d> FindWayAboard(EntityAgent who, Vec3d localGoal);
         /// <summary>The other way round: where the block of this cell stands, to ask the game's block accessor about it. Null while the body has no such place yet.</summary>
         BlockPos LivePos(Guid bodyId, int x, int y, int z);
+        /// <summary>Part of the land and what grows on it, and never part of anything that somebody built.</summary>
+        bool IsLandscape(Block block);
         /// <summary>
         /// How far out something that turns round this block may reach before it strikes something: the ship or land it stands on, another ship, or the land its ship passes. The reach asked for when nothing is in the way.
         /// The middle is counted from the corner of the block, and the axis on the grid where the block stands.

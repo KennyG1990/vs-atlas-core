@@ -32,7 +32,7 @@ namespace AtlasCore.Client
         {
             if (Drawn?.Invoke(body.Id) is { } there && there.Of == body) return there;
             if (!own.TryGetValue(body.Id, out var made)) own[body.Id] = made = new GridMesher(capi, body);
-            made.Refresh(.35f); foreach (var p in made.Parts) p.Update?.Invoke(p, body, .05f);          // nobody else turns its wheels
+            made.Refresh(.35f); foreach (var p in made.Parts) { made.Renew(p); p.Update?.Invoke(p, body, .05f); }          // nobody else turns its wheels
             return made;
         }
 

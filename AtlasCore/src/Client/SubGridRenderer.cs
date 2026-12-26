@@ -63,7 +63,7 @@ namespace AtlasCore.Client
                 foreach (var l in d.Lamps) l.Pos.Set(body.LocalToWorld(l.Local));
                 foreach (var p in d.Parts)
                 {
-                    p.Update?.Invoke(p, body, dt);
+                    d.Renew(p); p.Update?.Invoke(p, body, dt);
                     if (p.Light == null || p.LightAt == null) continue;
                     if (!d.PartLamps.TryGetValue(p, out var lamp)) { d.PartLamps[p] = lamp = new GridMesher.Lamp { Color = new Vec3f() }; capi.Render.AddPointLight(lamp); }
                     lamp.Color.Set(p.Light.X, p.Light.Y, p.Light.Z);

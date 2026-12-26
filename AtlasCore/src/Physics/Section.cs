@@ -4,6 +4,7 @@ using System.Linq;
 
 namespace AtlasCore.Physics
 {
+    using Math = System.Math;
     /// <summary>
     /// One slice through a blade or a wing, and what the air does to it. Measured from the wood that is there, cell by cell: chord line, thickness, the curve of the middle line and how round its front is.
     /// The rest is thin airfoil theory with the drag and stall of real sections, as in chapters 6 to 8 of the course.
