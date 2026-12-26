@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using AtlasCore.Api;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
@@ -17,67 +18,76 @@ namespace AtlasCore.Physics
         /// <summary>Height of the water surface over each column of the world near a body.</summary>
         sealed class Sea
         {
-            readonly Dictionary<(int, int), double> top = new();
-            readonly IBlockAccessor ba; readonly BlockPos p = new(0);
+            double[] top = System.Array.Empty<double>(); int x0, z0, wide, deep; readonly BlockPos p = new(0);
             public double Low, High;
-            public bool Any;
-            public Sea(IBlockAccessor ba) => this.ba = ba;
+            /// <summary>No water anywhere near: nothing needs to be asked.</summary>
+            public bool Dry;
+            /// <summary>No water stands higher than this, and if it is an open sea everywhere, none lower.</summary>
+            public double Most, Least;
+
+            public void Look(SubGridBody body, IBlockAccessor ba, Land land)
+            {
+                double r = body.BoundingRadius + 3; var at = body.Position; (Low, High) = (at.Y - r, at.Y + r);
+                (x0, z0) = ((int)System.Math.Floor(at.X - r) - 1, (int)System.Math.Floor(at.Z - r) - 1); wide = (int)System.Math.Ceiling(2 * r) + 3; deep = wide; (Most, Least) = (double.NegativeInfinity, double.PositiveInfinity);
+                Dry = !land.Any(new V3(x0, Low - 1, z0), new V3(x0 + wide, High + 1, z0 + deep), true); if (Dry) return;
+                if (top.Length < wide * deep) top = new double[wide * deep];
+                int hi = (int)System.Math.Floor(High) + 1, lo = (int)System.Math.Floor(Low) - 1;
+                for (int z = 0, i = 0; z < deep; z++) for (int x = 0; x < wide; x++, i++)
+                {
+                    double t = double.NegativeInfinity; int y = land.Wettest(x0 + x, z0 + z, hi, lo);
+                    if (y >= 0) { p.Set(x0 + x, y, z0 + z); var f = ba.GetBlock(p, BlockLayersAccess.Fluid); t = y + (y == hi ? 1.0 : (f?.LiquidLevel ?? 0) / 8.0); }
+                    top[i] = t; Most = System.Math.Max(Most, t); Least = System.Math.Min(Least, t);
+                }
+            }
+
             public double At(double x, double z)
             {
-                var key = ((int)System.Math.Floor(x), (int)System.Math.Floor(z));
-                if (top.TryGetValue(key, out double t)) return t;
-                t = double.NegativeInfinity;
-                int hi = (int)System.Math.Floor(High) + 1, lo = (int)System.Math.Floor(Low) - 1;
-                for (int y = hi; y >= lo; y--)
-                {
-                    p.Set(key.Item1, y, key.Item2);
-                    var f = ba.GetBlock(p, BlockLayersAccess.Fluid);
-                    if (f == null || f.Id == 0 || !f.IsLiquid() || f.BlockMaterial == EnumBlockMaterial.Lava) continue;
-                    t = y + (y == hi ? 1.0 : f.LiquidLevel / 8.0);
-                    break;
-                }
-                top[key] = t;
-                Any |= t > double.NegativeInfinity;
-                return t;
+                if (Dry) return double.NegativeInfinity;
+                int a = (int)System.Math.Floor(x) - x0, b = (int)System.Math.Floor(z) - z0;
+                return a < 0 || b < 0 || a >= wide || b >= deep ? double.NegativeInfinity : top[b * wide + a];
             }
         }
 
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SubGridBody, SeaCache> seas = new();
-        sealed class SeaCache { public Sea Sea; public double Age = 99; }
+        sealed class SeaCache { public readonly Sea Sea = new(); public double Age = 99; public Vec3d Where; }
 
         public static void Weather(SubGridBody body, IWorldAccessor world, double dt)
         {
+            // The game knows the air by whole blocks and seconds. A balloon would jerk at every such step, so the air around a body changes within seconds.
+            if (!double.IsNaN(body.ClimateCelsius))
+            {
+                body.FeltCelsius += (body.ClimateCelsius - body.FeltCelsius) * System.Math.Min(1, dt / 4);
+                body.OutsideCelsius = Air.Outside(body.FeltCelsius, body.Position.Y, world.BlockAccessor.MapSizeY);
+            }
             if ((body.WeatherAge += dt) < 1.0) return;
             body.WeatherAge = 0;
             var at = new BlockPos((int)body.Position.X, (int)System.Math.Clamp(body.Position.Y, 1, world.BlockAccessor.MapSizeY - 1), (int)body.Position.Z, 0);
             double climate = 15;
             try { climate = world.BlockAccessor.GetClimateAt(at, EnumGetClimateMode.NowValues)?.Temperature ?? 15; } catch { }
-            body.OutsideCelsius = Air.Outside(climate, body.Position.Y, world.BlockAccessor.MapSizeY);
+            if (double.IsNaN(body.ClimateCelsius)) body.OutsideCelsius = Air.Outside(body.FeltCelsius = climate, body.Position.Y, world.BlockAccessor.MapSizeY);
+            body.ClimateCelsius = climate;
             body.AirDensity = Air.Density(climate, body.Position.Y - world.SeaLevel);
             var w = world.BlockAccessor.GetWindSpeedAt(body.Position);
-            body.Wind = new Vec3d(w.X * 3.0, 0, w.Z * 3.0);           // a stiff wind in the game is 1, here about 3 blocks per second
-            foreach (var bag in body.Map.Bags)
-            {
-                (bag.Outside, bag.AboveSea) = (body.OutsideCelsius, body.Position.Y - world.SeaLevel);
-                if (double.IsNaN(bag.Celsius)) bag.Celsius = bag.Outside;
-            }
+            body.Wind = new Vec3d(w.X * Air.StiffWind, 0, w.Z * Air.StiffWind);
         }
 
-        public static void Apply(SubGridBody body, IWorldAccessor world, IEnumerable<IBuoyancyField> fields, double dt)
+        public static void Apply(SubGridBody body, IWorldAccessor world, Land land, IEnumerable<IBuoyancyField> fields, double dt)
         {
             Weather(body, world, dt);
-            body.AddAmbientForce(new Vec3d(0, -body.Mass * G, 0));
+            body.AddAmbientForce(new Vec3d(0, -body.Mass * G, 0), body.Along > 0 ? body.LocalToWorld(body.WeightAt) : null);
             foreach (var bag in body.Map.Bags)
             {
-                if (double.IsNaN(bag.Celsius)) bag.Celsius = body.OutsideCelsius;
+                // Every tick: a block set down aboard makes a new bag, and that one must not take the air outside for colder than it is.
+                (bag.Outside, bag.AboveSea) = (body.OutsideCelsius, body.Position.Y - world.SeaLevel);
+                if (double.IsNaN(bag.Celsius)) bag.Celsius = bag.Outside;
                 bag.Cool(dt);
                 if (bag.LiftKg > 0) body.AddAmbientForce(new Vec3d(0, bag.LiftKg * G, 0), body.LocalToWorld(bag.LocalCentre));
             }
 
-            var cache = seas.GetOrCreateValue(body);
-            if ((cache.Age += dt) > 0.4 || cache.Sea == null || body.Position.Y - body.BoundingRadius < cache.Sea.Low - 0.5 || body.Position.Y + body.BoundingRadius > cache.Sea.High + 0.5)
-                (cache.Sea, cache.Age) = (new Sea(world.BlockAccessor) { Low = body.Position.Y - body.BoundingRadius - 1, High = body.Position.Y + body.BoundingRadius + 1 }, 0);
-            var sea = cache.Sea;
+            // Water changes slowly, so it is looked at a few times a second, and whenever the ship has come somewhere else.
+            var cache = seas.GetOrCreateValue(body); var sea = cache.Sea;
+            if ((cache.Age += dt) > 0.4 || body.Position.Y - body.BoundingRadius < sea.Low - .5 || body.Position.Y + body.BoundingRadius > sea.High + .5 || cache.Where == null || cache.Where.HorizontalSquareDistanceTo(body.Position) > 4)
+            { sea.Look(body, world.BlockAccessor, land); (cache.Age, cache.Where) = (0, body.Position.Clone()); }
 
             double under = 0;
             foreach (var bf in fields)
@@ -94,40 +104,46 @@ namespace AtlasCore.Physics
             Drag(body, sea, dt);
         }
 
-        /// <summary>Archimedes, cell by cell: what is under water pushes that much water aside, solid blocks and dry spaces in the hull alike.</summary>
+        /// <summary>Archimedes: what is under water pushes that much water aside, solid blocks and dry spaces in the hull alike. Cell by cell at the surface, in lumps below it.</summary>
         static double Float(SubGridBody body, Sea sea, double dt)
         {
-            double under = 0;
-            double Push(double x, double y, double z, double fill)
-            {
-                var p = body.LocalToWorld(new Vec3d(x + .5, y + .5, z + .5));
-                double part = System.Math.Clamp(sea.At(p.X, p.Z) - (p.Y - .5), 0, 1);
-                if (part <= 0) return 0;
-                double cube = part * fill;
-                p.Y += (part - 1) * .5;
-                var f = new Vec3d(0, Air.Water * cube * G, 0);
-                // A hull that bobs makes waves, and the waves carry the energy off. Only what cuts the surface makes them.
-                if (part < 1) f.Y -= 1300.0 * fill * body.VelocityAt(p).Y;
-                body.AddAmbientForce(f, p);
-                return cube;
-            }
-            foreach (var c in body.Solids()) under += Push(c.X, c.Y, c.Z, c.Fill);
-
-            var map = body.Map;
+            double under = 0, fy = 0, tx = 0, tz = 0; var map = body.Map; var turn = body.Turn; V3 at = Rope.Of(body.Position), com = Rope.Of(body.LocalCenterOfMass), v = Rope.Of(body.LinearVelocity), w = Rope.Of(body.AngularVelocity);
+            if (!sea.Dry)
+                foreach (var b in map.Bulks)
+                {
+                    var mid = turn.Out(b.Mid - com); double room = turn.Room(b.Half).Y; if (at.Y + mid.Y - room >= sea.Most) continue;
+                    if (at.Y + mid.Y + room <= sea.Least)
+                    {
+                        var r = turn.Out(b.Centre - com); double lift = Air.Water * b.Fill * G; under += b.Fill; fy += lift; tx -= r.Z * lift; tz += r.X * lift;
+                        continue;
+                    }
+                    for (int i = b.From; i < b.End; i++)
+                    {
+                        var c = map.Wets[i]; var r = turn.Out(c.X + .5 - com.X, c.Y + .5 - com.Y, c.Z + .5 - com.Z);
+                        double part = System.Math.Clamp(sea.At(at.X + r.X, at.Z + r.Z) - (at.Y + r.Y - .5), 0, 1); if (part <= 0) continue;
+                        double cube = part * c.Fill, lift = Air.Water * cube * G;
+                        // A hull that bobs makes waves, and the waves carry the energy off. Only what cuts the surface makes them.
+                        if (part < 1) lift -= 1300.0 * c.Fill * (v.Y + w.Z * r.X - w.X * r.Z);
+                        under += cube; fy += lift; tx -= r.Z * lift; tz += r.X * lift;
+                    }
+                }
             foreach (var b in map.Basins)
             {
-                foreach (var c in b.Cells) under += Push(c.X, c.Y, c.Z, 1);
                 double over = 0;                              // how far the sea stands above the lowest point of the rim
-                if (b.Rim is { } r)
+                if (b.Rim is { } r && !sea.Dry)
                 {
-                    var p = body.LocalToWorld(new Vec3d(r.X + .5, r.Y, r.Z + .5));
+                    var p = at + turn.Out(r.X + .5 - com.X, r.Y - com.Y, r.Z + .5 - com.Z);
                     over = sea.At(p.X, p.Z) - p.Y;
                 }
                 if (over > 0) b.Water = System.Math.Min(b.Volume, b.Water + 1.7 * System.Math.Pow(over, 1.5) * dt);      // flow over a weir one block wide
                 else if (b.Water > 0) b.Water = System.Math.Max(0, b.Water - 0.05 * dt);                             // the crew bails
                 if (b.Water > 0)
-                    body.AddAmbientForce(new Vec3d(0, -Air.Water * b.Water * G, 0), body.LocalToWorld(new Vec3d(b.Centre.X, (b.Floor + b.Level) * .5, b.Centre.Z)));
+                {
+                    var q = turn.Out(b.Centre.X - com.X, (b.Floor + b.Level) * .5 - com.Y, b.Centre.Z - com.Z); double weight = -Air.Water * b.Water * G;
+                    fy += weight; tx -= q.Z * weight; tz += q.X * weight;
+                }
             }
+            body.AddAmbientForce(new Vec3d(0, fy, 0)); body.AccumulatedTorque.Add(tx, 0, tz);
             return under;
         }
 
@@ -135,49 +151,68 @@ namespace AtlasCore.Physics
         /// a single block gets a drag coefficient of 1.1, a ball 0.24 and a rounded balloon end-on 0.13, close to real tables for this size and speed.</summary>
         static void Drag(SubGridBody body, Sea sea, double dt)
         {
-            Vec3d force = new(), torque = new();
-            var rot = body.RotationQuat; var com = body.LocalCenterOfMass;
-            var v = rot.UnrotateVector(body.LinearVelocity); var w = rot.UnrotateVector(body.AngularVelocity); var wind = rot.UnrotateVector(body.Wind);
-            bool wet = body.SubmergedBlocks > 0;
-            foreach (var s in body.Map.Panels)
+            var turn = body.Turn; var map = body.Map; V3 force = default, torque = default, com = Rope.Of(body.LocalCenterOfMass), at = Rope.Of(body.Position);
+            V3 v = turn.In(Rope.Of(body.LinearVelocity)), w = turn.In(Rope.Of(body.AngularVelocity)), wind = turn.In(Rope.Of(body.Wind));
+            if (body.SubmergedBlocks > 0)
             {
-                double rx = s.X - com.X, ry = s.Y - com.Y, rz = s.Z - com.Z, rho = body.AirDensity, cf = .006;
-                double ux = v.X + w.Y * rz - w.Z * ry, uy = v.Y + w.Z * rx - w.X * rz, uz = v.Z + w.X * ry - w.Y * rx;
-                bool inWater = false;
-                if (wet)
+                foreach (var s in map.Panels)
                 {
-                    var p = body.LocalToWorld(new Vec3d(s.X, s.Y, s.Z));
-                    if (sea.At(p.X, p.Z) > p.Y) { inWater = true; rho = Air.Water; cf = .004; }
+                    double rx = s.X - com.X, ry = s.Y - com.Y, rz = s.Z - com.Z, rho = body.AirDensity, cf = .006;
+                    double ux = v.X + w.Y * rz - w.Z * ry, uy = v.Y + w.Z * rx - w.X * rz, uz = v.Z + w.X * ry - w.Y * rx;
+                    var p = at + turn.Out(rx, ry, rz);
+                    if (sea.At(p.X, p.Z) > p.Y) { rho = Air.Water; cf = .004; } else { ux -= wind.X; uy -= wind.Y; uz -= wind.Z; }
+                    double speed = System.Math.Sqrt(ux * ux + uy * uy + uz * uz);
+                    if (speed < 1e-6) continue;
+                    // Air and water are never quite still: half a block per second of eddies keeps small swings from going on for ever.
+                    double q = .5 * rho * speed * (speed + .5), n = (ux * s.Nx + uy * s.Ny + uz * s.Nz) / speed;
+                    double n2 = n * n, press = -q * .55 * n * n2 * n2 * n2 * s.Area, rub = -q * cf * s.Area / speed;
+                    var f = new V3(press * s.Nx + rub * ux, press * s.Ny + rub * uy, press * s.Nz + rub * uz); force += f; torque += new V3(rx, ry, rz).Cross(f);
                 }
-                if (!inWater) { ux -= wind.X; uy -= wind.Y; uz -= wind.Z; }
-                double speed = System.Math.Sqrt(ux * ux + uy * uy + uz * uz);
-                if (speed < 1e-6) continue;
-                // Air and water are never quite still: half a block per second of eddies keeps small swings from going on for ever.
-                double q = .5 * rho * speed * (speed + .5), n = (ux * s.Nx + uy * s.Ny + uz * s.Nz) / speed;
-                double n2 = n * n, press = -q * .55 * n * n2 * n2 * n2 * s.Area, rub = -q * cf * s.Area / speed;
-                double fx = press * s.Nx + rub * ux, fy = press * s.Ny + rub * uy, fz = press * s.Nz + rub * uz;
-                force.X += fx; force.Y += fy; force.Z += fz;
-                torque.X += ry * fz - rz * fy; torque.Y += rz * fx - rx * fz; torque.Z += rx * fy - ry * fx;
+                for (int i = 0; i < map.SlimCount; i++)              // masts, ropes, rails and wheels
+                {
+                    double rx = map.Slim[0][i] - com.X, ry = map.Slim[1][i] - com.Y, rz = map.Slim[2][i] - com.Z; var p = at + turn.Out(rx, ry, rz); bool inWater = sea.At(p.X, p.Z) > p.Y;
+                    double ux = v.X + w.Y * rz - w.Z * ry, uy = v.Y + w.Z * rx - w.X * rz, uz = v.Z + w.X * ry - w.Y * rx;
+                    if (!inWater) { ux -= wind.X; uy -= wind.Y; uz -= wind.Z; }
+                    double k = -.5 * (inWater ? Air.Water : body.AirDensity) * map.Slim[3][i] * .5 * (System.Math.Sqrt(ux * ux + uy * uy + uz * uz) + .5);
+                    var f = new V3(k * ux, k * uy, k * uz); force += f; torque += new V3(rx, ry, rz).Cross(f);
+                }
             }
-            foreach (var c in body.Solids())                  // masts, ropes, rails and wheels
-            {
-                if (c.Tight || body.Map.BasinAt(c.X, c.Y, c.Z) != null) continue;                 // what stands down in the hull is out of the wind
-                var p = body.LocalToWorld(new Vec3d(c.X + .5, c.Y + .5, c.Z + .5));
-                bool inWater = wet && sea.At(p.X, p.Z) > p.Y;
-                double rx = c.X + .5 - com.X, ry = c.Y + .5 - com.Y, rz = c.Z + .5 - com.Z, rho = inWater ? Air.Water : body.AirDensity;
-                double ux = v.X + w.Y * rz - w.Z * ry, uy = v.Y + w.Z * rx - w.X * rz, uz = v.Z + w.X * ry - w.Y * rx;
-                if (!inWater) { ux -= wind.X; uy -= wind.Y; uz -= wind.Z; }
-                double k = -.5 * rho * System.Math.Pow(c.Fill, 2.0 / 3.0) * .5 * (System.Math.Sqrt(ux * ux + uy * uy + uz * uz) + .5);
-                double fx = k * ux, fy = k * uy, fz = k * uz;
-                force.X += fx; force.Y += fy; force.Z += fz;
-                torque.X += ry * fz - rz * fy; torque.Y += rz * fx - rx * fz; torque.Z += rx * fy - ry * fx;
-            }
-            // Drag can stop a body within one step, never throw it back.
-            double most = body.Mass * System.Math.Max(v.Length(), .05) / dt, f1 = force.Length();
+            else Airflow(map, v - wind, w, com, body.AirDensity, ref force, ref torque);
+            // Drag can bring a body to the speed of the air within one step, never beyond it.
+            double most = body.Moves * System.Math.Max(System.Math.Max(v.Length, (v - wind).Length), .05) / dt, f1 = force.Length;
             if (f1 > .5 * most) { force *= .5 * most / f1; torque *= .5 * most / f1; }
-            body.Drag = rot.RotateVector(force);
+            body.Drag = Rope.Of(turn.Out(force));
             body.AddAmbientForce(body.Drag);
-            body.AccumulatedTorque.Add(rot.RotateVector(torque));
+            body.AccumulatedTorque.Add(Rope.Of(turn.Out(torque)));
+        }
+
+        /// <summary>The same sums for something that is all in the air, several panels at once.</summary>
+        static void Airflow(HullMap map, V3 flow, V3 w, V3 com, double rho, ref V3 force, ref V3 torque)
+        {
+            Vector<double> vx = new(flow.X), vy = new(flow.Y), vz = new(flow.Z), wx = new(w.X), wy = new(w.Y), wz = new(w.Z), cx = new(com.X), cy = new(com.Y), cz = new(com.Z), half = new(.5), tiny = new(1e-12);
+            Vector<double> fx = default, fy = default, fz = default, tx = default, ty = default, tz = default; int wide = Vector<double>.Count;
+            if (map.Sides.Length > 0)
+            {
+                double[] X = map.Sides[0], Y = map.Sides[1], Z = map.Sides[2], NX = map.Sides[3], NY = map.Sides[4], NZ = map.Sides[5], A = map.Sides[6]; Vector<double> push = new(-.5 * rho * .55), slide = new(-.5 * rho * .006);
+                for (int i = 0; i < X.Length; i += wide)
+                {
+                    Vector<double> rx = new Vector<double>(X, i) - cx, ry = new Vector<double>(Y, i) - cy, rz = new Vector<double>(Z, i) - cz, nx = new(NX, i), ny = new(NY, i), nz = new(NZ, i), area = new(A, i);
+                    Vector<double> ux = vx + wy * rz - wz * ry, uy = vy + wz * rx - wx * rz, uz = vz + wx * ry - wy * rx, speed = Vector.SquareRoot(ux * ux + uy * uy + uz * uz + tiny), n = (ux * nx + uy * ny + uz * nz) / speed, n2 = n * n;
+                    Vector<double> press = push * speed * (speed + half) * n * n2 * n2 * n2 * area, rub = slide * (speed + half) * area, gx = press * nx + rub * ux, gy = press * ny + rub * uy, gz = press * nz + rub * uz;
+                    fx += gx; fy += gy; fz += gz; tx += ry * gz - rz * gy; ty += rz * gx - rx * gz; tz += rx * gy - ry * gx;
+                }
+            }
+            if (map.Slim.Length > 0)
+            {
+                double[] X = map.Slim[0], Y = map.Slim[1], Z = map.Slim[2], S = map.Slim[3]; var thin = new Vector<double>(-.25 * rho);
+                for (int i = 0; i < X.Length; i += wide)
+                {
+                    Vector<double> rx = new Vector<double>(X, i) - cx, ry = new Vector<double>(Y, i) - cy, rz = new Vector<double>(Z, i) - cz;
+                    Vector<double> ux = vx + wy * rz - wz * ry, uy = vy + wz * rx - wx * rz, uz = vz + wx * ry - wy * rx, k = thin * new Vector<double>(S, i) * (Vector.SquareRoot(ux * ux + uy * uy + uz * uz) + half), gx = k * ux, gy = k * uy, gz = k * uz;
+                    fx += gx; fy += gy; fz += gz; tx += ry * gz - rz * gy; ty += rz * gx - rx * gz; tz += rx * gy - ry * gx;
+                }
+            }
+            force += new V3(Vector.Sum(fx), Vector.Sum(fy), Vector.Sum(fz)); torque += new V3(Vector.Sum(tx), Vector.Sum(ty), Vector.Sum(tz));
         }
     }
 }

@@ -10,7 +10,8 @@
   "blockmaterial": "Wood",
   "materialDensity": 850,
   "resistance": 2.0,
-  "creativeinventory": { "general": ["*"], "atlasphysics": ["*"] },
+  "creativeinventory": {},
+  "attributes": { "handbook": { "exclude": true } },
   "sounds": {
     "place": "game:block/planks",
     "hit": "game:block/planks",

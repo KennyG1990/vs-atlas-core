@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
+using Vintagestory.API.Common.Entities;
 using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 
@@ -14,7 +15,9 @@ namespace AtlasCore.Api
         PrismaticSlider = 2,
         WheelSuspension = 3,
         RopeTether = 4,
-        WeldDock = 5
+        WeldDock = 5,
+        /// <summary>Body A turns about a line fixed in the world and can do nothing else: a drawbridge, a hatch, the jib of a crane. The line goes through LocalAnchorB along LocalAxisB in the world, and through LocalAnchorA along LocalAxisA in the body. MinLimit and MaxLimit bound the angle in radians when the second is greater. Exact, and cheaper than a free body.</summary>
+        Axle = 6
     }
 
     public readonly record struct AtlasQuatD(double X, double Y, double Z, double W);
@@ -48,6 +51,86 @@ namespace AtlasCore.Api
         public long TargetEntityId { get; init; }
         public double CurrentAngleRad { get; set; }
         public double LastStrain { get; set; }
+        /// <summary>Axles: how fast the outermost part was when it ran into something, in blocks a second. It stays until somebody has made the noise and puts it back to 0.</summary>
+        public double Struck { get; set; }
+    }
+
+    /// <summary>How people get up and down it.</summary>
+    public enum RopeGrip { None, Rope, Ladder }
+
+    /// <summary>What a rope is made of. The physics follow from these numbers alone.</summary>
+    public sealed class RopeSpec
+    {
+        /// <summary>The name its mod knows it by, "flax" for example.</summary>
+        public string Kind { get; set; } = "";
+        /// <summary>A texture, like game:block/cloth/reedrope.</summary>
+        public string Texture { get; set; } = "game:block/cloth/reedrope";
+        public double Thickness { get; set; } = .07;
+        public double KgPerBlock { get; set; } = .5;
+        /// <summary>The pull it breaks at, in newtons. A ton hangs with 9,810.</summary>
+        public double Breaks { get; set; } = 40000;
+        /// <summary>How much longer it is just before it breaks: .08 is eight percent.</summary>
+        public double Stretch { get; set; } = .08;
+        public RopeGrip Grip { get; set; } = RopeGrip.Rope;
+        /// <summary>A short stay that is always tight. It costs next to nothing, but it does not bend round things.</summary>
+        public bool Straight { get; set; }
+        /// <summary>Drawn as links instead of a round line. The texture shows two of them, one above the other.</summary>
+        public bool Chain { get; set; }
+    }
+
+    /// <summary>A drum at end B of a rope, with the spare rope on it. It holds, lets rope run out, or winds it in.</summary>
+    public sealed class RopeDrive
+    {
+        /// <summary>The pull it takes to turn it, in newtons. Little for a loose drum. For a brake as much as the brake holds: with more it slips, softly.</summary>
+        public double Holds { get; init; } = 60;
+        /// <summary>Never lets rope out faster than this, in blocks a second. Nothing: a ratchet.</summary>
+        public double OutAtMost { get; init; } = 60;
+        /// <summary>Winds in: how hard in newtons, how fast at most, and what both together may come to in watts.</summary>
+        public double Pulls { get; init; }
+        public double InAtMost { get; init; }
+        public double Power { get; init; } = 1e9;
+    }
+
+    public enum RopeTie { Loose, World, Body, Hand }
+
+    /// <summary>What an end of a rope is tied to: nothing, a block in the world, a block of a body, or somebody's hand.</summary>
+    public sealed class RopeEnd
+    {
+        public RopeTie Tie { get; private init; }
+        public Guid BodyId { get; private init; }
+        public long EntityId { get; private init; }
+        /// <summary>The knot, in the world or in the body's own space.</summary>
+        public Vec3d At { get; private init; } = new();
+        /// <summary>The block it is tied round. When that is gone, so is the knot.</summary>
+        public BlockPos Cell { get; private init; }
+        /// <summary>Which way a ladder tied here faces, in radians, in the space its knot is measured in.</summary>
+        public float Facing { get; set; }
+
+        public static RopeEnd Loose() => new();
+        public static RopeEnd ToWorld(Vec3d at, BlockPos block) => new() { Tie = RopeTie.World, At = at.Clone(), Cell = block?.Copy() };
+        public static RopeEnd ToBody(Guid body, Vec3d local, BlockPos cell) => new() { Tie = RopeTie.Body, BodyId = body, At = local.Clone(), Cell = cell?.Copy() };
+        public static RopeEnd InHand(long entity) => new() { Tie = RopeTie.Hand, EntityId = entity };
+    }
+
+    public interface IRope
+    {
+        Guid Id { get; }
+        RopeSpec Spec { get; }
+        RopeEnd A { get; }
+        RopeEnd B { get; }
+        /// <summary>How much of it is out, and how much there is. The rest lies coiled at end B.</summary>
+        double Length { get; }
+        double Full { get; }
+        /// <summary>The hardest pull anywhere in it, in newtons, and as a share of what it bears.</summary>
+        double Tension { get; }
+        double Strain { get; }
+        /// <summary>Server only: how fast rope runs off the drum at end B, in blocks a second. Less than nothing while it is wound in.</summary>
+        double Running { get; }
+        Vec3d PointAt(double along);
+        /// <summary>The point nearest to a line of sight: how far along the rope, how far along the line, and how far beside it.</summary>
+        bool Nearest(Vec3d eye, Vec3d look, double reach, out double along, out double away, out double beside);
+        /// <summary>Something the mod that owns the rope wants to remember about it.</summary>
+        string Note { get; set; }
     }
 
     public sealed class SubGridRaycastHit
@@ -67,14 +150,22 @@ namespace AtlasCore.Api
         AtlasQuatD Rotation { get; }
         Vec3d LinearVelocity { get; set; }
         Vec3d AngularVelocity { get; set; }
+        /// <summary>What its blocks weigh.</summary>
         double Mass { get; }
+        /// <summary>What a push has to get going: its blocks, and the air in and around its balloons, which weighs nothing but moves along.</summary>
+        double Moves { get; }
+        /// <summary>How hard it is to turn about its own three axes, in kg m2, balloon air included.</summary>
+        Vec3d Inertia { get; }
+        /// <summary>The middle of all that moves, balloon air included. It turns about this.</summary>
         Vec3d LocalCenterOfMass { get; }
+        /// <summary>The middle of what its blocks weigh.</summary>
+        Vec3d WeightAt { get; }
         bool IsSleeping { get; }
         /// <summary>How many of its blocks' worth of space is under water right now.</summary>
         double SubmergedBlocks { get; }
         /// <summary>The cloth bags aboard that can hold hot air.</summary>
         IReadOnlyList<IGasBag> Bags { get; }
-        /// <summary>How hard the air around it pushes, in kg per block (see Air.Thickness), how warm it is and where it is going.</summary>
+        /// <summary>How hard the air around it pushes, in kg per block (1.2 at sea level), how warm it is and where it is going.</summary>
         double AirDensity { get; }
         double OutsideCelsius { get; }
         Vec3d Wind { get; }
@@ -127,6 +218,8 @@ namespace AtlasCore.Api
         double JoulesPerDegree { get; }
         /// <summary>What goes out through the cloth.</summary>
         double LossWatts { get; }
+        /// <summary>And what goes out for each degree it is warmer than the air around.</summary>
+        double LossPerDegree { get; }
         void AddHeat(double joules);
         void Vent(double share);
     }
@@ -206,6 +299,17 @@ namespace AtlasCore.Api
         /// This says which body that is and which of its cells.
         /// </summary>
         bool TryFindAboard(BlockPos pos, out ISubGridBody body, out BlockPos cell);
+        /// <summary>
+        /// Where somebody is in the world. While a click on a ship's block is being dealt with, their own position is a place among the ship's blocks: there use this. At any other time it is simply their position.
+        /// </summary>
+        EntityPos PosInWorld(Entity entity);
+        /// <summary>Server only: the body an animal, a person or a thing is standing on, or null.</summary>
+        ISubGridBody Aboard(Entity entity);
+        /// <summary>
+        /// Server only: the way from where somebody stands to a place on the same body, both in the body's own space, over decks and stairs, up ladders if they can climb, and through doors if they open them.
+        /// Null: there is none. Whoever walks with the game's own path finder needs no call at all: send them to a place in the world, and aboard they take this way.
+        /// </summary>
+        IReadOnlyList<Vec3d> FindWayAboard(EntityAgent who, Vec3d localGoal);
         /// <summary>The other way round: where the block of this cell stands, to ask the game's block accessor about it. Null while the body has no such place yet.</summary>
         BlockPos LivePos(Guid bodyId, int x, int y, int z);
         IReadOnlyList<ISubGridBody> GetAllBodies();
@@ -215,6 +319,10 @@ namespace AtlasCore.Api
         bool TryScanBuild(BlockPos seedPos, int maxRadius, out List<BlockPos> blocks, out string error);
         /// <summary>Assembles the whole connected build, or takes nothing and explains why.</summary>
         bool TryAssembleFromWorld(string name, BlockPos seedPos, int maxRadius, out ISubGridBody body, out string error);
+        /// <summary>Server only. Makes one body of exactly these blocks. The first one becomes its cell 0 0 0. Ropes that were tied to them are tied to the body. Null when there is nothing.</summary>
+        ISubGridBody Assemble(string name, IReadOnlyList<BlockPos> blocks);
+        /// <summary>Server only, the other way round: a body that lies exactly as it was built, turned by nothing, becomes blocks of the world again, with all they hold and the ropes tied to them. False, and nothing happens, when it lies differently or something is in the way.</summary>
+        bool SetDown(Guid id);
         bool RemoveBody(Guid id);
 
         /// <summary>Client only. Works out what these blocks, which still stand in the world, would be as a body: its bags, its weight. Nothing is shown and nothing changes.</summary>
@@ -226,6 +334,37 @@ namespace AtlasCore.Api
         bool RemoveJoint(Guid jointId);
         IReadOnlyList<JointHandle> GetAllJoints();
         JointHandle GetJoint(Guid jointId);
+
+        /// <summary>A rope from one end to the other. Both sides: on the server they are worked out, on the client they are what is on screen.</summary>
+        IReadOnlyCollection<IRope> Ropes { get; }
+        IRope GetRope(Guid id);
+        /// <summary>Server only. Without points it lies straight between its ends.</summary>
+        IRope AddRope(RopeSpec spec, RopeEnd a, RopeEnd b, double length, double full, IReadOnlyList<Vec3d> points = null);
+        void RemoveRope(Guid id);
+        /// <summary>Ties an end to something else, or lets it go. The rest of the rope stays as it is.</summary>
+        void TieRope(Guid id, bool endB, RopeEnd to);
+        void SetRopeLength(Guid id, double length, double full);
+        /// <summary>Server only. Puts a drum at end B, or changes how it is held and turned. It lasts until the server stops: whoever owns the drum says it again. Null makes it an ordinary knot, which never gives.</summary>
+        void DriveRope(Guid id, RopeDrive drive);
+        /// <summary>Server only. Cuts it at a place along it, lying, hanging or under load. The first one is the rope there was, the second one is new and has its end B, with whatever lay coiled there. Null when a side would be shorter than half a block.</summary>
+        IRope[] PartRope(Guid id, double along);
+        /// <summary>Calls end A end B and the other way round. Nothing moves.</summary>
+        void TurnRope(Guid id);
+        /// <summary>A body becomes blocks of the world: ties its ropes to those instead.</summary>
+        void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block);
+        /// <summary>Gives the rope a swing: the speed at end B, less and less towards end A.</summary>
+        void ThrowRope(Guid id, Vec3d speed);
+        /// <summary>Who hangs on ropes, on either side.</summary>
+        bool IsOnRope(long entityId);
+        /// <summary>Client only: this player takes hold of a rope, or lets go. While they hold on they climb with the walking keys, swing with left and right, slide with sneak and let go with jump.</summary>
+        bool GrabRope(Guid id, double along);
+        void LetGoOfRope();
+        /// <summary>Client only: the rope this player hangs on.</summary>
+        IRope Climbing { get; }
+        /// <summary>Server only. A rope has broken in two. The second one is new.</summary>
+        event System.Action<IRope, IRope> RopeBroke;
+        /// <summary>Server only. An end came off, because its block, its ship or the hand that held it is gone. True means end B.</summary>
+        event System.Action<IRope, bool> RopeCameOff;
 
         void RegisterForceProvider(IForceProvider provider);
         void UnregisterForceProvider(string providerId);

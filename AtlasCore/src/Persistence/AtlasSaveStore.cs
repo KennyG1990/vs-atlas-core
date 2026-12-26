@@ -17,6 +17,7 @@ namespace AtlasCore.Persistence
     {
         [ProtoMember(1)] public List<AtlasBodySnapshotDto> Bodies = new();
         [ProtoMember(2)] public List<AtlasJointDto> Joints = new();
+        [ProtoMember(3)] public List<AtlasRopeDto> Ropes = new();
     }
 
     public static class AtlasSaveStore
@@ -25,20 +26,19 @@ namespace AtlasCore.Persistence
 
         public static AtlasBodySnapshotDto ToSnapshotDto(SubGridBody body)
         {
+            var at = body.LocalToWorld(new Vec3d()); var going = body.VelocityAt(at);
             var dto = new AtlasBodySnapshotDto
             {
                 Id = body.Id.ToString("N"),
                 Name = body.Name,
-                Px = body.Position.X,
-                Py = body.Position.Y,
-                Pz = body.Position.Z,
+                Corner = true, Px = at.X, Py = at.Y, Pz = at.Z,
                 Rx = body.RotationQuat.X,
                 Ry = body.RotationQuat.Y,
                 Rz = body.RotationQuat.Z,
                 Rw = body.RotationQuat.W,
-                Vx = body.LinearVelocity.X,
-                Vy = body.LinearVelocity.Y,
-                Vz = body.LinearVelocity.Z,
+                Vx = going.X,
+                Vy = going.Y,
+                Vz = going.Z,
                 Ax = body.AngularVelocity.X,
                 Ay = body.AngularVelocity.Y,
                 Az = body.AngularVelocity.Z,
@@ -46,19 +46,15 @@ namespace AtlasCore.Persistence
                 Sleeping = body.IsSleeping,
                 Berth = body.Berth
             };
-            foreach (var c in body.SnapshotCells())
-            {
-                dto.Voxels.Add(new AtlasVoxelDto
-                {
-                    X = c.X, Y = c.Y, Z = c.Z,
-                    BlockCode = c.BlockCode,
-                    BlockEntityNbt = c.BlockEntityNbt
-                });
-            }
+            var cells = body.SnapshotCells(); var plain = new List<(int, int, int, string)>(cells.Count);
+            foreach (var c in cells)
+                if (c.BlockEntityNbt == null && c.BlockCode != null) plain.Add((c.X, c.Y, c.Z, c.BlockCode));
+                else dto.Voxels.Add(new AtlasVoxelDto { X = c.X, Y = c.Y, Z = c.Z, BlockCode = c.BlockCode, BlockEntityNbt = c.BlockEntityNbt });
+            dto.Pack(plain);
             foreach (var kv in body.Tags)
                 dto.Tags.Add(new AtlasTagDto { Key = kv.Key, Value = kv.Value });
-            dto.BagCelsius = body.BagCelsius;
-            dto.BasinWater = body.Map.Basins.ConvertAll(b => b.Water).ToArray();
+            // A ship that has only just come into being has neither heat in its bag nor water in its hull. Everybody can work out its shape for themselves.
+            if (body.Drawn) { dto.BagCelsius = body.BagCelsius; dto.BasinWater = body.Map.Basins.ConvertAll(b => b.Water).ToArray(); }
             dto.Signals = body.CopySignals();
             return dto;
         }
@@ -75,8 +71,7 @@ namespace AtlasCore.Persistence
                 IsAnchored = dto.Anchored,
                 IsSleeping = dto.Sleeping
             };
-            foreach (var v in dto.Voxels)
-                body.SetBlock(v.X, v.Y, v.Z, v.BlockCode, v.BlockEntityNbt);
+            body.SetBlocks(dto.Blocks());
             foreach (var t in dto.Tags)
                 body.SetTag(t.Key, t.Value);
             if (dto.Signals != null) foreach (var (k, v) in dto.Signals) body.SetSignal(k, v);
@@ -84,7 +79,13 @@ namespace AtlasCore.Persistence
             if (dto.BasinWater != null)
                 for (int i = 0; i < System.Math.Min(dto.BasinWater.Length, body.Map.Basins.Count); i++) body.Map.Basins[i].Water = dto.BasinWater[i];
             // The centre of mass is only known once every block is in, and it is what Position stands for.
-            body.Position = new Vec3d(dto.Px, dto.Py, dto.Pz);
+            if (dto.Corner)
+            {
+                if (world?.Side == EnumAppSide.Server) body.TakeAir();
+                body.Position = new Vec3d(dto.Px, dto.Py, dto.Pz); body.Position = body.LocalToWorld(body.LocalCenterOfMass + body.LocalCenterOfMass);          // the corner is there now, so this is the middle
+                body.LinearVelocity = body.LinearVelocity + SubGridBody.Cross(body.AngularVelocity, body.Position - new Vec3d(dto.Px, dto.Py, dto.Pz));
+            }
+            else body.Position = new Vec3d(dto.Px, dto.Py, dto.Pz);
             body.PrevPosition = body.Position.Clone();
             return body;
         }
@@ -134,6 +135,7 @@ namespace AtlasCore.Persistence
                 payload.Bodies.Add(ToSnapshotDto(b));
             foreach (var j in reg.Joints.SnapshotSpecs())
                 payload.Joints.Add(ToJointDto(j));
+            foreach (var r in reg.Ropes.Values) payload.Ropes.Add(r.Pack());
             using var ms = new MemoryStream();
             Serializer.Serialize(ms, payload);
             return ms.ToArray();
@@ -157,6 +159,19 @@ namespace AtlasCore.Persistence
             {
                 var spec = FromJointDto(jDto);
                 reg.Joints.TryAdd(spec, id => reg.Bodies.TryGetValue(id, out var b) ? b : null, out _, out _);
+            }
+            // Putting a body together wakes it. What slept on an axle, held by ropes or by a ledge, sleeps on.
+            foreach (var bDto in payload.Bodies) if (bDto.Sleeping && Guid.TryParse(bDto.Id, out var bid) && reg.Bodies.TryGetValue(bid, out var slept) && slept.Axle != null) slept.IsSleeping = true;
+            foreach (var rDto in payload.Ropes)
+            {
+                if (Rope.Unpack(rDto) is not { } r) continue;
+                // Nobody is there yet to hold on to anything.
+                if (r.A.Tie == RopeTie.Hand) r.A = RopeEnd.Loose();
+                if (r.B.Tie == RopeTie.Hand) r.B = RopeEnd.Loose();
+                // What hung there asleep goes on sleeping, and its ropes with it. Woken, they would jerk a little and let it sink with every restart.
+                bool Sleeps(RopeEnd e) => e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b) && b.Axle != null && b.IsSleeping;
+                r.Line.Asleep = Sleeps(r.A) || Sleeps(r.B);
+                reg.Ropes[r.Id] = r;
             }
         }
     }

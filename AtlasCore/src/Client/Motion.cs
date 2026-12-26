@@ -45,9 +45,12 @@ namespace AtlasCore.Client
         object camera;
         double sendIn, sinceContact; long lastContact; bool saidAboard;
 
-        public Motion(ICoreClientAPI capi, IClientNetworkChannel net)
+        readonly RopeView ropes;
+
+        public Motion(ICoreClientAPI capi, IClientNetworkChannel net, RopeView ropes)
         {
-            (this.capi, this.net) = (capi, net);
+            (this.capi, this.net, this.ropes) = (capi, net, ropes);
+            ropes.Heard = t => { if (t > newest) { newest = t; newestAt = now; } };
             capi.Event.RegisterRenderer(new Early(this), EnumRenderStage.Before, "atlasphysics-motion");
             capi.Event.RegisterRenderer(new Late(this), EnumRenderStage.Before, "atlasphysics-riders");
         }
@@ -116,7 +119,18 @@ namespace AtlasCore.Client
                 CarrySelf(reg, body, was.Position, was.RotationQuat);
                 (body.PrevPosition, body.PrevRotationQuat) = (body.Position, body.RotationQuat);
             }
+            if (!double.IsNaN(play)) ropes.Place(play, dt, MoveSelf);
             TellServer(reg, dt);
+        }
+
+        /// <summary>Puts this player exactly there, in all three places at once.</summary>
+        void MoveSelf(Vec3d to)
+        {
+            var me = capi.World.Player.Entity; var by = to - me.Pos.XYZ;
+            Find();
+            if (physicsFrom != null && me.GetBehavior<EntityBehaviorPlayerPhysics>() is { } phys && physicsFrom.GetValue(phys) is Vec3d p1) p1.Set(to);
+            if (cameraFrom?.GetValue(camera) is Vec3d p2) p2.Add(by);
+            me.Pos.SetPos(to.X, to.Y, to.Z);
         }
 
         void Place(SubGridBody body, Track t)
@@ -247,6 +261,7 @@ namespace AtlasCore.Client
                     e.Pos.SetPos(w.X, w.Y, w.Z);
                 }
             }
+            ropes.PlaceClimbers(play);
         }
 
         public void Dispose() => tracks.Clear();

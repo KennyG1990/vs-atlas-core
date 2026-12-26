@@ -50,6 +50,35 @@ namespace AtlasCore.Net
         [ProtoMember(22)] public Dictionary<string, float> Signals;
         /// <summary>Where its blocks stand while it moves, counted from 1.</summary>
         [ProtoMember(23)] public int Berth;
+        /// <summary>The blocks that hold nothing, which is nearly all of a ship: each kind is named once, and the places follow one another in a few bytes each. Blocks that hold something are in Voxels.</summary>
+        [ProtoMember(24)] public string[] Codes;
+        [ProtoMember(25)] public byte[] Plain;
+        /// <summary>The place given is that of the corner of block 0,0,0. Older saves give the middle of the weight, which moves whenever something about the ship is counted differently.</summary>
+        [ProtoMember(26)] public bool Corner;
+
+        /// <summary>Puts plain blocks away. A place is told by its distance from the one before.</summary>
+        public void Pack(IEnumerable<(int X, int Y, int Z, string Code)> blocks)
+        {
+            var known = new Dictionary<string, int>(); var into = new List<byte>(); int x = 0, y = 0, z = 0, kind = 0;
+            void Put(int v) { uint u = (uint)(v << 1 ^ v >> 31); while (u > 127) { into.Add((byte)(u | 128)); u >>= 7; } into.Add((byte)u); }
+            foreach (var b in blocks)
+            {
+                if (!known.TryGetValue(b.Code, out int k)) known[b.Code] = k = known.Count;
+                Put(b.X - x); Put(b.Y - y); Put(b.Z - z); Put(k - kind); (x, y, z, kind) = (b.X, b.Y, b.Z, k);
+            }
+            if (into.Count == 0) return;
+            Codes = new string[known.Count]; foreach (var (code, k) in known) Codes[k] = code; Plain = into.ToArray();
+        }
+
+        /// <summary>All its blocks, the plain ones and those that hold something.</summary>
+        public IEnumerable<(int X, int Y, int Z, string Code, byte[] Nbt)> Blocks()
+        {
+            foreach (var v in Voxels) yield return (v.X, v.Y, v.Z, v.BlockCode, v.BlockEntityNbt);
+            if (Plain == null || Codes == null) yield break;
+            int at = 0, x = 0, y = 0, z = 0, kind = 0;
+            int Get() { uint u = 0; for (int shift = 0; at < Plain.Length; shift += 7) { byte b = Plain[at++]; u |= (uint)(b & 127) << shift; if (b < 128) break; } return (int)(u >> 1) ^ -(int)(u & 1); }
+            while (at < Plain.Length) { x += Get(); y += Get(); z += Get(); kind += Get(); if (kind >= 0 && kind < Codes.Length) yield return (x, y, z, Codes[kind], null); }
+        }
     }
 
     [ProtoContract]
@@ -126,10 +155,92 @@ namespace AtlasCore.Net
     }
 
     [ProtoContract]
+    public sealed class AtlasRopeEndDto
+    {
+        [ProtoMember(1)] public int Tie;
+        [ProtoMember(2)] public string BodyId;
+        [ProtoMember(3)] public long EntityId;
+        [ProtoMember(4)] public double X;
+        [ProtoMember(5)] public double Y;
+        [ProtoMember(6)] public double Z;
+        [ProtoMember(7)] public int[] Cell;
+        [ProtoMember(8)] public float Facing;
+    }
+
+    [ProtoContract]
+    public sealed class AtlasRopeDto
+    {
+        [ProtoMember(1)] public string Id;
+        [ProtoMember(2)] public string Kind;
+        [ProtoMember(3)] public string Texture;
+        [ProtoMember(4)] public double Thickness;
+        [ProtoMember(5)] public double KgPerBlock;
+        [ProtoMember(6)] public double Breaks;
+        [ProtoMember(7)] public double Stretch;
+        [ProtoMember(8)] public int Grip;
+        [ProtoMember(9)] public bool Straight;
+        [ProtoMember(10)] public double Length;
+        [ProtoMember(11)] public double Full;
+        [ProtoMember(12)] public AtlasRopeEndDto A;
+        [ProtoMember(13)] public AtlasRopeEndDto B;
+        [ProtoMember(14)] public AtlasRopeShapeDto Shape;
+        [ProtoMember(15)] public string Note;
+        [ProtoMember(16)] public bool Chain;
+    }
+
+    /// <summary>Where a rope runs right now, as steps from its first point, in 1/200 of a block.</summary>
+    [ProtoContract]
+    public sealed class AtlasRopeShapeDto
+    {
+        [ProtoMember(1)] public string Id;
+        [ProtoMember(2)] public double X;
+        [ProtoMember(3)] public double Y;
+        [ProtoMember(4)] public double Z;
+        [ProtoMember(5, IsPacked = true, DataFormat = DataFormat.ZigZag)] public int[] Steps;
+        [ProtoMember(6)] public float Tension;
+        [ProtoMember(7)] public List<AtlasClimberDto> Climbers;
+        /// <summary>How much of it is out, while a drum turns.</summary>
+        [ProtoMember(8)] public float Length;
+    }
+
+    /// <summary>Somebody on a rope: how far down it, and on which side of it they hang.</summary>
+    [ProtoContract]
+    public sealed class AtlasClimberDto
+    {
+        [ProtoMember(1)] public long EntityId;
+        [ProtoMember(2)] public float Along;
+        [ProtoMember(3)] public float X;
+        [ProtoMember(4)] public float Z;
+    }
+
+    [ProtoContract]
+    public sealed class AtlasRopesPacket
+    {
+        /// <summary>New ropes, or old ones that are tied differently now.</summary>
+        [ProtoMember(1)] public List<AtlasRopeDto> Ropes;
+        [ProtoMember(2)] public List<string> Gone;
+        [ProtoMember(3)] public List<AtlasRopeShapeDto> Shapes;
+        [ProtoMember(4)] public double Time;
+    }
+
+    /// <summary>A player's own game says where on a rope they are and which way they swing. Without a rope: they have let go.</summary>
+    [ProtoContract]
+    public sealed class AtlasGripPacket
+    {
+        [ProtoMember(1)] public string RopeId;
+        [ProtoMember(2)] public float Along;
+        [ProtoMember(3)] public float X;
+        [ProtoMember(4)] public float Z;
+        [ProtoMember(5)] public float SwayX;
+        [ProtoMember(6)] public float SwayZ;
+    }
+
+    [ProtoContract]
     public sealed class AtlasFullSyncPacket
     {
         [ProtoMember(1)] public List<AtlasBodySnapshotDto> Bodies = new();
         [ProtoMember(2)] public List<AtlasJointDto> Joints = new();
+        [ProtoMember(3)] public List<AtlasRopeDto> Ropes = new();
     }
 
     [ProtoContract]
@@ -175,6 +286,8 @@ namespace AtlasCore.Net
             ch.RegisterMessageType<AtlasBodyRemovePacket>();
             ch.RegisterMessageType<AtlasCellsPacket>();
             ch.RegisterMessageType<AtlasAboardPacket>();
+            ch.RegisterMessageType<AtlasRopesPacket>();
+            ch.RegisterMessageType<AtlasGripPacket>();
         }
     }
 }

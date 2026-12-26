@@ -1,0 +1,703 @@
+using System;
+using System.Collections.Generic;
+
+namespace AtlasCore.Physics
+{
+    /// <summary>Something heavy that ropes pull on: a ship, a balloon, a crate. Lives for one step; the ropes change its speed.</summary>
+    internal sealed class RopeWeight
+    {
+        /// <summary>One over its mass; nothing for what cannot be moved, or hangs on an axle and can only turn.</summary>
+        public double Give;
+        public bool Moves;
+        /// <summary>One over its inertia, in the world's directions: xx yy zz xy xz yz.</summary>
+        public double[] Turn = new double[6];
+        public V3 V, W;                  // speed and spin
+        public V3 PushV, PushW;          // what everything else adds to them during this step
+        public V3 Went, Turned;          // since the step began
+        public V3 Spun(V3 t) => new(Turn[0] * t.X + Turn[3] * t.Y + Turn[4] * t.Z, Turn[3] * t.X + Turn[1] * t.Y + Turn[5] * t.Z, Turn[4] * t.X + Turn[5] * t.Y + Turn[2] * t.Z);
+    }
+
+    /// <summary>What one end of a rope is tied to. Without a weight it is a fixed point, or a hand that moves as it likes.</summary>
+    internal sealed class RopeHold
+    {
+        public RopeWeight On;
+        public V3 From, Arm, Speed;      // where it is when the step begins, how far from the weight's middle, and how fast when there is no weight
+        public V3 At(double t) => On == null ? From + Speed * t : From + On.Went + On.Turned.Cross(Arm);
+        public V3 V => On == null ? Speed : On.V + On.W.Cross(Arm);
+        /// <summary>How fast this end gives way to a push of one newton second.</summary>
+        public double Give(V3 n) => On == null || !On.Moves ? 0 : On.Give + On.Spun(Arm.Cross(n)).Cross(Arm).Dot(n);
+        public void Push(V3 p) { if (On == null || !On.Moves) return; On.V += p * On.Give; On.W += On.Spun(Arm.Cross(p)); }
+    }
+
+    /// <summary>
+    /// A drum at end B with the rest of the rope on it. No windings are worked out: it is a weight that can only turn, so rope runs out when the pull is stronger than what holds the drum,
+    /// and comes in when somebody turns it hard enough.
+    /// </summary>
+    internal sealed class RopeDrum
+    {
+        /// <summary>Slower than this it is let out by hand. Faster, it runs.</summary>
+        public const double Slow = 5;
+        public double Kg = 10;           // how sluggish it is, as if that much hung on the rope
+        public double Drag = 60;         // newtons it takes to turn it. A brake is a lot of drag: it holds that much, and slips before it breaks anything
+        public double Out = 60;          // never runs out faster than this
+        public double Pull, Speed, Power = double.MaxValue;      // winds in: how strong, how fast at most, and how much of both together
+        public double V;                 // blocks a second, running out
+        public double Felt;              // what has pulled on it lately, in newtons: nobody winds in between two tugs of something too heavy
+        public double Least = .6, Most;  // how much is out at least, and at most
+        /// <summary>Somebody has it in hand, or it has a pawl and never lets anything out again. Then nothing that pulls on the rope moves it: it goes at the pace of whoever turns it, or it stands.
+        /// Were it loose in between, a heavy load would drag it along by fits and starts, and every tremor of a tight rope would take it one tooth further.</summary>
+        public bool Fast;
+    }
+
+    /// <summary>A solid box, and which of its sides have something solid right behind them (west east down up north south).</summary>
+    internal struct RopeWall { public V3 Min, Max; public int Shut; }
+
+    /// <summary>A hull that a rope may lie against. Its boxes are given in its own directions, counted from its middle, and what the rope presses on them the ship feels.</summary>
+    internal sealed class RopeHull
+    {
+        public object Key; public RopeWeight On; public double Reach;
+        public V3 Middle, X, Y, Z;       // where its middle is when the step begins (or its axle), and which way its own directions look
+        public Action<V3, V3, List<RopeWall>> Solids;
+        public V3 Into(V3 v) { v -= On.Turned.Cross(v); return new V3(v.Dot(X), v.Dot(Y), v.Dot(Z)); }
+        public V3 Back(V3 v) { var u = X * v.X + Y * v.Y + Z * v.Z; return u + On.Turned.Cross(u); }
+        public V3 In(V3 p) => Into(p - Middle - On.Went);
+        public V3 Out(V3 p) => Middle + On.Went + Back(p);
+        public V3 V(V3 p) => On.V + On.W.Cross(p - Middle - On.Went);
+        public void Push(V3 p, V3 at) { if (!On.Moves) return; On.V += p * On.Give; On.W += On.Spun((at - Middle - On.Went).Cross(p)); }
+    }
+
+    /// <summary>
+    /// A rope: a row of small weights that hold each other by the hand. It hangs, swings, lies on the ground, goes over edges and pulls only when it is tight.
+    /// How hard it pulls is worked out for the whole rope at once and exactly, so a light line holds a heavy ship without giving way or shaking,
+    /// and what it stretches is what the material stretches.
+    /// </summary>
+    internal sealed class RopeLine
+    {
+        public const double Thick = .06, Gravity = Air.Gravity;
+        /// <summary>No piece is ever this long. One that is has an end that was moved to somewhere else altogether.</summary>
+        public const double Torn = 12;
+
+        public double Length, KgPerBlock = .5, Breaks = 40000, Stretch = .08;
+        /// <summary>Always tight and short, like a stay between hull and balloon: nothing in between needs working out.</summary>
+        public bool Straight;
+        public RopeHold A, B;
+        /// <summary>Only while end B is tied.</summary>
+        public RopeDrum Drum;
+        bool Turns => Drum != null && B != null && !Straight;
+        /// <summary>The rope at a turning drum moves although the drum stays where it is.</summary>
+        V3 EndV => Turns ? B.V - db[Pieces - 1] * Drum.V : B.V;
+        /// <summary>The hulls that are near enough to touch it in this step.</summary>
+        public IReadOnlyList<RopeHull> Hulls = System.Array.Empty<RopeHull>();
+        public V3[] P, V;
+        public double[] Extra;           // kilograms that hang on each point: a climber, a hook
+        /// <summary>What each piece bears right now, in newtons, evened out over a seventh of a second.</summary>
+        public double[] Load;
+        public double Tension, Rest;
+        public int Tightest;
+        public bool Asleep;
+        V3[] still = System.Array.Empty<V3>();
+
+        double[] push, dl, dr, rhs, mid, off, w; bool[] on; V3[] da, db, seen; int[] mask; double[] age; List<RopeWall>[] walls; bool[] wet; V3[] pressed, all; int[] bite;
+        RopeHull[] hull, lean, bend; List<RopeWall>[] skin; object[] skinOf; double[] skinAge; V3[] skinAt, bendAt;      // of each piece the hull beside it, of each point the one it leans on
+        public int Pieces => P.Length - 1;
+        public double Piece => Length / Pieces;
+
+        public static int PiecesFor(double length, bool straight) => straight ? 1 : System.Math.Clamp((int)System.Math.Ceiling(length / .8), 2, 48);
+
+        public void Lay(V3[] points)
+        {
+            int n = points.Length;
+            P = points; V = new V3[n]; Extra = new double[n]; Load = new double[n - 1];
+            push = new double[n - 1]; rhs = new double[n - 1]; mid = new double[n - 1]; off = new double[n - 1]; dl = new double[n - 1]; dr = new double[n - 1]; on = new bool[n - 1]; da = new V3[n - 1]; db = new V3[n - 1]; seen = new V3[n]; age = new double[n - 1];
+            w = new double[n]; mask = new int[n]; walls = new List<RopeWall>[n - 1]; wet = new bool[n]; pressed = new V3[n]; all = new V3[n]; bite = new int[n];
+            hull = new RopeHull[n - 1]; bend = new RopeHull[n - 1]; bendAt = new V3[n - 1]; lean = new RopeHull[n]; skin = new List<RopeWall>[n - 1]; skinOf = new object[n - 1]; skinAge = new double[n - 1]; skinAt = new V3[(n - 1) * 2];
+            Asleep = false; Rest = 0;
+        }
+
+        /// <summary>Another length, paid out or hauled in at the end nearest to the hands. The rope keeps its shape as far as it can.</summary>
+        public void Resize(double length)
+        {
+            length = System.Math.Max(.5, length);
+            int n = PiecesFor(length, Straight);
+            double old = Length; Length = length; Asleep = false; Rest = 0;
+            if (n == Pieces) return;
+            var (p, v, load) = (P, V, Load);
+            var q = new V3[n + 1]; var u = new V3[n + 1];
+            for (int i = 0; i <= n; i++) { double s = (double)i / n * (p.Length - 1); int k = System.Math.Min((int)s, p.Length - 2); q[i] = p[k] + (p[k + 1] - p[k]) * (s - k); u[i] = v[k] + (v[k + 1] - v[k]) * (s - k); }
+            Lay(q); V = u;
+            for (int i = 0; i < n; i++) Load[i] = load[System.Math.Min(load.Length - 1, i * load.Length / n)];
+        }
+
+        /// <summary>A coil leaves the hand in one piece, in flat loops, and pays out from the side of its knot.</summary>
+        public void Throw(V3 knot, V3 hand, V3 v)
+        {
+            int n = Pieces, lead = System.Math.Clamp((int)System.Math.Ceiling((hand - knot).Length / Piece), 1, n); double flat = System.Math.Sqrt(v.X * v.X + v.Z * v.Z);
+            V3 ahead = flat > .01 ? new V3(v.X / flat, 0, v.Z / flat) : new V3(1, 0, 0), side = new(-ahead.Z, 0, ahead.X), from = hand + new V3(0, .35, 0);
+            for (int i = 0; i <= n; i++)
+            {
+                double k = System.Math.Min(1, (double)i / lead), turn = System.Math.Max(0, i - lead) * .9;
+                P[i] = knot + (from - knot) * k + (i > lead ? ahead * (.3 - .3 * System.Math.Cos(turn)) + side * (.3 * System.Math.Sin(turn)) : new V3());
+                V[i] = v * k;
+            }
+        }
+
+        public V3 PointAt(double along)
+        {
+            double s = System.Math.Clamp(along / Length, 0, 1) * Pieces; int k = System.Math.Min((int)s, Pieces - 1);
+            return P[k] + (P[k + 1] - P[k]) * (s - k);
+        }
+        public V3 SpeedAt(double along)
+        {
+            double s = System.Math.Clamp(along / Length, 0, 1) * Pieces; int k = System.Math.Min((int)s, Pieces - 1);
+            return V[k] + (V[k + 1] - V[k]) * (s - k);
+        }
+        public void Hang(double along, double kg)
+        {
+            double s = System.Math.Clamp(along / Length, 0, 1) * Pieces; int k = System.Math.Min((int)s, Pieces - 1);
+            Extra[k] += kg * (1 - (s - k)); Extra[k + 1] += kg * (s - k);
+            Asleep = false; Rest = 0;
+        }
+
+        /// <summary>How finely a step has to be cut for this rope: the tighter and lighter, the faster it hums.</summary>
+        public int Cuts(double dt)
+        {
+            if (Straight) return 2;                     // a stay does not swing by itself, so there is nothing fast to follow
+            double most = System.Math.Max(100, jerk); foreach (double l in Load) most = System.Math.Max(most, l);
+            return System.Math.Clamp((int)System.Math.Ceiling(dt / System.Math.Sqrt(.5 * KgPerBlock * Piece * Piece / most)), 4, 30);
+        }
+
+        // ------------------------------------------------------------------ one step
+
+        double jerk;                     // the hardest pull of the last step
+        internal double Hardest => jerk;
+        double[] kg = System.Array.Empty<double>();
+
+        public void Begin(Action<V3, V3, List<RopeWall>> solids, Func<V3, bool> water, double dt)
+        {
+            jerk = 0; if (kg.Length < P.Length) kg = new double[P.Length];
+            for (int i = 0; i < P.Length; i++)
+            {
+                kg[i] = (KgPerBlock * Piece * (i == 0 || i == Pieces ? .5 : 1) + Extra[i]); w[i] = 1 / kg[i];
+                if (Straight || i == 0 && A != null || i == Pieces && B != null) continue;
+                wet[i] = water != null && water(P[i]);
+            }
+            if (!Straight) for (int i = 0; i < Pieces; i++) Beside(i, dt);
+            if (Straight || solids == null) return;
+            // What is solid around a piece is asked again only when it has moved on or a while has passed.
+            for (int i = 0; i < Pieces; i++)
+            {
+                const double room = .3;
+                double gone = System.Math.Max((P[i] - seen[i]).Length + V[i].Length * dt, (P[i + 1] - seen[i + 1]).Length + V[i + 1].Length * dt);
+                if (walls[i] != null && gone < room && (age[i] -= dt) > 0) continue;
+                (walls[i] ??= new List<RopeWall>()).Clear(); age[i] = .5 + i % 7 * .05;
+                V3 a = P[i], b = P[i + 1]; if ((a - b).Length > Torn) continue;             // asking for every block along the way would take for ever
+                double far = room + .1 + System.Math.Max(V[i].Length, V[i + 1].Length) * dt;
+                solids(new V3(System.Math.Min(a.X, b.X) - far, System.Math.Min(a.Y, b.Y) - far, System.Math.Min(a.Z, b.Z) - far), new V3(System.Math.Max(a.X, b.X) + far, System.Math.Max(a.Y, b.Y) + far, System.Math.Max(a.Z, b.Z) + far), walls[i]);
+            }
+            for (int i = 0; i < Pieces; i++) { seen[i] = P[i]; }
+            seen[Pieces] = P[Pieces];
+        }
+
+        /// <summary>The blocks around it have just changed: it looks again before it moves on. Else it falls through what has only now become solid.</summary>
+        public void Forget() { for (int i = 0; i < Pieces; i++) age[i] = 0; }
+
+        /// <summary>Which hull a piece is beside, and what of it is near.</summary>
+        void Beside(int i, double dt)
+        {
+            const double room = .3; hull[i] = null; V3 a = P[i], b = P[i + 1]; var near = skin[i] ??= new List<RopeWall>();
+            if (Hulls.Count == 0 || (a - b).Length > Torn) { near.Clear(); skinOf[i] = null; return; }
+            foreach (var h in Hulls)
+            {
+                if (!ReferenceEquals(h.Key, skinOf[i]) && !h.Key.Equals(skinOf[i])) continue;
+                V3 u = h.In(a), v = h.In(b);
+                double gone = System.Math.Max((u - skinAt[i * 2]).Length + (V[i] - h.V(a)).Length * dt, (v - skinAt[i * 2 + 1]).Length + (V[i + 1] - h.V(b)).Length * dt);
+                if (gone < room && (skinAge[i] -= dt) > 0) { hull[i] = h; return; }
+            }
+            near.Clear(); skinOf[i] = null;
+            foreach (var h in Hulls)
+            {
+                V3 u = h.In(a), v = h.In(b); if (u.Length > h.Reach + 2 && v.Length > h.Reach + 2) continue;
+                double far = room + .1 + System.Math.Max((V[i] - h.V(a)).Length, (V[i + 1] - h.V(b)).Length) * dt;
+                h.Solids(new V3(System.Math.Min(u.X, v.X) - far, System.Math.Min(u.Y, v.Y) - far, System.Math.Min(u.Z, v.Z) - far), new V3(System.Math.Max(u.X, v.X) + far, System.Math.Max(u.Y, v.Y) + far, System.Math.Max(u.Z, v.Z) + far), near);
+                if (near.Count == 0) continue;
+                (hull[i], skinOf[i], skinAge[i], skinAt[i * 2], skinAt[i * 2 + 1]) = (h, h.Key, .5 + i % 7 * .05, u, v); return;
+            }
+        }
+
+        public void Fall(double h, V3 wind)
+        {
+            if (Turns && (Drum.Fast = Drum.Out <= RopeDrum.Slow)) Pace(h);
+            for (int i = 0; i < P.Length; i++)
+            {
+                if (i == 0 && A != null || i == Pieces && B != null) continue;
+                // A jerk makes a light rope hum faster than a step can follow. For that moment its points get as sluggish as they have to be, or the rope would shake itself to pieces.
+                double pull = System.Math.Max(i > 0 ? System.Math.Max(push[i - 1] / h, Load[i - 1]) : 0, i < Pieces ? System.Math.Max(push[i] / h, Load[i]) : 0);
+                w[i] = 1 / System.Math.Max(kg[i], 1.5 * pull * h * h / Piece);
+                V[i].Y -= Gravity * h * (wet[i] ? .15 : 1);
+                // The air that carries ships is hundreds of times too thick for people and ropes, who weigh what they really weigh. They feel an ordinary one.
+                // A coil in flight goes through it as one lump: what lies in loops is in each other's lee.
+                int from = System.Math.Max(0, i - 3), to = System.Math.Min(Pieces, i + 3); double open = System.Math.Clamp((P[to] - P[from]).Length / ((to - from) * Piece), .15, 1);
+                var u = wet[i] ? V[i] : V[i] - wind; double k = (wet[i] ? 5.0 : .08 * open + .3 * Extra[i] / 80) * Piece * u.Length / kg[i];
+                V[i] -= u * (1 - 1 / (1 + h * (k + .05)));
+            }
+            // Fibres rub on each other, and that calms the small waves.
+            for (int i = 1; i < Pieces; i++) V[i] += (V[i - 1] * .5 + V[i + 1] * .5 - V[i]) * System.Math.Min(.4, h * 3);
+            // A rope is no thread. It does not fold flat, it falls in loops.
+            double l0 = Piece;
+            for (int far = 1; far <= 2; far++)
+                for (int i = 0; i + far <= Pieces; i++)
+                {
+                    var d = P[i + far] - P[i]; double len = d.Length, room = l0 * (far == 1 ? .8 : 1.1);
+                    if (len >= room) continue;
+                    double turn = i * .9;                       // lying right on top of itself it gives way round a circle
+                    d = len > .05 * l0 ? d * (1 / len) : new V3(System.Math.Cos(turn), .05, System.Math.Sin(turn));
+                    double shove = System.Math.Min(4, (room - len) * 60 * h), a = w[i], b = w[i + far], all = a + b;
+                    if (i > 0 || A == null) V[i] -= d * (shove * a / all);
+                    if (i + far < Pieces || B == null) V[i + far] += d * (shove * b / all);
+                }
+            known = false;
+        }
+        bool known;
+
+        /// <summary>How hard every piece has to pull so that none gets longer than its load allows. All pieces at once: what one does, the next one feels.</summary>
+        public void Pull(double h, double t)
+        {
+            int n = Pieces; double l0 = Piece, stiff = Breaks / (Stretch * l0), damp = stiff * .08, soft = 1 / (h * (stiff * h + damp));
+            if (!known)
+            {
+                // First time in this slice: where everything is, and what it touches.
+                known = true;
+                if (A != null) { P[0] = A.At(t); V[0] = A.V; }
+                if (B != null) { P[n] = B.At(t); V[n] = B.V; }
+                for (int i = 0; i < n; i++)
+                {
+                    var d = P[i + 1] - P[i]; double len = d.Length;
+                    da[i] = db[i] = len > 1e-9 ? d * (1 / len) : new V3(0, -1, 0);
+                    V3 one = P[i], two = P[i + 1]; if (walls[i] is { Count: > 0 }) { if (i == 0 && A != null) one = Clear(one, two, walls[i]); if (i == n - 1 && B != null) two = Clear(two, one, walls[i]); }
+                    if (walls[i] is { Count: > 0 } && Edge(one, two, walls[i], out var edge, out var leaves))
+                    {
+                        // Round an edge it runs as over a pulley: each side pulls towards the edge.
+                        V3 d1 = edge - one, d2 = two - leaves; double l1 = d1.Length, l2 = d2.Length;
+                        if (l1 > .01 && l2 > .01) { len = l1 + (leaves - edge).Length + l2; da[i] = d1 * (1 / l1); db[i] = d2 * (1 / l2); }
+                    }
+                    bend[i] = null;
+                    if (hull[i] is { } ship)
+                    {
+                        V3 p = ship.In(P[i]), q = ship.In(P[i + 1]); if (i == 0 && A != null) p = Clear(p, q, skin[i]); if (i == n - 1 && B != null) q = Clear(q, p, skin[i]);
+                        if (Edge(p, q, skin[i], out var rail, out var off))
+                        {
+                            // The same round the edge of a ship, only that the ship gives way: it feels what the rope presses on it.
+                            V3 d1 = rail - p, d2 = q - off; double l1 = d1.Length, l2 = d2.Length;
+                            if (l1 > .01 && l2 > .01) { len = l1 + (off - rail).Length + l2; da[i] = ship.Back(d1 * (1 / l1)); db[i] = ship.Back(d2 * (1 / l2)); (bend[i], bendAt[i]) = (ship, ship.Out((rail + off) * .5)); }
+                        }
+                    }
+                    double c = len - l0;
+                    dl[i] = c > 0 ? stiff * c / (stiff * h + damp) : c / h;
+                    push[i] = System.Math.Max(0, push[i]);
+                }
+                if (Turns) V[n] = EndV;
+                for (int i = 0; i <= n; i++) { mask[i] = Touching(i); Bite(i, h); if (mask[i] != 0) Lean(i); }
+                // Begin with what was needed a moment ago.
+                for (int i = 0; i < n; i++) { on[i] = true; if (push[i] > 0) Haul(i, push[i]); }
+                // What it rubs on holds it back before anybody works out how hard it has to be pulled.
+                for (int i = 0; i <= n; i++) if (mask[i] != 0) Rub(i, h * .4);
+                if (Turns) { Turn(h); V[n] = EndV; }
+            }
+            else { if (A != null) V[0] = A.V; if (B != null) V[n] = EndV; }
+
+            for (int i = 0; i < n; i++)
+            {
+                rhs[i] = db[i].Dot(V[i + 1]) - da[i].Dot(V[i]) + dl[i] - soft * push[i];
+                if (bend[i] is { } over) rhs[i] -= (db[i] - da[i]).Dot(over.V(bendAt[i]));
+                dr[i] = GiveOf(i, da[i], da[i]) + GiveOf(i + 1, db[i], db[i]) + soft;
+                off[i] = i + 1 < n ? -GiveOf(i + 1, db[i], da[i + 1]) : 0;
+                on[i] = true;
+            }
+            bool settled = false;
+            for (int round = 0; round < 8 && !settled; round++)
+            {
+                // Thomas' algorithm over the pieces that pull; the slack ones drop out.
+                bool changed = false; double c0 = 0, r0 = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!on[i]) { mid[i] = 0; Take(i, -push[i]); c0 = 0; r0 = -push[i]; continue; }
+                    double a = i > 0 ? off[i - 1] : 0, m = dr[i] - a * c0;
+                    c0 = off[i] / m; r0 = (rhs[i] - a * r0) / m; mid[i] = c0; Take(i, r0);
+                }
+                for (int i = n - 2; i >= 0; i--) if (on[i]) slack[i] -= mid[i] * slack[i + 1];
+                for (int i = 0; i < n; i++)
+                    if (on[i]) { if (push[i] + slack[i] < -1e-9) mid[i] = 1; else mid[i] = 0; }
+                    else mid[i] = Lacks(i) > 1e-9 ? 1 : 0;             // slack a moment ago, but with the others as they are now it would get too long
+                for (int i = 0; i < n; i++) if (mid[i] == 1) { on[i] = !on[i]; changed = true; }
+                settled = !changed;
+            }
+            if (!settled)
+            {
+                // Rarely the pieces cannot agree on who pulls. Then they haggle one after another, which always ends well.
+                for (int i = 0; i < n; i++) slack[i] = System.Math.Max(-push[i], slack[i]);
+                for (int round = 0; round < 30; round++)
+                    for (int k = 0; k < n; k++) { int i = (round & 1) == 0 ? k : n - 1 - k; slack[i] = System.Math.Max(-push[i], slack[i] + Lacks(i) / dr[i]); }
+            }
+            for (int i = 0; i < n; i++)
+            {
+                double more = System.Math.Max(-push[i], slack[i]);
+                push[i] += more;
+                Haul(i, more);
+            }
+        }
+        double[] slack = System.Array.Empty<double>();
+        void Take(int i, double v) { if (slack.Length < Pieces) slack = new double[Pieces]; slack[i] = v; }
+
+        /// <summary>How much too fast a piece still grows with the pulls worked out so far.</summary>
+        double Lacks(int i) => rhs[i] - dr[i] * slack[i] - (i + 1 < Pieces ? off[i] * slack[i + 1] : 0) - (i > 0 ? off[i - 1] * slack[i - 1] : 0);
+
+        /// <summary>A drum that somebody has in hand. Wound in it gets to its pace within half a second or so, and stands once the rope pulls harder than whoever winds. Let out it does the same the other way,
+        /// as long as something pulls on the rope.</summary>
+        void Pace(double h)
+        {
+            var d = Drum; double load = System.Math.Max(Load[Pieces - 1], push[Pieces - 1] / h); d.Felt += (load - d.Felt) * System.Math.Min(1, h / .4); if (d.Pull > 0) load = System.Math.Max(load, d.Felt); double pace = d.Pull > load ? System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1])) : 0;
+            if (d.Out > 0 && pace <= 0) { double to = load > d.Drag ? d.Out : 0; d.V = d.V < to ? System.Math.Min(to, System.Math.Max(0, d.V) + 1.5 * h) : System.Math.Max(to, d.V - 6 * h); }
+            else d.V = pace <= 0 ? 0 : System.Math.Max(System.Math.Min(0, d.V) - 1.5 * h, -pace);
+        }
+
+        /// <summary>What holds the drum, and who winds. The rope has pulled already as hard as a moment ago: what is left is what it runs with.</summary>
+        void Turn(double h)
+        {
+            var d = Drum; if (d.Fast) return; double rub = d.Drag * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
+            if (d.Pull > 0) d.V = System.Math.Max(d.V - d.Pull * h / d.Kg, System.Math.Min(d.V, -System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1]))));
+            d.V = System.Math.Min(d.V, d.Out);
+        }
+
+        /// <summary>A piece pulls its two ends towards each other, and presses on the edge that it runs over.</summary>
+        void Haul(int i, double p) { Kick(i, da[i] * p); Kick(i + 1, db[i] * -p); bend[i]?.Push((db[i] - da[i]) * p, bendAt[i]); }
+
+        double GiveOf(int i, V3 a, V3 b)
+        {
+            if (i == 0 && A != null) return A.Give(a);
+            if (i == Pieces && B != null) return B.Give(a) + (Turns && !Drum.Fast ? 1 / Drum.Kg : 0);
+            int m = mask[i]; if (lean[i] is { } h) (a, b) = (h.Into(a), h.Into(b));
+            return w[i] * (((m & 3) == 0 ? a.X * b.X : 0) + ((m & 12) == 0 ? a.Y * b.Y : 0) + ((m & 48) == 0 ? a.Z * b.Z : 0));
+        }
+
+        void Kick(int i, V3 p)
+        {
+            if (i == 0 && A != null) { A.Push(p); V[0] = A.V; return; }
+            if (i == Pieces && B != null) { B.Push(p); if (Turns && !Drum.Fast) Drum.V -= p.Dot(db[Pieces - 1]) / Drum.Kg; V[i] = EndV; return; }
+            int m = mask[i];
+            if (lean[i] is { } h)
+            {
+                // What presses it against a hull moves the hull.
+                V3 u = h.Into(p), on = default;
+                for (int ax = 0; ax < 3; ax++) if ((m >> ax * 2 & 3) != 0) { on[ax] = u[ax]; pressed[i][ax] += u[ax] * w[i]; u[ax] = 0; }
+                V[i] += h.Back(u) * w[i]; h.Push(h.Back(on), P[i]);
+                return;
+            }
+            var v = p * w[i];
+            // What presses it against a wall does not move it. It makes it rub.
+            if ((m & 3) != 0) { pressed[i].X += v.X; v.X = 0; }
+            if ((m & 12) != 0) { pressed[i].Y += v.Y; v.Y = 0; }
+            if ((m & 48) != 0) { pressed[i].Z += v.Z; v.Z = 0; }
+            V[i] += v;
+        }
+
+        /// <summary>A wall takes the speed that goes into it, and the point rubs along it all the harder.</summary>
+        void Lean(int i)
+        {
+            var h = lean[i]; var u = h == null ? V[i] : h.Into(V[i] - h.V(P[i]));
+            for (int side = 0; side < 6; side++)
+            {
+                if ((mask[i] >> side & 1) == 0) continue;
+                int ax = side >> 1; double v = u[ax];
+                if ((side & 1) != 0 ? v < 0 : v > 0) { pressed[i][ax] += v; u[ax] = 0; }
+            }
+            Set(i, h, u);
+        }
+
+        /// <summary>Slows what slides along something, by how hard it has been pressed on it since the last time.</summary>
+        void Rub(int i, double more)
+        {
+            var h = lean[i]; var u = h == null ? V[i] : h.Into(V[i] - h.V(P[i])); double s = u.Length; all[i] += pressed[i]; if (bite[i] >= 0) pressed[i][bite[i]] = 0; double hard = pressed[i].Length; pressed[i] = default;
+            if (s > 0) Set(i, h, u * System.Math.Max(0, 1 - (.6 * hard + more) / s));
+        }
+
+        /// <summary>
+        /// Pressed on hard, a tight rope does not slide sideways: for that direction it stands as against a wall, until something pulls harder than it grips.
+        /// Without this two ropes under a long load would creep together, a hair at a time, and drop it.
+        /// </summary>
+        void Bite(int i, double h)
+        {
+            bite[i] = -1; all[i] = default; int m = mask[i]; if (m == 0 || i == 0 || i == Pieces || System.Math.Max(push[i - 1], push[i]) < 300 * h) return;
+            var run = db[i - 1] + da[i]; double len = run.Length; if (len < .1) return; run *= 1 / len; if (lean[i] is { } on) run = on.Into(run);
+            double least = .5; for (int ax = 0; ax < 3; ax++) if ((m >> ax * 2 & 3) == 0 && System.Math.Abs(run[ax]) < least) (least, bite[i]) = (System.Math.Abs(run[ax]), ax);
+            if (bite[i] >= 0) mask[i] |= 3 << bite[i] * 2;
+        }
+
+        void Slip(int i)
+        {
+            int ax = bite[i]; if (ax < 0) return;
+            double side = all[i][ax]; all[i][ax] = 0;
+            // Most of the pressing is done on the edges to its left and right.
+            double edges = ((db[i - 1] - da[i - 1]).Length * push[i - 1] + (db[i] - da[i]).Length * push[i]) * .5 * w[i], grip = .6 * (all[i].Length + edges); if (System.Math.Abs(side) <= grip) return;
+            var h = lean[i]; var u = h == null ? V[i] : h.Into(V[i] - h.V(P[i])); u[ax] = side * (1 - grip / System.Math.Abs(side)); Set(i, h, u);
+        }
+
+        /// <summary>A new speed for a point, seen from the hull it leans on. What it loses the hull gets.</summary>
+        void Set(int i, RopeHull h, V3 u)
+        {
+            if (h == null) { V[i] = u; return; }
+            var v = h.V(P[i]) + h.Back(u); h.Push((V[i] - v) * (1 / w[i]), P[i]); V[i] = v;
+        }
+
+        /// <summary>The sides this point leans on: bit pairs for x, y and z, low and high side.</summary>
+        int Touching(int i)
+        {
+            pressed[i] = default; lean[i] = null;
+            if (i == 0 && A != null || i == Pieces && B != null) return 0;
+            var f = new V3(0, -Gravity * .003 / w[i], 0);
+            if (i < Pieces) f += da[i] * push[i];
+            if (i > 0) f -= db[i - 1] * push[i - 1];
+            int k = i < Pieces && hull[i] != null ? i : i - 1;
+            if (k >= 0 && hull[k] is { } h && Sides(skin[k], h.In(P[i]), h.Into(V[i] - h.V(P[i])), h.Into(f)) is not 0 and var on) { lean[i] = h; return on; }
+            return Sides(walls[System.Math.Min(i, Pieces - 1)], P[i], V[i], f);
+        }
+
+        static int Sides(List<RopeWall> near, V3 p, V3 v, V3 f)
+        {
+            if (near == null || near.Count == 0) return 0;
+            int m = 0;
+            foreach (var b in near)
+                for (int side = 0; side < 6; side++)
+                {
+                    if ((b.Shut >> side & 1) != 0) continue;
+                    int ax = side >> 1; bool high = (side & 1) != 0;
+                    double gap = high ? p[ax] - Thick - b.Max[ax] : b.Min[ax] - Thick - p[ax];
+                    if (gap < -.35 || gap > .004) continue;
+                    int o1 = (ax + 1) % 3, o2 = (ax + 2) % 3;
+                    if (gap < -Thick - .02 && Shallower(b, p, side, -gap)) continue;        // deep in a corner only the nearest side holds it
+                    if (p[o1] <= b.Min[o1] - Thick * .5 || p[o1] >= b.Max[o1] + Thick * .5 || p[o2] <= b.Min[o2] - Thick * .5 || p[o2] >= b.Max[o2] + Thick * .5) continue;
+                    if (high ? f[ax] > 0 || v[ax] > .5 : f[ax] < 0 || v[ax] < -.5) continue;
+                    m |= 1 << side;
+                }
+            return m;
+        }
+
+        /// <summary>Where a piece goes round an edge between its two points, if something solid stands in the way of the straight line.</summary>
+        internal static bool Edge(V3 p, V3 q, List<RopeWall> near, out V3 edge) => Edge(p, q, near, out edge, out _);
+
+        /// <summary>A piece can be longer than what stands in its way is thick, a railing for instance. Then it goes round two edges, along the side that makes the shortest way.</summary>
+        static bool Edge(V3 p, V3 q, List<RopeWall> near, out V3 edge, out V3 last)
+        {
+            edge = last = default; V3 least = new(1e9, 1e9, 1e9), most = new(-1e9, -1e9, -1e9); int shut = 63; const double r = Thick * .97; var d = q - p; double from = 2, to = -1; int inAt = -1, outAt = -1; double inPlane = 0, outPlane = 0;
+            foreach (var b in near)
+            {
+                double t0 = 0, t1 = 1; int a0 = -1, a1 = -1; bool miss = false;
+                for (int ax = 0; ax < 3 && !miss; ax++)
+                {
+                    double lo = b.Min[ax] - r, hi = b.Max[ax] + r, s = p[ax], v = d[ax];
+                    if (System.Math.Abs(v) < 1e-9) { miss = s <= lo || s >= hi; continue; }
+                    double u0 = (lo - s) / v, u1 = (hi - s) / v; if (u0 > u1) (u0, u1) = (u1, u0);
+                    if (u0 > t0) { t0 = u0; a0 = ax; }
+                    if (u1 < t1) { t1 = u1; a1 = ax; }
+                    miss = t0 >= t1;
+                }
+                if (miss) continue;
+                if (a0 < 0 || a1 < 0) return false;                  // one end is inside: that one gets pushed out first
+                if (t0 < from) { from = t0; inAt = a0; inPlane = d[a0] > 0 ? b.Min[a0] - Thick : b.Max[a0] + Thick; }
+                if (t1 > to) { to = t1; outAt = a1; outPlane = d[a1] > 0 ? b.Max[a1] + Thick : b.Min[a1] - Thick; }
+                least = new V3(System.Math.Min(least.X, b.Min.X), System.Math.Min(least.Y, b.Min.Y), System.Math.Min(least.Z, b.Min.Z)); most = new V3(System.Math.Max(most.X, b.Max.X), System.Math.Max(most.Y, b.Max.Y), System.Math.Max(most.Z, b.Max.Z)); shut &= b.Shut;
+            }
+            if (inAt < 0) return false;
+            if (inAt == outAt)
+            {
+                double best = 1e9; V3 whole = q - p; double span = whole[inAt]; if (System.Math.Abs(span) < 1e-9) return false;
+                for (int side = 0; side < 6; side++)
+                {
+                    int ax = side >> 1; if (ax == inAt || (shut >> side & 1) != 0) continue;
+                    V3 e1 = p + whole * ((inPlane - p[inAt]) / span), e2 = p + whole * ((outPlane - p[inAt]) / span); e1[inAt] = inPlane; e2[inAt] = outPlane; e1[ax] = e2[ax] = (side & 1) != 0 ? most[ax] + Thick : least[ax] - Thick;
+                    double way = (e1 - p).Length + (e2 - e1).Length + (q - e2).Length; if (way < best) (best, edge, last) = (way, e1, e2);
+                }
+                return best < 1e8;
+            }
+            int c = 3 - inAt - outAt;
+            double x1 = inPlane - p[inAt], y1 = outPlane - p[outAt], x2 = q[inAt] - inPlane, y2 = q[outAt] - outPlane;
+            double l1 = System.Math.Sqrt(x1 * x1 + y1 * y1), l2 = System.Math.Sqrt(x2 * x2 + y2 * y2);
+            edge[inAt] = inPlane; edge[outAt] = outPlane; edge[c] = p[c] + d[c] * (l1 + l2 > 1e-9 ? l1 / (l1 + l2) : .5); last = edge;
+            return true;
+        }
+
+        /// <summary>
+        /// A knot sits right on the wood. The rope leaves it as from the surface, and on an edge or a corner, where there are two or three surfaces, by the one that makes its way shortest.
+        /// Always the shortest: if it were now this side and now that, every change would give a kick to what hangs on it.
+        /// </summary>
+        static V3 Clear(V3 p, V3 to, List<RopeWall> near)
+        {
+            V3 best = p; double least = double.MaxValue;
+            foreach (var b in near)
+            {
+                bool inside = true; for (int ax = 0; ax < 3; ax++) inside &= p[ax] > b.Min[ax] - Thick && p[ax] < b.Max[ax] + Thick;
+                if (!inside) continue;
+                for (int side = 0; side < 6; side++)
+                {
+                    int ax = side >> 1; double deep = (side & 1) != 0 ? b.Max[ax] + Thick - p[ax] : p[ax] - b.Min[ax] + Thick;
+                    if ((b.Shut >> side & 1) != 0 || deep >= Thick * 1.5) continue;
+                    var c = p; c[ax] += (side & 1) != 0 ? deep + 1e-4 : -deep - 1e-4; double way = (to - c).Length;
+                    if (Edge(c, to, near, out var edge, out var leaves)) way = (edge - c).Length + (leaves - edge).Length + (to - leaves).Length; else if (Barred(c, to, near)) way += 9;
+                    if (way < least) (least, best) = (way, c);
+                }
+            }
+            return best;
+        }
+
+        /// <summary>Something solid stands in the straight line between two points, or one of them is in it.</summary>
+        static bool Barred(V3 p, V3 q, List<RopeWall> near)
+        {
+            const double r = Thick * .97; var d = q - p;
+            foreach (var b in near)
+            {
+                double t0 = 0, t1 = 1;
+                for (int ax = 0; ax < 3 && t0 < t1; ax++)
+                {
+                    double lo = b.Min[ax] - r - p[ax], hi = b.Max[ax] + r - p[ax];
+                    if (System.Math.Abs(d[ax]) < 1e-9) { if (lo >= 0 || hi <= 0) t1 = -1; continue; }
+                    double u0 = lo / d[ax], u1 = hi / d[ax]; if (u0 > u1) (u0, u1) = (u1, u0);
+                    t0 = System.Math.Max(t0, u0); t1 = System.Math.Min(t1, u1);
+                }
+                if (t0 < t1) return true;
+            }
+            return false;
+        }
+
+        static bool Shallower(RopeWall b, V3 p, int than, double depth)
+        {
+            for (int side = 0; side < 6; side++)
+            {
+                if (side == than || (b.Shut >> side & 1) != 0) continue;
+                int ax = side >> 1;
+                if (((side & 1) != 0 ? b.Max[ax] + Thick - p[ax] : p[ax] - b.Min[ax] + Thick) < depth) return true;
+            }
+            return false;
+        }
+
+        public void Move(double h, double t)
+        {
+            int n = Pieces; double calm = System.Math.Min(1, h / .14);
+            for (int i = 0; i < n; i++) Load[i] += (push[i] / h - Load[i]) * calm;
+            for (int i = 0; i < n; i++) jerk = System.Math.Max(jerk, push[i] / h);
+            if (Turns)
+            {
+                // What runs off the drum makes the rope longer. At its end the drum stops dead, and the rope feels it.
+                var d = Drum; d.V = System.Math.Min(d.V, d.Out); double now = Length + d.V * h;
+                if (now > d.Most) { now = System.Math.Max(Length, d.Most); d.V = System.Math.Min(0, d.V); } else if (now < d.Least) { now = System.Math.Min(Length, d.Least); d.V = System.Math.Max(0, d.V); }
+                Length = now;
+            }
+            for (int i = 0; i <= n; i++)
+            {
+                if (i == 0 && A != null) { P[0] = A.At(t + h); continue; }
+                if (i == n && B != null) { P[n] = B.At(t + h); continue; }
+                if (mask[i] != 0) { Lean(i); Rub(i, 0); Slip(i); }
+                var v = V[i]; double fast = v.Length; if (fast > 60) v *= 60 / fast;
+                var q = P[i] + v * h;
+                Keep(walls[System.Math.Min(i, n - 1)], ref q, ref v);
+                int k = i < n && hull[i] != null ? i : i - 1;
+                if (k >= 0 && hull[k] is { } ship) { V3 at = ship.In(q), go = ship.Into(v - ship.V(q)); if (Keep(skin[k], ref at, ref go)) { q = ship.Out(at); v = ship.V(q) + ship.Back(go); } }
+                V[i] = v; P[i] = q;
+            }
+        }
+
+        /// <summary>Whatever got into something solid comes out again by the nearest side.</summary>
+        static bool Keep(List<RopeWall> near, ref V3 q, ref V3 v)
+        {
+            bool moved = false; if (near == null) return false;
+            foreach (var b in near)
+            {
+                if (q.X <= b.Min.X - Thick || q.X >= b.Max.X + Thick || q.Y <= b.Min.Y - Thick || q.Y >= b.Max.Y + Thick || q.Z <= b.Min.Z - Thick || q.Z >= b.Max.Z + Thick) continue;
+                int best = -1; double least = 1e9;
+                for (int side = 0; side < 6; side++)
+                {
+                    if ((b.Shut >> side & 1) != 0) continue;
+                    int ax = side >> 1; double deep = (side & 1) != 0 ? b.Max[ax] + Thick - q[ax] : q[ax] - b.Min[ax] + Thick;
+                    if (deep < least) { least = deep; best = side; }
+                }
+                if (best < 0) continue;
+                int a = best >> 1; bool high = (best & 1) != 0; moved = true;
+                q[a] += high ? System.Math.Min(least, .05) : -System.Math.Min(least, .05);
+                if (high ? v[a] < 0 : v[a] > 0) { double hit = System.Math.Abs(v[a]); v[a] = 0; double s = v.Length; if (s > 0) v *= System.Math.Max(0, 1 - .6 * hit / s); }
+            }
+            return moved;
+        }
+
+        public void End(double dt)
+        {
+            double fast = 0; Tension = 0; Tightest = 0;
+            for (int i = 0; i < Pieces; i++) if (Load[i] > Tension) { Tension = Load[i]; Tightest = i; }
+            for (int i = 0; i <= Pieces; i++)
+            {
+                if (!P[i].Sound || !V[i].Sound) { P[i] = A?.From ?? B?.From ?? (i > 0 ? P[i - 1] : new V3()); V[i] = new V3(); System.Array.Clear(push); System.Array.Clear(Load); }
+                fast = System.Math.Max(fast, V[i].Length); Extra[i] = 0;
+            }
+            // At rest is what has not got anywhere for a while. Small tremors do not count.
+            bool moved = fast > .5 || still.Length != P.Length;
+            for (int i = 0; i <= Pieces && !moved; i++) moved = (P[i] - still[i]).Length > .06;
+            if (moved) { still = (V3[])P.Clone(); Rest = 0; } else Rest += dt;
+            Asleep = Rest > 1.5;
+        }
+
+        /// <summary>A break at a piece: this rope keeps the first part, the other one comes back. Either may be too short to be worth keeping.</summary>
+        public RopeLine Snap(int at)
+        {
+            double l0 = Piece; var (p, v, load) = (P, V, Load); int n = Pieces;
+            RopeLine Part(int from, int to)
+            {
+                var r = new RopeLine { Length = System.Math.Max(.25, (to - from) * l0 + l0 * .5), KgPerBlock = KgPerBlock, Breaks = Breaks, Stretch = Stretch };
+                int k = PiecesFor(r.Length, false); var q = new V3[k + 1]; var u = new V3[k + 1];
+                for (int i = 0; i <= k; i++) { double s = from + (to - from) * (double)i / k; int j = System.Math.Min((int)s, System.Math.Max(from, to - 1)); double f = s - j; var next = System.Math.Min(j + 1, n); q[i] = p[j] + (p[next] - p[j]) * f; u[i] = v[j] + (v[next] - v[j]) * f; if (from == to) q[i] = p[from] - new V3(0, .3 * i, 0); }
+                r.Lay(q); r.V = u; return r;
+            }
+            var first = Part(0, at); var second = Part(at + 1, n);
+            second.B = B; first.A = A;
+            Length = first.Length; Straight = false; B = null; Lay(first.P); V = first.V;
+            return second;
+        }
+
+        /// <summary>Parted at a place along it: this one keeps the first part, the other one comes back. Together they are exactly as long as before.</summary>
+        public RopeLine Cut(double along)
+        {
+            RopeLine Part(double from, double to)
+            {
+                var r = new RopeLine { Length = to - from, KgPerBlock = KgPerBlock, Breaks = Breaks, Stretch = Stretch };
+                int k = PiecesFor(r.Length, false); var q = new V3[k + 1]; var u = new V3[k + 1];
+                for (int i = 0; i <= k; i++) { double s = from + (to - from) * i / k; q[i] = PointAt(s); u[i] = SpeedAt(s); }
+                r.Lay(q); r.V = u; return r;
+            }
+            var first = Part(0, along); var second = Part(along, Length); second.B = B;
+            Length = along; Straight = false; B = null; Lay(first.P); V = first.V;
+            return second;
+        }
+
+        // ------------------------------------------------------------------ all of them
+
+        /// <summary>Moves ropes that pull on the same things through one step, together.</summary>
+        V3 gust; double gustIn;
+        /// <summary>Asking for the wind takes the game longer than a whole step of the rope, and it does not change that fast. A taut stay does not feel it at all.</summary>
+        void Feel(Func<V3, V3> wind, double dt) { if (Straight || (gustIn -= dt) > 0) return; gust = wind(P[Pieces / 2]); gustIn = .4 + .2 * System.Math.Abs(System.Math.IEEERemainder(P[0].X + P[0].Z, 1)); }
+
+        public static void Step(IReadOnlyList<RopeLine> ropes, IReadOnlyCollection<RopeWeight> weights, double dt, Func<V3, V3> wind, Action<V3, V3, List<RopeWall>> solids, Func<V3, bool> water)
+        {
+            int cuts = 1, sweeps = ropes.Count > 1 && weights.Count > 0 ? 3 : 1;
+            foreach (var r in ropes) { r.Begin(solids, water, dt); cuts = System.Math.Max(cuts, r.Cuts(dt)); }
+            double h = dt / cuts; if (wind != null) foreach (var r in ropes) r.Feel(wind, dt);
+            for (int c = 0; c < cuts; c++)
+            {
+                double t = c * h;
+                foreach (var m in weights) { m.V += m.PushV * (1.0 / cuts); m.W += m.PushW * (1.0 / cuts); }
+                for (int i = 0; i < ropes.Count; i++) ropes[i].Fall(h, ropes[i].gust);
+                for (int s = 0; s < sweeps; s++)
+                    if (((c + s) & 1) == 0) for (int i = 0; i < ropes.Count; i++) ropes[i].Pull(h, t);
+                    else for (int i = ropes.Count - 1; i >= 0; i--) ropes[i].Pull(h, t);
+                foreach (var m in weights) { m.Went += m.V * h; m.Turned += m.W * h; }
+                foreach (var r in ropes) r.Move(h, t);
+            }
+            foreach (var r in ropes) r.End(dt);
+        }
+    }
+}
