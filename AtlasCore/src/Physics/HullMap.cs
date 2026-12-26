@@ -100,6 +100,8 @@ namespace AtlasCore.Physics
         public GasBag BagAt(int x, int y, int z) => bagOf.TryGetValue((x, y, z), out var b) ? b : null;
 
         /// <summary>A piece of the hull: which feet, corners and outer blocks are in it, and the box that they fill, in the hull's own space.</summary>
+        /// <summary>A box around all chunks: middle and half its size.</summary>
+        internal V3 Mid, Half;
         internal struct Chunk { public int Feet, FeetEnd, Rim, RimEnd, Outer, OuterEnd; public V3 Mid, Half; }
         /// <summary>Something that pushes water aside: how much of a block it is, where in its cell its middle lies, and how far it reaches up and down from there. For a whole block that is half way, and half a block.</summary>
         internal readonly record struct Wetted(int X, int Y, int Z, double Fill, double Mid = .5, double Half = .5, double East = .5, double South = .5) { public double AtX => X + East; public double AtY => Y + Mid; public double AtZ => Z + South; }
@@ -303,7 +305,7 @@ namespace AtlasCore.Physics
                 for (; fi < map.Feet.Length && Of(map.Feet[fi], 3) == own; fi++) Grow(map.Feet[fi], 0); for (; ri < map.Rim.Length && Of(map.Rim[ri], 3) == own; ri++) Grow(map.Rim[ri], 0); for (; oi < map.Outer.Length && Of(map.Outer[oi], 3) == own; oi++) Grow(map.Outer[oi], 1);
                 (c.FeetEnd, c.RimEnd, c.OuterEnd, c.Mid, c.Half) = (fi, ri, oi, (lo + hi) * .5, (hi - lo) * .5); chunks.Add(c);
             }
-            map.Chunks = chunks.ToArray();
+            map.Chunks = chunks.ToArray(); { V3 lo = new(1e9, 1e9, 1e9), hi = new(-1e9, -1e9, -1e9); foreach (var c in map.Chunks) { V3 a = c.Mid - c.Half, b = c.Mid + c.Half; lo = new V3(System.Math.Min(lo.X, a.X), System.Math.Min(lo.Y, a.Y), System.Math.Min(lo.Z, a.Z)); hi = new V3(System.Math.Max(hi.X, b.X), System.Math.Max(hi.Y, b.Y), System.Math.Max(hi.Z, b.Z)); } if (map.Chunks.Length > 0) (map.Mid, map.Half) = ((lo + hi) * .5, (hi - lo) * .5); }
 
             var wets = new List<Wetted>(cells.Length); bool narrow = x1 - x0 < 6 + 4 || z1 - z0 < 6 + 4;          // a narrow hull is held upright by what is within its blocks: that takes four places in each
             void Lies(int x, int y, int z, double fill, double mid, double half) { if (!narrow) { wets.Add(new(x, y, z, fill, mid, half)); return; } for (int q = 0; q < 4; q++) wets.Add(new(x, y, z, fill / 4, mid, half, (q & 1) == 0 ? .2113 : .7887, q < 2 ? .2113 : .7887)); }
