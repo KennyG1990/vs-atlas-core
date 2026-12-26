@@ -108,10 +108,28 @@ namespace AtlasCore.Runtime
         /// </summary>
         static void WindAboard(Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor __instance)
         {
-            if (__instance.Api is not { Side: EnumAppSide.Server } api || Berths.At(EnumAppSide.Server, __instance.Blockentity.Pos) is not { } body) return;
+            if (__instance.Api is not { Side: EnumAppSide.Server } api) return;
             var pos = __instance.Blockentity.Pos; var axle = BlockFacing.FromCode(__instance.Block.Variant["side"])?.Normali; if (axle == null) return;
-            if (api.World.BlockAccessor.GetLightLevel(pos, EnumLightLevelType.OnlySunLight) < 5) { windOf(__instance) = 0; return; }
-            windOf(__instance) = System.Math.Abs(Past(body, pos).Dot(body.RotationQuat.RotateVector(new Vec3d(axle.X, axle.Y, axle.Z)))) / Air.StiffWind;
+            if (Berths.At(EnumAppSide.Server, pos) is { } body) windOf(__instance) = api.World.BlockAccessor.GetLightLevel(pos, EnumLightLevelType.OnlySunLight) < 5 ? 0 : System.Math.Abs(Past(body, pos).Dot(body.RotationQuat.RotateVector(new Vec3d(axle.X, axle.Y, axle.Z)))) / Air.StiffWind;
+            Shred(api, __instance, pos, axle);
+        }
+
+        static readonly AccessTools.FieldRef<Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor, int> sailsOf = AccessTools.FieldRefAccess<Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor, int>("sailLength");
+        /// <summary>The game looks after the sails of a mill on land by itself. It knows nothing of ships that come too near, nor of the cliff that a mill aboard is carried into: what the sails strike tears them off, from the tips inward.</summary>
+        static void Shred(ICoreAPI api, Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor mill, BlockPos pos, Vec3i axle)
+        {
+            int sails = mill.SailLength; var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (sails <= 0 || reg == null || reg.Bodies.IsEmpty || windOf(mill) < .03) return;
+            if (Berths.At(EnumAppSide.Server, pos) == null && !Array.Exists(System.Linq.Enumerable.ToArray(reg.Bodies.Values), b => b.Position.DistanceTo(pos.ToVec3d()) < b.BoundingRadius + sails + 2)) return;
+            double room = Sweep.Room(reg, api.World.BlockAccessor, pos, new Vec3d(.5, .5, .5), new Vec3d(axle.X, axle.Y, axle.Z), Sweep.Reach(sails)); if (room >= Sweep.Reach(sails)) return;
+            int left = Sweep.Left(room); sailsOf(mill) = left; Torn(api, pos, sails - left); mill.Blockentity.MarkDirty(true);
+        }
+
+        /// <summary>So many lengths of sail have been torn off. Half of the cloth is still good for something.</summary>
+        internal static void Torn(ICoreAPI api, BlockPos pos, int lengths)
+        {
+            var at = pos.ToVec3d().Add(.5, .5, .5); if (Berths.At(api.Side, pos) is { } b) { var c = Berths.ToCell(b, pos); at = b.LocalToWorld(new Vec3d(c.X + .5, c.Y + .5, c.Z + .5)); }
+            api.World.PlaySoundAt(new AssetLocation("game:sounds/effect/toolbreak"), at.X, at.Y, at.Z, null, false, 24); if (api.World.GetItem(new AssetLocation("game:sail")) is not { } sail) return;
+            api.World.SpawnCubeParticles(at, new ItemStack(sail), 1.5f, 40, .6f); api.World.SpawnItemEntity(new ItemStack(sail, lengths * 2), at);
         }
 
         /// <summary>The wind that somebody feels who stands on this block of a ship, in blocks a second.</summary>

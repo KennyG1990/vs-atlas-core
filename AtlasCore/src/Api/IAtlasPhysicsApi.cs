@@ -83,6 +83,8 @@ namespace AtlasCore.Api
     {
         /// <summary>The pull it takes to turn it, in newtons. Little for a loose drum. For a brake as much as the brake holds: with more it slips, softly.</summary>
         public double Holds { get; init; } = 60;
+        /// <summary>A drum that runs rubs harder the faster it goes: so many newtons at one block a second, four times as many at two. It keeps the rope tight behind whatever pulls it off.</summary>
+        public double Rubs { get; init; }
         /// <summary>Never lets rope out faster than this, in blocks a second. Nothing: a ratchet.</summary>
         public double OutAtMost { get; init; } = 60;
         /// <summary>Winds in: how hard in newtons, how fast at most, and what both together may come to in watts.</summary>
@@ -312,6 +314,13 @@ namespace AtlasCore.Api
         IReadOnlyList<Vec3d> FindWayAboard(EntityAgent who, Vec3d localGoal);
         /// <summary>The other way round: where the block of this cell stands, to ask the game's block accessor about it. Null while the body has no such place yet.</summary>
         BlockPos LivePos(Guid bodyId, int x, int y, int z);
+        /// <summary>
+        /// How far out something that turns round this block may reach before it strikes something: the ship or land it stands on, another ship, or the land its ship passes. The reach asked for when nothing is in the way.
+        /// The middle is counted from the corner of the block, and the axis on the grid where the block stands.
+        /// </summary>
+        double RoomToTurn(BlockPos hub, Vec3d middle, Vec3d axis, double reach);
+        /// <summary>Lengths of sail have been torn off a mill here: the sound of it, the shreds, and the half of the cloth that is still good. Only on the server.</summary>
+        void TearSails(BlockPos hub, int lengths);
         IReadOnlyList<ISubGridBody> GetAllBodies();
         ISubGridBody CreateBody(string name, Vec3d worldOrigin);
         ISubGridBody AssembleFromWorld(string name, BlockPos seedPos, int maxRadius = 8);

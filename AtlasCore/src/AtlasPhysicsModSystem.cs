@@ -754,6 +754,11 @@ namespace AtlasCore
         public IReadOnlyList<Vec3d> FindWayAboard(EntityAgent who, Vec3d goal) =>
             DeckWalk.Aboard(who) is { } b && goal != null ? DeckWalk.MapOf(b, who).Find(Rope.Of(b.WorldToLocal(who.Pos.XYZ)), Rope.Of(goal))?.ConvertAll(l => new Vec3d(l.At.X, l.At.Y, l.At.Z)) : null;
 
+        public double RoomToTurn(BlockPos hub, Vec3d middle, Vec3d axis, double reach) =>
+            coreApi != null && AtlasGridRegistry.ForSide(coreApi.Side) is { } reg ? Sweep.Room(reg, coreApi.World.BlockAccessor, hub, middle, axis, reach) : reach;
+
+        public void TearSails(BlockPos hub, int lengths) { if (coreApi?.Side == EnumAppSide.Server && lengths > 0) BerthPatches.Torn(coreApi, hub, lengths); }
+
         public BlockPos LivePos(Guid bodyId, int x, int y, int z) =>
             GetBody(bodyId) is SubGridBody { Berth: > 0 } body ? Berths.Pos(body.Berth, x, y, z) : null;
 
