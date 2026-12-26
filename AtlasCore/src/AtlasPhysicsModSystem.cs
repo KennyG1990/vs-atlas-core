@@ -426,6 +426,9 @@ namespace AtlasCore
             {
                 double reach = body.BoundingRadius + other.BoundingRadius + 1.0;
                 if (other.Id == body.Id || other.BlockCount == 0 || body.Position.SquareDistanceTo(other.Position) > reach * reach) continue;
+                // Two balloons side by side come close with their middles and still have plenty of air between them: the box of one against the parts of the other.
+                var map = body.Map; var turn = body.Turn; var mid = Rope.Of(body.Position) + turn.Out(map.Mid - Rope.Of(body.LocalCenterOfMass)) - Rope.Of(other.Position); var room = turn.Room(map.Half) + new V3(2, 2, 2);
+                if (map.Chunks.Length > 0 && !other.Map.Near(other.Turn.In(mid) + Rope.Of(other.LocalCenterOfMass), other.Turn.RoomIn(room))) continue;
                 (near ??= new List<SubGridBody>()).Add(other);
             }
             return near;
