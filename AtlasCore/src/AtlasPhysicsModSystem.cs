@@ -100,7 +100,7 @@ namespace AtlasCore
             ropes = new RopeYard(api, AtlasGridRegistry.ForSide(EnumAppSide.Server));
             ropes.Broke += (a, b) => RopeBroke?.Invoke(a, b);
             ropes.CameOff += (r, end) => RopeCameOff?.Invoke(r, end);
-            ropes.News += pkt => serverNet?.BroadcastPacket(pkt);
+            ropes.News += SendRopes;
             BerthPatches.ServerAboard = id => players.TryGetValue(id, out var r) ? (r.Body, r.Local) : null;
             foreach (string what in BerthPatches.Missing) api.Logger.Error($"[atlasphysics] {what} is not where it was in this version of the game. Something aboard moving ships will not work.");
 
@@ -577,8 +577,8 @@ namespace AtlasCore
         void BroadcastPoses(SideRegistry reg)
         {
             if (serverNet == null) return;
-            var pkt = new AtlasPoseBatchPacket { Time = simTime };
-            foreach (var gone in lastSent.Keys.Where(k => !reg.Bodies.ContainsKey(k)).ToList()) { lastSent.Remove(gone); sentSignals.Remove(gone); }
+            foreach (var gone in lastSent.Keys.Where(k => !reg.Bodies.ContainsKey(k)).ToList()) { lastSent.Remove(gone); sentSignals.Remove(gone); foreach (var m in sees.Values) m.Remove(gone); }
+            var all = new List<(SubGridBody Body, AtlasPoseDto News)>(); bool any = false;
             foreach (var b in reg.Bodies.Values)
             {
                 var at = b.LocalToWorld(new Vec3d());
@@ -588,22 +588,54 @@ namespace AtlasCore
                     if (!known.TryGetValue(k, out float was) || System.Math.Abs(v - was) > 0.0005f) { (news ??= new())[k] = v; known[k] = v; }
                 ridersOf.TryGetValue(b.Id, out var riders);
                 // A body that lies still needs no message, except now and then for whoever has just come near.
-                bool still = lastSent.TryGetValue(b.Id, out var last) && last.At.SquareDistanceTo(at) < 1e-12 && System.Math.Abs(last.Rot.X * b.RotationQuat.X + last.Rot.Y * b.RotationQuat.Y + last.Rot.Z * b.RotationQuat.Z + last.Rot.W * b.RotationQuat.W) > 1 - 1e-12;
-                if (still && news == null && riders == null && simTime - last.Time < 1.0) continue;
-                lastSent[b.Id] = (at, b.RotationQuat, simTime);
-                var v0 = b.VelocityAt(at);
-                pkt.Poses.Add(new AtlasPoseDto
-                {
-                    Id = b.Id.ToString("N"),
-                    Px = at.X, Py = at.Y, Pz = at.Z,
-                    Rx = b.RotationQuat.X, Ry = b.RotationQuat.Y, Rz = b.RotationQuat.Z, Rw = b.RotationQuat.W,
-                    Vx = v0.X, Vy = v0.Y, Vz = v0.Z,
-                    Ax = b.AngularVelocity.X, Ay = b.AngularVelocity.Y, Az = b.AngularVelocity.Z,
-                    Anchored = b.IsAnchored, Sleeping = b.IsSleeping,
-                    Signals = news, Riders = riders
-                });
+                bool still = lastSent.TryGetValue(b.Id, out var last) && last.At.SquareDistanceTo(at) < 1e-12 && System.Math.Abs(last.Rot.X * b.RotationQuat.X + last.Rot.Y * b.RotationQuat.Y + last.Rot.Z * b.RotationQuat.Z + last.Rot.W * b.RotationQuat.W) > 1 - 1e-13;
+                if (still && news == null && riders == null && simTime - last.Time < 1.0) { all.Add((b, null)); continue; }
+                lastSent[b.Id] = (at, b.RotationQuat, simTime); all.Add((b, Pose(b, at, news, riders))); any = true;
             }
-            if (pkt.Poses.Count > 0) serverNet.BroadcastPacket(pkt);
+            // Every player hears about what they can see, as often as it moves, and about everything else once in a while. Those who see the same get the same message, made once.
+            var groups = new List<(List<AtlasPoseDto> Poses, List<IServerPlayer> For)>(); bool round = simTime - toldFar > 2; if (round) toldFar = simTime; if (!any && !round && all.Count == 0) return;
+            foreach (var who in sapi.World.AllOnlinePlayers)
+            {
+                if (who is not IServerPlayer { ConnectionState: EnumClientState.Playing, Entity: { } me } p) continue; if (!sees.TryGetValue(p.PlayerUID, out var seen)) sees[p.PlayerUID] = seen = new(); List<AtlasPoseDto> poses = null;
+                foreach (var (b, news) in all)
+                {
+                    var say = news; if (!InSight(p, me, b.Position, b.BoundingRadius)) { seen.Remove(b.Id); if (!round) continue; say = Pose(b, b.LocalToWorld(new Vec3d()), null, null); }
+                    else if (seen.Add(b.Id)) { ridersOf.TryGetValue(b.Id, out var riders); say = Pose(b, b.LocalToWorld(new Vec3d()), b.CopySignals().ToDictionary(q => q.Key, q => (float)q.Value), riders); }
+                    if (say != null) (poses ??= new()).Add(say);
+                }
+                if (poses == null) continue; var same = groups.FirstOrDefault(g => g.Poses.Count == poses.Count && g.Poses.SequenceEqual(poses)); if (same.For != null) same.For.Add(p); else groups.Add((poses, new() { p }));
+            }
+            foreach (var (poses, who) in groups) { var pkt = new AtlasPoseBatchPacket { Time = simTime, Poses = poses }; Traffic?.Invoke(pkt, who.Count); serverNet.SendPacket(pkt, who.ToArray()); }
+            if (round) foreach (var gone in sees.Keys.Where(k => sapi.World.PlayerByUid(k) is not IServerPlayer { ConnectionState: EnumClientState.Playing }).ToList()) sees.Remove(gone);
+        }
+
+        /// <summary>Which bodies each player is kept up to date about.</summary>
+        readonly Dictionary<string, HashSet<Guid>> sees = new(); double toldFar = -9;
+        /// <summary>For tests: every message about positions and ropes, and to how many it goes.</summary>
+        internal static Action<object, int> Traffic;
+
+        /// <summary>Whether something this large there is near enough for a player to see, with room to spare for the way it goes until the next look.</summary>
+        static bool InSight(IServerPlayer p, Entity me, Vec3d at, double size) { double far = System.Math.Max(128, p.WorldData?.LastApprovedViewDistance ?? 256) + size + 64, dx = me.Pos.X - at.X, dz = me.Pos.Z - at.Z; return dx * dx + dz * dz < far * far; }
+
+        static AtlasPoseDto Pose(SubGridBody b, Vec3d at, Dictionary<string, float> signals, List<AtlasRiderDto> riders)
+        {
+            var v = b.VelocityAt(at); var q = b.RotationQuat; var w = b.AngularVelocity;
+            return new AtlasPoseDto { Id = b.Id.ToByteArray(), Px = at.X, Py = at.Y, Pz = at.Z, Rx = (float)q.X, Ry = (float)q.Y, Rz = (float)q.Z, Rw = (float)q.W, Vx = (float)v.X, Vy = (float)v.Y, Vz = (float)v.Z, Ax = (float)w.X, Ay = (float)w.Y, Az = (float)w.Z, Anchored = b.IsAnchored, Sleeping = b.IsSleeping, Signals = signals, Riders = riders };
+        }
+
+        /// <summary>New ropes and lost ones concern everybody. How one hangs right now only those who can see it.</summary>
+        void SendRopes(AtlasRopesPacket pkt)
+        {
+            if (serverNet == null) return; if (pkt.Ropes != null || pkt.Gone != null) { var known = new AtlasRopesPacket { Time = pkt.Time, Ropes = pkt.Ropes, Gone = pkt.Gone }; Traffic?.Invoke(known, sapi.World.AllOnlinePlayers.Length); serverNet.BroadcastPacket(known); } if (pkt.Shapes == null) return;
+            // How far each reaches from its first point: a long one may begin out of sight and end right here.
+            double Reach(AtlasRopeShapeDto s) { double x = 0, y = 0, z = 0, far = 0; for (int i = 0; s.Steps != null && i + 2 < s.Steps.Length; i += 3) { x += s.Steps[i]; y += s.Steps[i + 1]; z += s.Steps[i + 2]; far = System.Math.Max(far, x * x + y * y + z * z); } return System.Math.Sqrt(far) / 200; }
+            var all = pkt.Shapes.Select(s => (Shape: s, At: new Vec3d(s.X, s.Y, s.Z), Reach: Reach(s))).ToList(); var groups = new List<(List<AtlasRopeShapeDto> Shapes, List<IServerPlayer> For)>();
+            foreach (var who in sapi.World.AllOnlinePlayers)
+            {
+                if (who is not IServerPlayer { ConnectionState: EnumClientState.Playing, Entity: { } me } p) continue; var shapes = all.Where(s => InSight(p, me, s.At, s.Reach)).Select(s => s.Shape).ToList(); if (shapes.Count == 0) continue;
+                var same = groups.FirstOrDefault(g => g.Shapes.Count == shapes.Count && g.Shapes.SequenceEqual(shapes)); if (same.For != null) same.For.Add(p); else groups.Add((shapes, new() { p }));
+            }
+            foreach (var (shapes, who) in groups) { var some = new AtlasRopesPacket { Time = pkt.Time, Shapes = shapes }; Traffic?.Invoke(some, who.Count); serverNet.SendPacket(some, who.ToArray()); }
         }
 
         // ------------------------------------------------------------ People and animals aboard
