@@ -110,6 +110,21 @@ namespace AtlasCore.Physics
         /// <summary>Of a cell, all that the shape needs to know.</summary>
         internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false);
 
+        /// <summary>
+        /// For the wind: panels that lie within four blocks of each other and look nearly the same way, taken as one. The wind does not differ between them, and a balloon has thousands.
+        /// In the water every panel stays by itself, because there it matters which of them are under.
+        /// </summary>
+        static List<Panel> Merged(Panel[] all)
+        {
+            var sums = new Dictionary<(int, int, int, int), (double X, double Y, double Z, double Nx, double Ny, double Nz, double A)>(all.Length / 2);
+            foreach (var p in all)
+            {
+                int way = ((int)System.Math.Round(p.Nx * 6) + 6) * 169 + ((int)System.Math.Round(p.Ny * 6) + 6) * 13 + (int)System.Math.Round(p.Nz * 6) + 6; var key = ((int)System.Math.Floor(p.X) >> 2, (int)System.Math.Floor(p.Y) >> 2, (int)System.Math.Floor(p.Z) >> 2, way);
+                sums.TryGetValue(key, out var s); sums[key] = (s.X + p.X * p.Area, s.Y + p.Y * p.Area, s.Z + p.Z * p.Area, s.Nx + p.Nx * p.Area, s.Ny + p.Ny * p.Area, s.Nz + p.Nz * p.Area, s.A + p.Area);
+            }
+            var made = new List<Panel>(sums.Count); foreach (var s in sums.Values) { double n = System.Math.Sqrt(s.Nx * s.Nx + s.Ny * s.Ny + s.Nz * s.Nz); made.Add(new Panel { X = s.X / s.A, Y = s.Y / s.A, Z = s.Z / s.A, Nx = s.Nx / n, Ny = s.Ny / n, Nz = s.Nz / n, Area = s.A }); } return made;
+        }
+
         internal static HullMap Build(IReadOnlyCollection<VoxelCell> cells, HullMap old)
         {
             var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved);
@@ -326,7 +341,7 @@ namespace AtlasCore.Physics
 
             // Whole rows for the processor, the last one filled up with panels that have no area.
             double[][] Rows(int count, int wide) { int full = (count + Vector<double>.Count - 1) / Vector<double>.Count * Vector<double>.Count; var rows = new double[wide][]; for (int r = 0; r < wide; r++) rows[r] = new double[full]; return rows; }
-            map.Sides = Rows(map.Panels.Length, 7); for (int i = 0; i < map.Panels.Length; i++) { var q = map.Panels[i]; (map.Sides[0][i], map.Sides[1][i], map.Sides[2][i], map.Sides[3][i], map.Sides[4][i], map.Sides[5][i], map.Sides[6][i]) = (q.X, q.Y, q.Z, q.Nx, q.Ny, q.Nz, q.Area); }
+            var sides = Merged(map.Panels); map.Sides = Rows(sides.Count, 7); for (int i = 0; i < sides.Count; i++) { var q = sides[i]; (map.Sides[0][i], map.Sides[1][i], map.Sides[2][i], map.Sides[3][i], map.Sides[4][i], map.Sides[5][i], map.Sides[6][i]) = (q.X, q.Y, q.Z, q.Nx, q.Ny, q.Nz, q.Area); }
             var slim = new List<Cell>(); foreach (var c in cells) if (!c.Tight && !c.OwnWind && !map.dry.ContainsKey((c.X, c.Y, c.Z)) && c.Carved is not { Wall: true }) slim.Add(c);          // what stands down in the hull is out of the wind
             map.SlimCount = slim.Count; map.Slim = Rows(slim.Count, 4); for (int i = 0; i < slim.Count; i++) { var q = slim[i]; (map.Slim[0][i], map.Slim[1][i], map.Slim[2][i], map.Slim[3][i]) = (q.X + .5, q.Y + .5, q.Z + .5, System.Math.Pow(q.Fill, 2.0 / 3.0)); }
             return map;
