@@ -215,6 +215,8 @@ namespace AtlasCore.Client
                 lights.Add((new Vec3d(c.X + .5, c.Y + .5, c.Z + .5), new Vec3f((rgb >> 16 & 255) * k, (rgb >> 8 & 255) * k, (rgb & 255) * k)));
             }
             if (mesh == null || mesh.VerticesCount == 0) return;
+            // Chiselled blocks leave their colour out, for in the landscape the game paints it in later. Without one they would be there and nobody could see them.
+            if (mesh.Rgba != null) for (int v = 0; v < mesh.VerticesCount * 4; v += 4) if (mesh.Rgba[v + 3] == 0) mesh.Rgba[v] = mesh.Rgba[v + 1] = mesh.Rgba[v + 2] = mesh.Rgba[v + 3] = 255;
 
             bool Hidden(int quad)
             {
