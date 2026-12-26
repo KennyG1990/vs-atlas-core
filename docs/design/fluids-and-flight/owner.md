@@ -14,6 +14,6 @@
 
 If a second mod ever wants moving pictures, `MovingPicture` moves down into Atlas Core. Tag and pages stay as they are. Not before: sharing code that has one user only costs work.
 
-**Installation note:** somebody who installs only Real Ropes does not get the course.
+**Installation note:** somebody who installs only RopeWerks does not get the course.
 
 **If it has to be in Atlas Core after all:** the pages are then added by code through `ModSystemSurvivalHandbook.OnInitCustomPages`, after the game's own, and chapter 16 is chosen by whether Horizons & Hulls is loaded.
