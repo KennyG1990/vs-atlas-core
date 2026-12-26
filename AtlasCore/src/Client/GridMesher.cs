@@ -128,6 +128,12 @@ namespace AtlasCore.Client
             wholeIn = .3;                                           // a balloon with all its ropes takes a while to draw. Not again for every single plank
         }
 
+        /// <summary>Takes over what a part looks like now, if that has changed.</summary>
+        public void Renew(GridPart p)
+        {
+            if (p.Renew?.Invoke() is not { } mesh) return; p.Ref?.Dispose(); p.Ref = null; if (mesh.VerticesCount == 0) return; Shade(mesh, false, p.OpenAir); p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh = mesh);
+        }
+
         void Drop((int, int, int) k)
         {
             if (!parts.Remove(k, out var list)) return;
@@ -146,7 +152,7 @@ namespace AtlasCore.Client
             {
                 foreach (var p in maker.CreateParts(capi, this, k.X, k.Y, k.Z))
                 {
-                    if (p.Mesh == null || p.Mesh.VerticesCount == 0) continue;
+                    if (p.Mesh == null || p.Mesh.VerticesCount == 0) { if (p.Renew != null) list.Add(p); continue; }
                     Shade(p.Mesh, false, p.OpenAir);
                     p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh);
                     list.Add(p);

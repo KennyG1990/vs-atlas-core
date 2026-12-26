@@ -915,6 +915,7 @@ namespace AtlasCore
         static bool Sewn(Block b) => b?.Attributes is { } a && (a["atlasSewn"].AsBool(false) || a["atlasCloth"].AsBool(false));
 
         /// <summary>The ground, water and wild plants a hull may touch are never part of it.</summary>
+        bool IAtlasPhysicsApi.IsLandscape(Block b) => IsLandscape(b);
         static bool IsLandscape(Block b)
         {
             if (b.BlockMaterial is EnumBlockMaterial.Air or EnumBlockMaterial.Water or EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Sand
