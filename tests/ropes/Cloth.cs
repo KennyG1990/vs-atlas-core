@@ -1,0 +1,75 @@
+// Cloth on its own, without the game: dotnet run --project tests/ropes -c Release -- cloth
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using AtlasCore.Physics;
+
+static class ClothBench
+{
+    const double Dt = .025, G = 9.81; static int bad;
+    static void Check(string what, bool good, FormattableString how) { if (!good) bad++; Console.WriteLine($"{(good ? "PASS" : "FAIL")} {what}: {FormattableString.Invariant(how)}"); }
+    static List<(int, V3, V3)> Keep(Sheet s, params int[] points) => points.Select(p => (p, s.P[p], new V3())).ToList();
+    static int[] Corners(Sheet s) => new[] { s.At(0, 0), s.At(s.U, 0), s.At(s.U, s.V), s.At(0, s.V) };
+    static V3 Sum(IEnumerable<V3> all) { var t = new V3(); foreach (var v in all) t += v; return t; }
+
+    public static int All()
+    {
+        // a long strip between two walls hangs in the curve a chain hangs in
+        foreach (double each in new[] { 1.0, .5 })
+        {
+            double far = 8, length = 10, lo = .1, hi = 100; for (int i = 0; i < 80; i++) { double m = (lo + hi) / 2; if (2 * m * Math.Sinh(far / 2 / m) > length) lo = m; else hi = m; } double sag = lo * (Math.Cosh(far / 2 / lo) - 1);
+            var s = Sheet.Between(new V3(0, 10, 0), new V3(far, 10, 0), new V3(far, 10, 1), new V3(0, 10, 1), length / far - 1, each, 24); s.Hold(Keep(s, Corners(s).Concat(Enumerable.Range(0, s.V + 1).SelectMany(v => new[] { s.At(0, v), s.At(s.U, v) })).Distinct().ToArray()));
+            for (int i = 0; i < 20 / Dt; i++) s.Step(Dt, new V3()); double deep = 10 - s.P.Min(p => p.Y); var pull = Sum(s.Pull); double kg = s.Area * s.KgPerArea;
+            Check($"a strip of 10 blocks between walls 8 apart, net of {each}: hangs like a chain, and its weight is on the walls", Math.Abs(deep / sag - 1) < .05 && Math.Abs(-pull.Y / (kg * G) - 1) < .05, $"hangs {deep:0.00} deep, a chain {sag:0.00}; pulls {-pull.Y:0.0} N down, weighs {kg * G:0.0}");
+        }
+        // across the wind, held at its four corners
+        foreach (double blows in new[] { 3.0, 10, 20 }) foreach (double each in new[] { 1.0, .4 })
+        {
+            var s = Sheet.Between(new V3(0, 0, 0), new V3(4, 0, 0), new V3(4, 3, 0), new V3(0, 3, 0), .04, each, 24); s.Hold(Keep(s, Corners(s))); var pull = new V3(); var push = new V3(); int n = 0;
+            for (int i = 0; i < 20 / Dt; i++) { s.Step(Dt, new V3(0, 0, blows)); if (i * Dt > 10) { pull += Sum(s.Pull); push += s.Blown; n++; } } pull *= 1.0 / n; push *= 1.0 / n; double flat = .95 * 1.2 * .5 * 1.225 * blows * blows * 12;
+            Check($"4 by 3 blocks across a wind of {blows:0}, net of {each}: what it pulls is what the wind pushes, and that is what a flat board of that size gets", Math.Abs(pull.Z / push.Z - 1) < .02 && pull.Z / flat is > .85 and < 1.12 && !s.Torn, $"pulls {pull.Z:0} N, pushed {push.Z:0}, a board {flat:0}; bulges {s.P.Max(p => p.Z):0.00}, strain {s.Strain:0.000}");
+        }
+        // a sail at an angle: lift is square to the wind
+        {
+            double a = 15 * Math.PI / 180; V3 X(double x) => new(x * Math.Cos(a), 0, x * Math.Sin(a)); var up = new V3(0, 5, 0); var s = Sheet.Between(X(0), X(3), X(3) + up, up, .02, .75, 24); s.Hold(Keep(s, Enumerable.Range(0, s.V + 1).SelectMany(v => new[] { s.At(0, v), s.At(s.U, v) }).ToArray())); var pull = new V3(); int n = 0;
+            for (int i = 0; i < 15 / Dt; i++) { s.Step(Dt, new V3(10, 0, 0)); if (i * Dt > 8) { pull += Sum(s.Pull); n++; } } pull *= 1.0 / n; double q = .5 * 1.225 * 100 * 15, cl = Math.Abs(pull.Z) / q, cd = pull.X / q;
+            Check("a sail at 15 degrees to the wind pulls across it far more than along it", cl is > .4 and < 1.1 && cl > 2 * cd, $"across {pull.Z:0} N ({cl:0.00}), along {pull.X:0} N ({cd:0.00}), strain {s.Strain:0.000}");
+        }
+        // a flag
+        foreach (double blows in new[] { 0.0, 4, 12, 40 })
+        {
+            var s = Sheet.Between(new V3(0, 10, 0), new V3(3, 10, 0), new V3(3, 8, 0), new V3(0, 8, 0), 0, .4, 24); s.Hold(Keep(s, s.At(0, 0), s.At(0, s.V))); double fast = 0, most = 0, high = 0; int n = 0;
+            double calm = blows == 0 ? 25 : 8; for (int i = 0; i < (calm + 12) / Dt; i++) { double t = i * Dt; s.Step(Dt, new V3(blows * (1 + .2 * Math.Sin(t * 2)), 0, blows * .15 * Math.Sin(t * 1.3))); if (t > calm) { fast = Math.Max(fast, s.Speed.Max(v => v.Length)); most = Math.Max(most, s.P.Max(p => (p - new V3(0, 9, 0)).Length)); high += s.P[s.At(s.U, 0)].Y; n++; } } high /= n;
+            Check($"a flag in a wind of {blows:0}: {(blows == 0 ? "hangs down" : "flies")}, and stays in one piece", s.P.All(p => p.Sound) && most < 3.6 && (blows == 0 ? high < 8 && s.Rest > 1 : blows < 10 || high > 9) && fast < 3 * blows + 1, $"its far corner on average {10 - high:0.00} below the top, fastest point {fast:0.0} blocks/s, strain {s.Strain:0.000}, torn {s.Torn}, still for {s.Rest:0.0} s");
+        }
+        // dropped on a post, and on the ground
+        {
+            void Ground(V3 lo, V3 hi, List<RopeWall> into) { for (int x = (int)Math.Floor(lo.X); x <= hi.X; x++) for (int y = (int)Math.Floor(lo.Y); y <= hi.Y; y++) for (int z = (int)Math.Floor(lo.Z); z <= hi.Z; z++) { bool S(int a, int b, int c) => b < 0 || a == 0 && c == 0 && b < 3; if (S(x, y, z)) into.Add(new RopeWall { Min = new V3(x, y, z), Max = new V3(x + 1, y + 1, z + 1), Shut = (S(x - 1, y, z) ? 1 : 0) | (S(x + 1, y, z) ? 2 : 0) | (S(x, y - 1, z) ? 4 : 0) | (S(x, y + 1, z) ? 8 : 0) | (S(x, y, z - 1) ? 16 : 0) | (S(x, y, z + 1) ? 32 : 0) }); } }
+            foreach (double each in new[] { .8, .4 })
+            {
+                var s = Sheet.Between(new V3(-2, 5, -2), new V3(3, 5, -2), new V3(3, 5, 3), new V3(-2, 5, 3), 0, each, 24); s.Hold(new List<(int, V3, V3)>()); int inside = 0; for (int i = 0; i < 25 / Dt; i++) { s.Step(Dt, new V3(), 1.225, Ground); inside += s.P.Count(p => p.Y < -.01 || p.X > .01 && p.X < .99 && p.Z > .01 && p.Z < .99 && p.Y < 2.99); }
+                double top = s.P.Max(p => p.Y); var low = Corners(s).Select(c => s.P[c].Y).ToArray();
+                Check($"a cloth of 5 by 5 dropped on a post three high, net of {each}: it drapes over it and lies still", inside == 0 && top is > 3 and < 3.2 && low.Max() < 1.2 && s.Rest > 1, $"on top {top:0.00}, corners at {string.Join(" ", low.Select(v => v.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)))}, points inside {inside}, still for {s.Rest:0.0} s");
+            }
+        }
+        // more wind than it bears
+        {
+            double tears = 0, before = 0, after = 0; var s = Sheet.Between(new V3(0, 0, 0), new V3(6, 0, 0), new V3(6, 6, 0), new V3(0, 6, 0), .03, 1, 24, .1, 2500, .08); s.Hold(Keep(s, Corners(s)));
+            for (int i = 0; i < 80 / Dt && after == 0; i++) { double w = i * Dt * .8; s.Step(Dt, new V3(0, 0, w)); if (!s.Torn) before = Sum(s.Pull).Z; else if (tears == 0) tears = w; else if (w > tears + 4) after = Sum(s.Pull).Z; }
+            Check("thin cloth, more and more wind: it tears, and what is torn pulls less", tears > 3 && after < before && s.P.All(p => p.Sound), $"tore at {tears:0.0} blocks/s with {before:0} N on it, {s.Whole.Count(w => !w)} of {s.Whole.Length} cells gone, then {after:0} N");
+        }
+        // held by something that moves: a ship that rolls and jerks
+        {
+            var s = Sheet.Between(new V3(0, 0, 0), new V3(5, 0, 0), new V3(5, 6, 0), new V3(0, 6, 0), .03, 1, 6); var at = Corners(s); var from = at.Select(p => s.P[p]).ToArray(); double most = 0, stretched = 0; for (int i = 0; i < 30 / Dt; i++) { double t = i * Dt; V3 M(double q) => new(2 * Math.Sin(q * 3) + (q > 15 ? (q - 15) * 9 : 0), .5 * Math.Sin(q * 5), 0); s.Hold(at.Select((p, k) => (p, from[k] + M(t), (M(t + Dt) - M(t)) * (1 / Dt))).ToList()); s.Step(Dt, new V3(8, 0, 6)); most = Math.Max(most, s.Pull.Max(v => v.Length)); var o = from[0] + M(t + Dt); stretched = Math.Max(stretched, s.P.Max(p => (p - o).Length)); }
+            Check("on a ship that rolls and then runs off, it comes along and keeps its size", s.P.All(p => p.Sound) && stretched < 8.7 && !s.Torn, $"no point further than {stretched:0.0} from the corner of a sail 7.8 across, at most {most:0} N on a corner");
+        }
+        // what it costs
+        foreach (var (each, most, what, limit) in new[] { (1.0, 6, "coarse, as the server has it", 50.0), (.4, 24, "fine, as a player sees it", 600.0) })
+        {
+            var s = Sheet.Between(new V3(0, 0, 0), new V3(8, 0, 0), new V3(8, 8, 0), new V3(0, 8, 0), .03, each, most); s.Hold(Keep(s, Corners(s))); for (int i = 0; i < 400; i++) s.Step(Dt, new V3(2, 0, 8)); var all = new List<double>(); for (int i = 0; i < 600; i++) { var w = Stopwatch.StartNew(); s.Step(Dt, new V3(2, 0, 8)); all.Add(w.Elapsed.TotalMilliseconds * 1000); } all.Sort();
+            Check($"a sail of 8 by 8, {what}: a step costs little", all[60] < limit, $"{s.U} by {s.V} cells, {all[60]:0} microseconds when nothing else is in the way, {all[300]:0} as a rule, the slowest in a hundred {all[594]:0}");
+        }
+        Console.WriteLine(bad == 0 ? "ALL PASS" : $"{bad} FAILED"); return bad;
+    }
+}

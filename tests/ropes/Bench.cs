@@ -132,6 +132,7 @@ static class Bench
 
     static void Main(string[] only)
     {
+        if (only.Length > 0 && only[0] == "cloth") { System.Environment.ExitCode = ClothBench.All(); return; }
         if (only.Length > 0 && only[0] == "down") { LetDown(); return; }
         if (only.Length > 0 && only[0] == "wound") { Wound(); return; }
         if (only.Length > 0 && only[0] == "edges") { Edges(only.Length > 1); return; }
