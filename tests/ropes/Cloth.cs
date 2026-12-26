@@ -64,6 +64,23 @@ static class ClothBench
             var s = Sheet.Between(new V3(0, 0, 0), new V3(5, 0, 0), new V3(5, 6, 0), new V3(0, 6, 0), .03, 1, 6); var at = Corners(s); var from = at.Select(p => s.P[p]).ToArray(); double most = 0, stretched = 0; for (int i = 0; i < 30 / Dt; i++) { double t = i * Dt; V3 M(double q) => new(2 * Math.Sin(q * 3) + (q > 15 ? (q - 15) * 9 : 0), .5 * Math.Sin(q * 5), 0); s.Hold(at.Select((p, k) => (p, from[k] + M(t), (M(t + Dt) - M(t)) * (1 / Dt))).ToList()); s.Step(Dt, new V3(8, 0, 6)); most = Math.Max(most, s.Pull.Max(v => v.Length)); var o = from[0] + M(t + Dt); stretched = Math.Max(stretched, s.P.Max(p => (p - o).Length)); }
             Check("on a ship that rolls and then runs off, it comes along and keeps its size", s.P.All(p => p.Sound) && stretched < 8.7 && !s.Torn, $"no point further than {stretched:0.0} from the corner of a sail 7.8 across, at most {most:0} N on a corner");
         }
+        // a bag of cloth that lies in a heap and is filled with warm air
+        {
+            double wide = 10, neck = 1.2; var rings = new List<(double, double, double)>(); int up = 14; for (int v = 0; v <= up; v++) { double t = .12 + (Math.PI - .16) * v / up; rings.Add((wide - wide * Math.Cos(t), Math.Max(v == 0 ? neck : .3, wide * Math.Sin(t)), Math.Max(v == 0 ? neck : .3, wide * Math.Sin(t)))); }
+            var s = Sheet.Bag(new V3(0, 3, 0), 20, rings, .1); double full = s.Room(), ball = 4 / 3.0 * Math.PI * wide * wide * wide; var foot = Enumerable.Range(0, s.U).Select(u => (s.At(u, 0), s.P[s.At(u, 0)], new V3())).ToList(); var rnd = new Random(4);
+            // the heap: every ring drawn in and laid down round the mouth
+            for (int v = 1; v <= s.V; v++) for (int u = 0; u < s.U; u++) { double a = u * 2 * Math.PI / s.U, r = 1.3 + 2.2 * Math.Abs(Math.Sin(v * 1.3)) + rnd.NextDouble() * .4; s.P[s.At(u, v)] = new V3(r * Math.Cos(a), 3.2 + v * .05 + rnd.NextDouble() * .1, r * Math.Sin(a)); }
+            s.Hold(foot); void Ground(V3 lo, V3 hi, List<RopeWall> into) { for (int x = (int)Math.Floor(lo.X); x <= hi.X; x++) for (int z = (int)Math.Floor(lo.Z); z <= hi.Z; z++) for (int y = (int)Math.Floor(lo.Y); y <= Math.Min(2, hi.Y); y++) into.Add(new RopeWall { Min = new V3(x, y, z), Max = new V3(x + 1, y + 1, z + 1), Shut = 4 | 1 | 2 | 16 | 32 }); }
+            var tale = new List<string>(); double worst = 0, highest = 0; var took = Stopwatch.StartNew();
+            for (int i = 0; i < 60 / Dt; i++)
+            {
+                double t = i * Dt, share = Math.Min(1, t / 45), want = full * share, has = s.Room(), press = Math.Clamp((want - has) / full * 300, -25, 9); s.Inside = p => Math.Max(-1, press + 2.8 * Math.Max(0, p.Y - 3) * share); s.Step(Dt, new V3(1.5, 0, 0), 1.225, Ground); if (t > 1) worst = Math.Max(worst, s.Speed.Max(v => v.Length)); highest = Math.Max(highest, s.P.Max(p => p.Y));
+                if (i % (int)(7.5 / Dt) == 0) tale.Add(FormattableString.Invariant($"{t:0}s {has / full * 100:0}% {s.P.Max(p => p.Y) - 3:0} high"));
+            }
+            Check("a bag in a heap, filled for three quarters of a minute: it stands up, grows round and stays so", s.P.All(p => p.Sound) && s.Room() > .93 * full && s.Room() < 1.15 * full && !s.Torn && worst < 14, $"room {s.Room():0} of {full:0} (a ball {ball:0}), fastest point {worst:0.0} blocks/s, a second takes {took.Elapsed.TotalMilliseconds / 60:0.0} ms; {string.Join(", ", tale)}");
+            // and the fire goes out
+            for (int i = 0; i < 40 / Dt; i++) { s.Inside = null; s.Step(Dt, new V3(1.5, 0, 0), 1.225, Ground); } Check("without warm air it sinks down in folds and lies still", s.P.Max(p => p.Y) < 8 && s.P.All(p => p.Sound && p.Y > 2.9), $"{s.P.Max(p => p.Y) - 3:0.0} high, still for {s.Rest:0} s");
+        }
         // what it costs
         foreach (var (each, most, what, limit) in new[] { (1.0, 6, "coarse, as the server has it", 50.0), (.4, 24, "fine, as a player sees it", 600.0) })
         {

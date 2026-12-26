@@ -47,7 +47,7 @@ namespace AtlasCore.Runtime
                 if ((c.CheckIn -= dt) <= 0) { c.CheckIn = .5 + sapi.World.Rand.NextDouble() * .1; Look(c); }
                 if (!c.Awake) continue;
                 var now = new V3?[4]; for (int k = 0; k < 4; k++) now[k] = ropes.Knot(c.Ends[k]);
-                if (c.Were == null) { c.Were = new V3[4]; for (int k = 0; k < 4; k++) c.Were[k] = now[k] ?? c.Net.P[Cloth.Corner(c.Net, k)]; c.Net.Spread(c.Were[0], c.Were[1], c.Were[2], c.Were[3]); }
+                if (c.Were == null) { c.Were = new V3[4]; for (int k = 0; k < 4; k++) c.Were[k] = c.First(k, now); c.Net.Spread(c.Were[0], c.Were[1], c.Were[2], c.Were[3], c.Slack); }
                 if (Enumerable.Range(0, 4).Any(k => now[k] is { } p && (p - c.Were[k]).Length > 12)) { c.Were = null; continue; }      // set down somewhere else altogether
                 c.Hold(c.Net, k => now[k], c.Were, dt); var mid = c.Net.P[c.Net.At(c.Net.U / 2, c.Net.V / 2)]; int holes = c.Net.Torn ? c.Net.Whole.Count(w => !w) : 0;
                 c.Net.Step(dt, ropes.Wind(mid), Air.Density(15, mid.Y - sapi.World.SeaLevel));

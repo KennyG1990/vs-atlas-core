@@ -70,7 +70,7 @@ namespace AtlasCore.Client
             if (t.Were == null)
             {
                 // It comes into sight hanging, not falling: a second and a half of its life goes by at once.
-                t.Were = new V3[4]; for (int k = 0; k < 4; k++) t.Were[k] = now[k] ?? c.Seen.P[Cloth.Corner(c.Seen, k)]; if (now.Any(p => p != null)) c.Seen.Spread(t.Were[0], t.Were[1], t.Were[2], t.Were[3]); t.Owed = 1.5; t.Fresh = true;
+                t.Were = new V3[4]; for (int k = 0; k < 4; k++) t.Were[k] = c.First(k, now); if (now.Any(p => p != null)) c.Seen.Spread(t.Were[0], t.Were[1], t.Were[2], t.Were[3], c.Slack); t.Owed = 1.5; t.Fresh = true;
             }
             bool moved = Enumerable.Range(0, 4).Any(k => now[k] is { } p && (p - t.Were[k]).Length > .001);
             t.Owed = System.Math.Min(t.Owed + dt, t.Fresh ? 1.5 : .1); double wait = away > 60 ? .1 : Step; if (t.Owed < wait) return;

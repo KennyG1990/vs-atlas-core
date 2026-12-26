@@ -45,8 +45,13 @@ namespace AtlasCore.Physics
         /// <summary>For how long nothing in it has moved worth speaking of.</summary>
         public double Rest { get; private set; }
 
-        public int Points => (U + 1) * (V + 1);
-        public int At(int u, int v) => v * (U + 1) + u;
+        /// <summary>Sewn together along its two sides, like a sleeve or a bag: the last point of a row is the first one again.</summary>
+        public bool Closed { get; private set; }
+        int Row => Closed ? U : U + 1;
+        public int Points => Row * (V + 1);
+        public int At(int u, int v) => v * Row + (Closed && u == U ? 0 : u);
+        /// <summary>How much harder the air presses on the inside than on the outside, at each height, in newtons for a block by a block. Only for what is sewn together.</summary>
+        public Func<V3, double> Inside;
 
         public Sheet(double kgPerArea, double breaks, double stretch) { KgPerArea = kgPerArea; Breaks = breaks; Stretch = stretch; }
 
@@ -57,6 +62,23 @@ namespace AtlasCore.Physics
             var s = new Sheet(kgPerArea, breaks, stretch); s.Net(Cells(System.Math.Max((b - a).Length, (c - d).Length)), Cells(System.Math.Max((d - a).Length, (c - b).Length)));
             for (int v = 0; v <= s.V; v++) for (int u = 0; u <= s.U; u++) { double x = (double)u / s.U, y = (double)v / s.V; s.P[s.At(u, v)] = (a * (1 - x) + b * x) * (1 - y) + (d * (1 - x) + c * x) * y; }
             s.Cut(1 + spare); return s;
+        }
+
+        /// <summary>A bag, sewn from rings one above the other: how high each is, and how wide along and across. It is cut to this shape, and lies wherever its points are put afterwards.</summary>
+        public static Sheet Bag(V3 middle, int around, IReadOnlyList<(double Y, double Long, double Wide)> rings, double kgPerArea = .1, double breaks = 20000, double stretch = .08)
+        {
+            var s = new Sheet(kgPerArea, breaks, stretch) { Closed = true, Leaks = 0 }; s.Net(around, rings.Count - 1);
+            for (int v = 0; v <= s.V; v++) for (int u = 0; u < around; u++) { double a = u * 2 * System.Math.PI / around; s.P[s.At(u, v)] = middle + new V3(rings[v].Long * System.Math.Cos(a), rings[v].Y, rings[v].Wide * System.Math.Sin(a)); }
+            s.Cut(1); return s;
+        }
+
+        /// <summary>How much room there is in it, reckoned from its middle, with lids on both ends.</summary>
+        public double Room()
+        {
+            var o = new V3(); foreach (var p in P) o += p; o *= 1.0 / Points; double six = 0;
+            for (int v = 0; v < V; v++) for (int u = 0; u < U; u++) { V3 a = P[At(u, v)] - o, b = P[At(u + 1, v)] - o, c = P[At(u + 1, v + 1)] - o, d = P[At(u, v + 1)] - o; six += a.Dot(c.Cross(b)) + a.Dot(d.Cross(c)); }
+            foreach (int v in new[] { 0, V }) { var m = new V3(); for (int u = 0; u < U; u++) m += P[At(u, v)] - o; m *= 1.0 / U; for (int u = 0; u < U; u++) { V3 a = P[At(u, v)] - o, b = P[At(u + 1, v)] - o; six += v == 0 ? m.Dot(a.Cross(b)) : m.Dot(b.Cross(a)); } }
+            return six / 6;
         }
 
         void Net(int u, int v) { (U, V) = (u, v); int n = Points; P = new V3[n]; Speed = new V3[n]; push = new V3[n]; before = new V3[n]; kg = new double[n]; give = new double[n]; hold = new int[n]; area = new double[U * V]; Whole = new bool[U * V]; System.Array.Fill(Whole, true); }
@@ -78,16 +100,17 @@ namespace AtlasCore.Physics
             double Tall(int u, int v) => ((P[At(u, v)] - P[At(u, v + 1)]).Length + (P[At(u + 1, v)] - P[At(u + 1, v + 1)]).Length) / 4 * larger;
             double Broad(int u, int v) => ((P[At(u, v)] - P[At(u + 1, v)]).Length + (P[At(u, v + 1)] - P[At(u + 1, v + 1)]).Length) / 4 * larger;
             for (int v = 0; v <= V; v++) for (int u = 0; u < U; u++) Tie(At(u, v), At(u + 1, v), v < V ? v * U + u : -1, v > 0 ? (v - 1) * U + u : -1, (v < V ? Tall(u, v) : 0) + (v > 0 ? Tall(u, v - 1) : 0), 1);
-            for (int v = 0; v < V; v++) for (int u = 0; u <= U; u++) Tie(At(u, v), At(u, v + 1), u < U ? v * U + u : -1, u > 0 ? v * U + u - 1 : -1, (u < U ? Broad(u, v) : 0) + (u > 0 ? Broad(u - 1, v) : 0), 1);
+            for (int v = 0; v < V; v++) for (int u = 0; u <= (Closed ? U - 1 : U); u++) { int left = u > 0 ? u - 1 : Closed ? U - 1 : -1; Tie(At(u, v), At(u, v + 1), u < U ? v * U + u : -1, left >= 0 ? v * U + left : -1, (u < U ? Broad(u, v) : 0) + (left >= 0 ? Broad(left, v) : 0), 1); }
             // Slantwise the weave gives: a twentieth as firm.
             for (int v = 0; v < V; v++) for (int u = 0; u < U; u++) { double w = System.Math.Min(Tall(u, v), Broad(u, v)) * 2; Tie(At(u, v), At(u + 1, v + 1), v * U + u, -1, w, .05); Tie(At(u + 1, v), At(u, v + 1), v * U + u, -1, w, .05); }
             for (int i = 0; i < Points; i++) { double air = KgPerArea > 0 ? kg[i] / KgPerArea * Along : 0; give[i] = 1 / System.Math.Max(1e-6, kg[i] + air); }
         }
 
-        /// <summary>Spread out between these corners, at rest.</summary>
-        public void Spread(V3 a, V3 b, V3 c, V3 d)
+        /// <summary>Spread out between these corners, at rest. One with a lot to spare is held up in the middle, so that it comes down over whatever stands between its corners.</summary>
+        public void Spread(V3 a, V3 b, V3 c, V3 d, double spare = 0)
         {
-            for (int v = 0; v <= V; v++) for (int u = 0; u <= U; u++) { double x = (double)u / U, y = (double)v / V; P[At(u, v)] = (a * (1 - x) + b * x) * (1 - y) + (d * (1 - x) + c * x) * y; }
+            double lift = spare < .1 ? 0 : .7 * System.Math.Sqrt(spare) * System.Math.Min((b - a).Length + (c - d).Length, (d - a).Length + (c - b).Length) / 2;
+            for (int v = 0; v <= V; v++) for (int u = 0; u <= U; u++) { double x = (double)u / U, y = (double)v / V; P[At(u, v)] = (a * (1 - x) + b * x) * (1 - y) + (d * (1 - x) + c * x) * y + new V3(0, lift * System.Math.Pow(System.Math.Sin(System.Math.PI * x) * System.Math.Sin(System.Math.PI * y), .5), 0); }
             System.Array.Clear(Speed); System.Array.Clear(push); age = 9; Rest = 0;
         }
 
@@ -192,14 +215,14 @@ namespace AtlasCore.Physics
             System.Array.Clear(push);
             for (int v = 0; v < V; v++) for (int u = 0; u < U; u++)
             {
-                if (!Whole[v * U + u]) continue; int a = At(u, v), b = a + 1, d = a + U + 1, c = d + 1;
+                if (!Whole[v * U + u]) continue; int a = At(u, v), b = At(u + 1, v), d = At(u, v + 1), c = At(u + 1, v + 1);
                 Half(a, b, c); Half(a, c, d);
             }
             void Half(int a, int b, int c)
             {
                 var n = (P[b] - P[a]).Cross(P[c] - P[a]); double twice = n.Length; if (twice < 1e-9) return; n *= 1 / twice;
                 var air = wind - (Speed[a] + Speed[b] + Speed[c]) * (1 / 3.0); double fast = air.Length; if (fast < 1e-6) return;
-                double s = air.Dot(n) / fast, steep = System.Math.Abs(s); var f = n * (.5 * density * fast * fast * (1 - Leaks) * s / (1 / 3.0 + .5 * steep) * twice / 2); Blown += f; f *= 1 / 3.0;
+                double s = air.Dot(n) / fast, steep = System.Math.Abs(s); var f = n * (.5 * density * fast * fast * (1 - Leaks) * s / (1 / 3.0 + .5 * steep) * twice / 2); Blown += f; if (Inside != null) f -= n * (Inside((P[a] + P[b] + P[c]) * (1 / 3.0)) * twice / 2); f *= 1 / 3.0;
                 push[a] += f; push[b] += f; push[c] += f;
             }
         }

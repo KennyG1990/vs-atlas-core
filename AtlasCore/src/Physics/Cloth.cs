@@ -43,6 +43,9 @@ namespace AtlasCore.Physics
 
         public static int Corner(Sheet s, int k) => k switch { 0 => s.At(0, 0), 1 => s.At(s.U, 0), 2 => s.At(s.U, s.V), _ => s.At(0, s.V) };
 
+        /// <summary>Where a corner is to begin with: where it is tied, or as far from one that is tied as it was cut.</summary>
+        public V3 First(int k, V3?[] now) { if (now[k] is { } p) return p; for (int i = 0; i < 4; i++) if (now[i] is { } q) return q + (Cut[k] - Cut[i]); return Cut[k]; }
+
         /// <summary>A corner is held, and with a triangle the whole side that is only a point.</summary>
         public void Hold(Sheet s, Func<int, V3?> now, V3[] were, double dt)
         {
