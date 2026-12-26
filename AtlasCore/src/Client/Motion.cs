@@ -67,7 +67,7 @@ namespace AtlasCore.Client
             if (pkt.Time > newest) { newest = pkt.Time; newestAt = now; }
             foreach (var p in pkt.Poses)
             {
-                if (!Guid.TryParse(p.Id, out var id) || !reg.Bodies.TryGetValue(id, out var body)) continue;
+                if (p.Id is not { Length: 16 }) continue; var id = new Guid(p.Id); if (!reg.Bodies.TryGetValue(id, out var body)) continue;
                 if (!tracks.TryGetValue(id, out var t)) tracks[id] = t = new Track();
                 if (t.Poses.Count == 0 || pkt.Time > t.Poses[^1].T)
                     t.Poses.Add(new Pose { T = pkt.Time, At = new Vec3d(p.Px, p.Py, p.Pz), Rot = new QuaternionD(p.Rx, p.Ry, p.Rz, p.Rw).Normalized(), V = new Vec3d(p.Vx, p.Vy, p.Vz), W = new Vec3d(p.Ax, p.Ay, p.Az) });

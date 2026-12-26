@@ -113,20 +113,20 @@ namespace AtlasCore.Net
     [ProtoContract]
     public sealed class AtlasPoseDto
     {
-        [ProtoMember(1)] public string Id;
+        [ProtoMember(1)] public byte[] Id;
         [ProtoMember(2)] public double Px;
         [ProtoMember(3)] public double Py;
         [ProtoMember(4)] public double Pz;
-        [ProtoMember(5)] public double Rx;
-        [ProtoMember(6)] public double Ry;
-        [ProtoMember(7)] public double Rz;
-        [ProtoMember(8)] public double Rw;
-        [ProtoMember(9)] public double Vx;
-        [ProtoMember(10)] public double Vy;
-        [ProtoMember(11)] public double Vz;
-        [ProtoMember(12)] public double Ax;
-        [ProtoMember(13)] public double Ay;
-        [ProtoMember(14)] public double Az;
+        [ProtoMember(5)] public float Rx;
+        [ProtoMember(6)] public float Ry;
+        [ProtoMember(7)] public float Rz;
+        [ProtoMember(8)] public float Rw;
+        [ProtoMember(9)] public float Vx;
+        [ProtoMember(10)] public float Vy;
+        [ProtoMember(11)] public float Vz;
+        [ProtoMember(12)] public float Ax;
+        [ProtoMember(13)] public float Ay;
+        [ProtoMember(14)] public float Az;
         [ProtoMember(15)] public bool Anchored;
         [ProtoMember(16)] public bool Sleeping;
         /// <summary>Numbers that changed since the last packet: shaft speeds, rudder angles, heat.</summary>
