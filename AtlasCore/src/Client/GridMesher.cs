@@ -128,10 +128,13 @@ namespace AtlasCore.Client
             wholeIn = .3;                                           // a balloon with all its ropes takes a while to draw. Not again for every single plank
         }
 
+        /// <summary>Chiselled blocks leave their colour out, for in the landscape the game paints it in later. Without one they would be there and nobody could see them.</summary>
+        static void Paint(MeshData mesh) { if (mesh.Rgba != null) for (int v = 0; v < mesh.VerticesCount * 4; v += 4) if (mesh.Rgba[v + 3] == 0) mesh.Rgba[v] = mesh.Rgba[v + 1] = mesh.Rgba[v + 2] = mesh.Rgba[v + 3] = 255; }
+
         /// <summary>Takes over what a part looks like now, if that has changed.</summary>
         public void Renew(GridPart p)
         {
-            if (p.Renew?.Invoke() is not { } mesh) return; p.Ref?.Dispose(); p.Ref = null; if (mesh.VerticesCount == 0) return; Shade(mesh, false, p.OpenAir); p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh = mesh);
+            if (p.Renew?.Invoke() is not { } mesh) return; p.Ref?.Dispose(); p.Ref = null; if (mesh.VerticesCount == 0) return; Paint(mesh); Shade(mesh, false, p.OpenAir); p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh = mesh);
         }
 
         void Drop((int, int, int) k)
@@ -153,7 +156,7 @@ namespace AtlasCore.Client
                 foreach (var p in maker.CreateParts(capi, this, k.X, k.Y, k.Z))
                 {
                     if (p.Mesh == null || p.Mesh.VerticesCount == 0) { if (p.Renew != null) list.Add(p); continue; }
-                    Shade(p.Mesh, false, p.OpenAir);
+                    Paint(p.Mesh); Shade(p.Mesh, false, p.OpenAir);
                     p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh);
                     list.Add(p);
                 }
@@ -221,8 +224,7 @@ namespace AtlasCore.Client
                 lights.Add((new Vec3d(c.X + .5, c.Y + .5, c.Z + .5), new Vec3f((rgb >> 16 & 255) * k, (rgb >> 8 & 255) * k, (rgb & 255) * k)));
             }
             if (mesh == null || mesh.VerticesCount == 0) return;
-            // Chiselled blocks leave their colour out, for in the landscape the game paints it in later. Without one they would be there and nobody could see them.
-            if (mesh.Rgba != null) for (int v = 0; v < mesh.VerticesCount * 4; v += 4) if (mesh.Rgba[v + 3] == 0) mesh.Rgba[v] = mesh.Rgba[v + 1] = mesh.Rgba[v + 2] = mesh.Rgba[v + 3] = 255;
+            Paint(mesh);
 
             bool Hidden(int quad)
             {
