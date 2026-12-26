@@ -63,12 +63,12 @@ A **swashplate** passes the movements of the stick to the turning blades. It con
 
 ## 13.3 Ground effect and forward flight
 
-**Near the ground** the stream from the rotor cannot flow off freely downwards. It has to turn aside. This slows the air going down through the disc, and the blades meet the air at a better angle. Less power is needed for the same lift. It works up to a height of about one rotor diameter, and best over smooth, hard ground. Over long grass, water or a slope it is weaker.
+**Near the ground** the stream from the rotor cannot flow off freely downwards. It has to turn aside. This slows the air going down through the disc, and the blades meet the air at a better angle. Less power is needed for the same lift. It works up to an altitude of about one rotor diameter, and best over smooth, hard ground. Over long grass, water or a slope it is weaker.
 
 So a helicopter can hover *in* ground effect with a load that it cannot hold *out of* it. If it moves off over the edge of a roof or a cliff, it sinks.
 
 > **Picture.** `<airpicture name="disc" lying="yes" slider="height" from="0.45" to="2" start="2" ground="yes" readout="power"></airpicture>`
-> *The height is given in rotor diameters.*
+> *The altitude is given in rotor diameters.*
 
 **Translational lift.** In hover the rotor stays in air that it has itself set in motion downwards. When it moves off, it gets fresh, resting air from the side in every moment. It handles more kilograms per second and has to give each less speed. So the power needed falls, as for a wing (page 7.5). At about 16 to 24 knots, 8 to 12 metres per second, the helicopter leaves its own swirls behind for good. The pilot feels a shudder and then a lift. A wind of this strength does the same in hover.
 
@@ -119,7 +119,7 @@ On the other side the advancing blade tip gets close to the speed of sound: 254 
 2. power on: 20 to 100 percent,
 3. forward speed below that of translational lift.
 
-It shakes, rolls and pitches, and sinks ever faster. **More collective makes it worse,** because it feeds the ring. The way out is to leave the ring: stick forward or to the side to get airspeed, and lower the collective. This costs height. So one avoids steep, slow descents with power on.
+It shakes, rolls and pitches, and sinks ever faster. **More collective makes it worse,** because it feeds the ring. The way out is to leave the ring: stick forward or to the side to get airspeed, and lower the collective. This costs altitude. So one avoids steep, slow descents with power on.
 
 **Do not mix them up.** In the first the machine is *too fast forward*, in the second *too slow*.
 
@@ -144,11 +144,11 @@ If the driving part and the braking parts are equal, the number of turns is cons
 > **Picture.** `<airpicture name="disc" view="blade zones" slider="collective" from="0" to="8" start="2"></airpicture>`
 > *Three colours along the blade. Too much collective, and the driving zone vanishes.*
 
-**Where does the energy come from?** From height. 1,000 kg sinking at 8 metres per second set free 9,810 × 8 = 78 kilowatts. This is what the rotor lives on. With some forward speed it needs less, so the sink rate is lowest at medium speed, not straight down.
+**Where does the energy come from?** From altitude. 1,000 kg sinking at 8 metres per second set free 9,810 × 8 = 78 kilowatts. This is what the rotor lives on. With some forward speed it needs less, so the sink rate is lowest at medium speed, not straight down.
 
 **The landing.** The turning rotor is a flywheel. Shortly above the ground the pilot tilts the disc back, the flare. The machine slows down, and the stronger stream speeds the rotor up. Then the collective is raised, once. The energy in the rotor is turned into lift, and for a few seconds the machine floats and touches down softly. There is no second try.
 
-**So height *or* speed is needed.** Low and slow at the same time, there is not enough energy for this. Every helicopter's papers have a drawing of the region to avoid, called the **height-velocity diagram** or dead man's curve.
+**So altitude *or* speed is needed.** Low and slow at the same time, there is not enough energy for this. Every helicopter's papers have a drawing of the region to avoid, called the **height-velocity diagram** or dead man's curve.
 
 **Gyroplanes** always fly in autorotation. An ordinary propeller pushes them ahead, the rotor is driven only by the stream. They cannot hover, but they do not stall like a wing either: too slow, they simply sink.
 
@@ -162,7 +162,7 @@ If the driving part and the braking parts are equal, the number of turns is cons
 - Advancing blade fast, retreating blade slow. Flapping evens out the lift.
 - Top speed is limited by the stall of the retreating blade.
 - Vortex ring: slow, steep descent with power. Way out: airspeed and less collective.
-- Autorotation: air from below turns the rotor. The energy comes from height.
+- Autorotation: air from below turns the rotor. The energy comes from altitude.
 
 **Check yourself**
 
@@ -180,6 +180,6 @@ If the driving part and the braking parts are equal, the number of turns is cons
 3. The right side.
 4. No. It feeds the vortex ring.
 5. The middle part, from about 25 to 70 percent of the radius.
-6. In fast flight there is energy in the speed to bring the rotor up for a landing. In a slow hover there is neither height nor speed.
+6. In fast flight there is energy in the speed to bring the rotor up for a landing. In a slow hover there is neither altitude nor speed.
 
 *Back: [13.6 Autorotation](#136-autorotation) · Next: [14.1 Static lift](course-14-balloons-airships.md#141-static-lift)*

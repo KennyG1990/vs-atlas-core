@@ -40,7 +40,6 @@ namespace AtlasCore.Physics
         public double Kg = 10;           // how sluggish it is, as if that much hung on the rope
         public double Drag = 60;         // newtons it takes to turn it. A brake is a lot of drag: it holds that much, and slips before it breaks anything
         public double Each;              // and so much more for every block that is out: the rope's own weight does not run it off
-        public double Rub;               // and what it takes besides at one block a second, growing with the square
         public double Out = 60;          // never runs out faster than this
         public double Pull, Speed, Power = double.MaxValue;      // winds in: how strong, how fast at most, and how much of both together
         public double V;                 // blocks a second, running out
@@ -355,11 +354,11 @@ namespace AtlasCore.Physics
         double Lacks(int i) => rhs[i] - dr[i] * slack[i] - (i + 1 < Pieces ? off[i] * slack[i + 1] : 0) - (i > 0 ? off[i - 1] * slack[i - 1] : 0);
 
         /// <summary>A drum that somebody has in hand. Wound in it gets to its pace within half a second or so, and stands once the rope pulls harder than whoever winds. Let out it does the same the other way,
-        /// as long as something pulls on the rope.</summary>
+        /// as long as something pulls on the rope. Where the rope's own weight counts, it goes the slower the less there is beyond that weight, so that it does not hurry ahead of what hangs on it and sag.</summary>
         void Pace(double h)
         {
             var d = Drum; double load = System.Math.Max(Load[Pieces - 1], push[Pieces - 1] / h); d.Felt += (load - d.Felt) * System.Math.Min(1, h / .4); if (d.Pull > 0) load = System.Math.Max(load, d.Felt); double pace = d.Pull > load ? System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1])) : 0;
-            if (d.Out > 0 && pace <= 0) { double to = load > d.Drag + d.Each * Length ? d.Out : 0; d.V = d.V < to ? System.Math.Min(to, System.Math.Max(0, d.V) + 1.5 * h) : System.Math.Max(to, d.V - 6 * h); }
+            if (d.Out > 0 && pace <= 0) { double over = load - d.Drag - d.Each * Length, to = over <= 0 ? 0 : d.Each <= 0 ? d.Out : d.Out * System.Math.Min(1, over / (2 * d.Each * Length)); d.V = d.V < to ? System.Math.Min(to, System.Math.Max(0, d.V) + 1.5 * h) : System.Math.Max(to, d.V - 6 * h); }
             else d.V = pace <= 0 ? 0 : System.Math.Max(System.Math.Min(0, d.V) - 1.5 * h, -pace);
         }
 
@@ -367,8 +366,6 @@ namespace AtlasCore.Physics
         void Turn(double h)
         {
             var d = Drum; if (d.Fast) return; double rub = (d.Drag + d.Each * Length) * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
-            // The faster the harder. Reckoned with the speed that is left at the end of the step, or a strong one would stop the drum dead every time.
-            if (d.Rub > 0 && d.V > 0) { double k = d.Rub * h / d.Kg; d.V = (System.Math.Sqrt(1 + 4 * k * d.V) - 1) / (2 * k); }
             if (d.Pull > 0) d.V = System.Math.Max(d.V - d.Pull * h / d.Kg, System.Math.Min(d.V, -System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1]))));
             d.V = System.Math.Min(d.V, d.Out);
         }

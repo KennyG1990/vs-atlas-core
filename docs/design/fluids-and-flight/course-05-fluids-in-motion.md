@@ -123,7 +123,7 @@ The widening part has to be long and gentle. There the stream runs from low to h
 
 **Indicated and true airspeed.** The instrument cannot measure density. It assumes 1.225. In thinner air the same dynamic pressure needs more speed. At 3,000 metres, with a density of 0.909, the instrument shows 50 while the aircraft does 50 × √(1.225 ÷ 0.909) = 58.
 
-This looks like an error, but it is useful. Lift and drag depend on dynamic pressure as well. So an aircraft stalls at the same *indicated* speed at every height, although its true speed is higher up there. To navigate you need the true speed. To fly you need the indicated one.
+This looks like an error, but it is useful. Lift and drag depend on dynamic pressure as well. So an aircraft stalls at the same *indicated* speed at every altitude, although its true speed is higher up there. To navigate you need the true speed. To fly you need the indicated one.
 
 *Back: [5.3 Bernoulli's theorem](#53-bernoullis-theorem) · Next: [5.5 Viscosity](#55-viscosity)*
 
@@ -216,7 +216,7 @@ The thin zone along a surface in which the speed grows from nothing to that of t
 1. Water flows at 3 metres per second through 0.02 square metres. How fast is it where the pipe has 0.005?
 2. What is the dynamic pressure at 30 metres per second at sea level? And at 60?
 3. Air speeds up from 20 to 30 metres per second in a duct. By how much does the static pressure fall?
-4. The airspeed indicator shows 40 at a height where the density is 0.8. What is the true airspeed?
+4. The airspeed indicator shows 40 at an altitude where the density is 0.8. What is the true airspeed?
 5. A fan blows air into a room. Is the static pressure in its stream lower than in the room, because the air is fast?
 6. A model is one tenth the size of the aircraft and is tested in the same air. How much faster would the wind have to be for the same Reynolds number?
 

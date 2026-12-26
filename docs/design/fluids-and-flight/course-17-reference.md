@@ -83,7 +83,7 @@
 - level: L = W, T = D, P = D v
 - sin(climb angle) = (T - D) ÷ W
 - rate of climb = spare power ÷ W
-- glide distance ÷ height = L ÷ D
+- glide distance ÷ altitude = L ÷ D
 - n = 1 ÷ cos(bank), stall speed × √n
 - radius = v² ÷ (g tan(bank))
 
