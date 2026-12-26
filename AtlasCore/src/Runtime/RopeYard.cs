@@ -138,7 +138,7 @@ namespace AtlasCore.Runtime
             if (m == null || !Guid.TryParse(m.RopeId ?? "", out var id) || !reg.Ropes.TryGetValue(id, out var r)) { LetGo(entity); return; }
             if (!float.IsFinite(m.Along + m.X + m.Z + m.SwayX + m.SwayZ) || sapi.World.GetEntityById(entity) is not { } e) return;
             m.Along = System.Math.Clamp(m.Along, 0, (float)r.Length);
-            (m.X, m.Z) = (System.Math.Clamp(m.X, -.6f, .6f), System.Math.Clamp(m.Z, -.6f, .6f)); (m.SwayX, m.SwayZ) = (System.Math.Clamp(m.SwayX, -1, 1), System.Math.Clamp(m.SwayZ, -1, 1));
+            (m.X, m.Z) = (System.Math.Clamp(m.X, -.8f, .8f), System.Math.Clamp(m.Z, -.8f, .8f)); (m.SwayX, m.SwayZ) = (System.Math.Clamp(m.SwayX, -1, 1), System.Math.Clamp(m.SwayZ, -1, 1));
             // Taking hold needs the rope within reach. Climbing on needs only that it is the same rope.
             if ((!grips.TryGetValue(entity, out var was) || was.Rope != id) && (Rope.Of(r.Line.PointAt(m.Along)) - e.Pos.XYZ).Length() > 9) return;
             if (was.Rope != id) LetGo(entity);

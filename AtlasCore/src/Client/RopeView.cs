@@ -179,12 +179,19 @@ namespace AtlasCore.Client
         {
             var p = Held.Line.PointAt(s) - new V3(0, Grip, 0);
             if (Fits(p + side)) { var turn = side + (want - side) * .08; return Fits(p + turn) ? turn : side; }
-            for (int k = 0; k < 9; k++)
-            {
-                double a = (k + 1) / 2 * (k % 2 == 0 ? 1 : -1) * System.Math.PI / 4, c = System.Math.Cos(a), q = System.Math.Sin(a);
-                var d = new V3(want.X * c - want.Z * q, 0, want.X * q + want.Z * c);
-                if (Fits(p + d)) return d;
-            }
+            return Beside(d => Fits(p + d), want);
+        }
+
+        /// <summary>The nearest free side to the wanted one. Along a ship's side the rope lies close to the planks, and the box that is a person does not turn with her: where its corners are in the way, the arms are stretched out further.</summary>
+        internal static V3? Beside(System.Func<V3, bool> fits, V3 want)
+        {
+            foreach (double reach in new[] { 1, 1.4, 1.8, 2.2 })
+                for (int k = 0; k < 16; k++)
+                {
+                    double a = (k + 1) / 2 * (k % 2 == 0 ? 1 : -1) * System.Math.PI / 8, c = System.Math.Cos(a) * reach, q = System.Math.Sin(a) * reach;
+                    var d = new V3(want.X * c - want.Z * q, 0, want.X * q + want.Z * c);
+                    if (fits(d)) return d;
+                }
             return null;
         }
 
