@@ -307,35 +307,23 @@ namespace AtlasCore.Client
             {
                 (x0, y0, z0) = ((int)lo.X - 2, (int)lo.Y - 2, (int)lo.Z - 2);
                 (nx, ny, nz) = ((int)hi.X - x0 + 2, (int)hi.Y - y0 + 2, (int)hi.Z - z0 + 2);
-                sun = new float[nx * ny * nz];
-                var q = new Queue<int>();
-                for (int x = 0; x < nx; x++)
-                    for (int z = 0; z < nz; z++)
-                    {
-                        bool open = true;
-                        for (int y = ny - 1; y >= 0; y--)
-                        {
-                            if (dark.Contains((x + x0, y + y0, z + z0))) { open = false; continue; }
-                            if (!open && x > 0 && z > 0 && x < nx - 1 && z < nz - 1) continue;
-                            int i = (y * nz + z) * nx + x;
-                            sun[i] = 1;
-                            q.Enqueue(i);
-                        }
-                    }
-                while (q.TryDequeue(out int i))
+                // Every block that is placed aboard has this done again, for the whole ship, in the middle of a frame. So it runs on plain tables, and only from where light meets shade.
+                sun = new float[nx * ny * nz]; var shut = new bool[sun.Length]; int row = nx, floor = nx * nz;
+                foreach (var (x, y, z) in dark) { int a = x - x0, b = y - y0, c = z - z0; if (a >= 0 && b >= 0 && c >= 0 && a < nx && b < ny && c < nz) shut[b * floor + c * row + a] = true; }
+                for (int z = 0; z < nz; z++) for (int x = 0; x < nx; x++)
                 {
-                    float s = sun[i] - .055f;
-                    if (s <= 0) continue;
-                    int x = i % nx, y = i / (nx * nz), z = i / nx % nz;
-                    foreach (var f in BlockFacing.ALLFACES)
-                    {
-                        int a = x + f.Normali.X, b = y + f.Normali.Y, c = z + f.Normali.Z;
-                        if (a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz || dark.Contains((a + x0, b + y0, c + z0))) continue;
-                        int j = (b * nz + c) * nx + a;
-                        if (sun[j] >= s) continue;
-                        sun[j] = s;
-                        q.Enqueue(j);
-                    }
+                    bool rim = x == 0 || z == 0 || x == nx - 1 || z == nz - 1, open = true;
+                    for (int i = (ny - 1) * floor + z * row + x; i >= 0; i -= floor) { if (shut[i]) { open = false; continue; } if (open || rim) sun[i] = 1; }
+                }
+                var q = new int[sun.Length]; var waits = new bool[sun.Length]; int head = 0, tail = 0, held = 0; void Put(int i) { if (waits[i]) return; waits[i] = true; q[tail] = i; if (++tail == q.Length) tail = 0; held++; }
+                for (int y = 0, i = 0; y < ny; y++) for (int z = 0; z < nz; z++) for (int x = 0; x < nx; x++, i++)
+                    if (sun[i] == 1 && (x > 0 && Dim(i - 1) || x < nx - 1 && Dim(i + 1) || z > 0 && Dim(i - row) || z < nz - 1 && Dim(i + row) || y > 0 && Dim(i - floor) || y < ny - 1 && Dim(i + floor))) Put(i);
+                bool Dim(int k) => !shut[k] && sun[k] < 1;
+                while (held > 0)
+                {
+                    int i = q[head]; if (++head == q.Length) head = 0; held--; waits[i] = false; float s = sun[i] - .055f; if (s <= 0) continue; int x = i % nx, z = i / nx % nz, y = i / floor;
+                    if (x > 0) Reach(i - 1); if (x < nx - 1) Reach(i + 1); if (z > 0) Reach(i - row); if (z < nz - 1) Reach(i + row); if (y > 0) Reach(i - floor); if (y < ny - 1) Reach(i + floor);
+                    void Reach(int k) { if (shut[k] || sun[k] >= s) return; sun[k] = s; Put(k); }
                 }
             }
 
