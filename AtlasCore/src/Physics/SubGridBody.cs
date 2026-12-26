@@ -38,6 +38,8 @@ namespace AtlasCore.Physics
         public bool Cloth { get; set; }
         /// <summary>Share of the cell that is really filled, for blocks such as slabs and fences.</summary>
         public double Fill { get; set; } = 1.0;
+        /// <summary>A block that has been worked down to a board, a trough or a slope: how water gets round what is left of it. Nothing for any other.</summary>
+        internal Carved Carved;
         /// <summary>What an entity bumps into.</summary>
         public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
     }
@@ -155,7 +157,7 @@ namespace AtlasCore.Physics
         HullMap.Cell[] ShapeLocked()
         {
             var all = new HullMap.Cell[voxels.Count]; int k = 0;
-            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet);
+            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved);
             return all;
         }
         /// <summary>The way it lies, as nine numbers.</summary>
@@ -271,6 +273,7 @@ namespace AtlasCore.Physics
             cell.Fill = System.Math.Clamp(fill, 0.001, 1.0);
             cell.Cloth = at?["atlasCloth"].AsBool(false) == true;
             cell.Tight = cell.Cloth || whole && b.BlockMaterial != EnumBlockMaterial.Leaves && at?["atlasLeaky"].AsBool(false) != true;
+            cell.Carved = null; if (!cell.Tight && cell.Boxes.Length > 0 && Carved.Counts(b)) { if (fill > .9995) cell.Tight = true; else cell.Carved = Carved.Of(System.Array.FindAll(cell.Boxes, x => x != null)); }
             cell.CellMassKg = cell.Weighed ?? Weights.Of(b, cell.Boxes);
             cell.Wet = at?["atlasLeaky"].AsBool(false) == true ? System.Math.Min(cell.Fill, cell.CellMassKg / Matter.Density(b)) : cell.Fill;
             return idChanged;
@@ -309,7 +312,7 @@ namespace AtlasCore.Physics
                     BlockCode = c.BlockCode,
                     ResolvedBlockId = c.ResolvedBlockId,
                     BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
-                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Boxes = c.Boxes
+                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Boxes = c.Boxes
                 };
                 return true;
             }
@@ -342,7 +345,7 @@ namespace AtlasCore.Physics
                         BlockCode = c.BlockCode,
                         ResolvedBlockId = c.ResolvedBlockId,
                         BlockEntityNbt = Live?.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt?.Clone() as byte[],
-                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Boxes = c.Boxes
+                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Boxes = c.Boxes
                     });
                 }
                 return list;
@@ -449,16 +452,16 @@ namespace AtlasCore.Physics
                     if (ask(c.X, c.Y, c.Z) is not { } boxes) continue;
                     if (weigh?.Invoke(c.X, c.Y, c.Z) is { } kg && System.Math.Abs(kg - c.CellMassKg) > .01) { heavier = true; c.Weighed = kg; c.CellMassKg = kg; }
                     if (ReferenceEquals(boxes, c.Boxes) || Same(boxes, c.Boxes)) continue;
-                    var (fill, tight) = (c.Fill, c.Tight);
+                    var (fill, tight, carved) = (c.Fill, c.Tight, c.Carved);
                     ResolveCell(c, System.Array.FindAll(boxes, b => b != null));
                     swings++;
-                    heavier |= System.Math.Abs(fill - c.Fill) > .02 || tight != c.Tight;
+                    heavier |= System.Math.Abs(fill - c.Fill) > .02 || tight != c.Tight || !ReferenceEquals(carved, c.Carved);
                 }
                 if (heavier) RecomputeMassPropertiesLocked();
             }
             if (!heavier) return;
             StayAt(from, prev);
-            MeshVersion++;
+            MeshVersion++; Wake();          // lighter, heavier or with a hole in it: either way it lies differently now
         }
 
         static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> bends = new();
