@@ -4,7 +4,7 @@
   "name": "Atlas Core",
   "version": "0.2.0",
   "description": "Unrestricted movable, walkable, and articulated multi-grid physics engine for Vintage Story.",
-  "authors": ["Ken"],
+  "authors": ["Moshine"],
   "side": "Universal",
   "iconPath": "modicon.png",
   "dependencies": {
