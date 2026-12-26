@@ -1,6 +1,6 @@
 # Water: our own, inside Atlas Core
 
-The physics mod includes realistic water. It is planned here and gets built once the airship flies properly.
+Direction, 2026-12-24: realistic water becomes part of the physics mod. It is planned here and gets built once the airship flies properly.
 
 ## Why not build on Realistic Water
 
@@ -43,7 +43,7 @@ The physics mod includes realistic water. It is planned here and gets built once
 | 3. Springs and rivers | Dam a river and the valley fills | A river reaches the sea and stays steady for a year of game time |
 | 4. Rain, sun and soil | Ponds after rain, dry creeks in summer | A year of weather neither drowns nor empties the land |
 | 5. Push | A burst dam carries off boats and logs | Push matches slope and amount within 10% |
-| 6. Looks | Waves that match the height ships float at | The flotation depth matches the design target |
+| 6. Looks | Waves that match the height ships float at | Subjective playtest approval |
 
 ## What could go wrong
 
