@@ -10,6 +10,7 @@ Where the time goes, and what could be saved. The server has 33 ms for each tick
 | of that, for one step: forces / ground / collision | .26 / .17 / .09 ms | .029 / .005 / .004 ms |
 | The game's own loading thread while a piece of land waits | a whole core, 352 MB of rubbish a second | a seventh of a core, 1 MB |
 | Ropes of a ship that flies along, in the player's game | every rope made anew in every frame | only when its shape changes |
+| A block placed aboard a large ship: light worked out anew, in the player's game | 43 ms | 4.7 ms |
 | Position of a ship, one message | about 155 bytes, to every player | about 97 bytes, to those who can see it. The others hear of it every two seconds |
 
 How:
