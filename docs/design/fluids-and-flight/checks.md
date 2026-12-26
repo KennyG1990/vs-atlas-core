@@ -10,7 +10,7 @@ Two things have to be right: **the course** (true outside) and **chapter 16** (t
 | Every formula and fact | Against sources, see [Sources](sources.md) | done, with the exceptions named there |
 | The word index of chapter 17 | Each word really stands on the page named | checked once |
 | It reads well for a beginner | Two or three people without physics read chapters 1 to 4 and answer the questions | open |
-| It would pass with a professional | A qualified aircraft maintenance professional, if possible also a flight instructor. A helicopter person for chapter 13 | open |
+| It would pass with a professional | Somebody trained as an aircraft mechanic, if possible also a flight instructor. A helicopter person for chapter 13 | open |
 
 `check_numbers.py` stays the check when texts are changed later: a wrong figure or a sentence it can no longer find is an error.
 

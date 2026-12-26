@@ -1,6 +1,6 @@
 # Water: our own, inside Atlas Core
 
-The physics mod includes realistic water. It is planned here and gets built once the airship flies properly.
+Direction, 2026-12-24: realistic water becomes part of the physics mod. It is planned here and gets built once the airship flies properly.
 
 ## Why not build on Realistic Water
 

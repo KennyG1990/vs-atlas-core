@@ -1,6 +1,6 @@
 # Trees fall as a whole
 
-**Expected behavior:** chop the bottom of a tree and the whole tree falls.
+**Wanted:** chop the bottom of a tree and the whole tree falls.
 
 **Today:** the game takes the entire tree away at the last stroke of the axe and drops the logs.
 
