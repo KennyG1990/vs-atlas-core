@@ -1,6 +1,6 @@
 # What a server can carry
 
-Ken's question, 2026-12-25: how far can the physics go without taxing the game or the server? He wants what [Aglade](https://store.steampowered.com/app/5548080/Aglade/) shows, and performance on multiplayer servers first. Aglade is made for playing alone or with friends, so its way of doing things can't simply be copied.
+The question, 2026-12-25: how far can the physics go without taxing the game or the server? Wanted is what [Aglade](https://store.steampowered.com/app/5548080/Aglade/) shows, and performance on multiplayer servers first. Aglade is made for playing alone or with friends, so its way of doing things can't simply be copied.
 
 ## The short answer
 
@@ -8,7 +8,7 @@ Everything Aglade shows fits on a server, and flowing water as well, where it is
 
 ## Measured
 
-On Ken's computer, with six other game servers running beside it. Every method was first checked against known answers. Run it again with `dotnet run --project tests/limits -c Release`.
+On the development computer, with six other game servers running beside it. Every method was first checked against known answers. Run it again with `dotnet run --project tests/limits -c Release`.
 
 | What | Cost | Verdict |
 |---|---|---|

@@ -1,6 +1,6 @@
 # One physics mod
 
-Ken's direction, 2026-12-24: not a ship physics mod and a snow physics mod, but one physics mod. A ship is a thing made of blocks that obeys the same rules as everything else.
+Direction, 2026-12-24: not a ship physics mod and a snow physics mod, but one physics mod. A ship is a thing made of blocks that obeys the same rules as everything else.
 
 ## One set of rules
 
@@ -22,7 +22,7 @@ Solid things are few, so each is calculated 20 times a second. Water and snow fi
 ## Order of work
 
 1. **Solid things.** Move wheeled and hitched bodies onto the same contact rules.
-2. **Things that come loose.** A felled tree, a cut bridge or a roof without supports becomes a solid body and falls. This reuses what ships already use, so it is the cheapest big change. Others are already here: [CollapseStory](https://mods.vintagestory.at/show/mod/44900) (beta, updated 2026-12-03) makes buildings fail under load, and [Salty's Falling Trees](https://mods.vintagestory.at/fallingtrees) fells trees. What looks open is a roof or bridge that falls, tips and floats as one piece. Claude therefore proposes water before this step. Ken decides.
+2. **Things that come loose.** A felled tree, a cut bridge or a roof without supports becomes a solid body and falls. This reuses what ships already use, so it is the cheapest big change. Others are already here: [CollapseStory](https://mods.vintagestory.at/show/mod/44900) (beta, updated 2026-12-03) makes buildings fail under load, and [Salty's Falling Trees](https://mods.vintagestory.at/fallingtrees) fells trees. What looks open is a roof or bridge that falls, tips and floats as one piece. Claude therefore proposes water before this step. The owner decides.
 3. **Snow, then sand.** The game already stores snow in layers and lets it pile up. Add three rules: slide off when too steep, drift with the wind and pile up against walls, and weigh on roofs and decks.
 4. **Water with an amount.** Our own system, planned in [water.md](water.md). Basins fill and drain, dams hold back, floods push things along. This is the biggest and riskiest part.
 5. **Waves.** Drawn on each player's computer, with the same wave height used by the server to lift ships.
@@ -49,7 +49,7 @@ Its [feature list](https://minecraftphysicsmod.com/features) has ocean waves, sn
 - Nothing gets worse with size: time per step for 1, 4 and 20 bodies, and zero for whatever has settled.
 - Everything is the same after saving and reopening.
 
-**By playing**, where there is no right answer: whether it feels heavy, whether the deck is comfortable to walk on, whether steering is fun, whether snow looks right. Ken decides those.
+**By playing**, where there is no right answer: whether it feels heavy, whether the deck is comfortable to walk on, whether steering is fun, whether snow looks right. The owner decides those.
 
 ## Version 1.23
 

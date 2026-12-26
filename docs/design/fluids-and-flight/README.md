@@ -1,6 +1,6 @@
 # Fluids and flight: a course in the handbook
 
-Asked for by Ken on 2026-12-25: a whole course that one can read in the game, as in the theory part of the training for aircraft mechanics. From what a fluid is to how a helicopter lands without an engine. **The text is written in full, in the files below.** Nothing is in the game yet.
+Requested on 2026-12-25: a whole course that one can read in the game, as in the theory part of the training for aircraft mechanics. From what a fluid is to how a helicopter lands without an engine. **The text is written in full, in the files below.** Nothing is in the game yet.
 
 **For whom:** a motivated teenager can follow it, an aircraft mechanic can sign it. Nobody has to read it to play. It is about the real world and true there. Only chapter 16 speaks about the game.
 
@@ -36,7 +36,7 @@ Asked for by Ken on 2026-12-25: a whole course that one can read in the game, as
 | [How it works in the handbook](handbook-engine.md) | how pages are built, how a picture can move, cost, traps |
 | [Which mod owns it](owner.md) | Horizons & Hulls, and why |
 | [Checks](checks.md) | how the course and chapter 16 are proven. `check_numbers.py` works out 240 sums again |
-| [Build order](build-order.md) | steps, size, risks, questions for Ken |
+| [Build order](build-order.md) | steps, size, risks, open questions |
 | [Sources](sources.md) | syllabi, NASA, FAA, dates, and what was not looked up |
 
 ## Rules for the text
