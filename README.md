@@ -2,7 +2,7 @@
 
 Real physics for things built from blocks in Vintage Story. Other mods build on it; by itself it does nothing a player sees.
 
-**Status: release candidate 0.3.0-rc.1**, for Vintage Story 1.22.7. [North star](docs/NORTH-STAR.md)
+**Status: release candidate 0.3.0-rc.2**, for Vintage Story 1.22.7. [North star](docs/NORTH-STAR.md)
 
 - **Ships and machines** are groups of blocks that move, turn, collide, and carry people, animals and working blocks.
 - **Weight** is density times volume, measured from each block's own model. [Where the numbers come from](docs/weights.md)
@@ -11,7 +11,7 @@ Real physics for things built from blocks in Vintage Story. Other mods build on 
 - **Ropes, axles and winches** with tension, wear on edges and breaking loads.
 - **Light on the server:** an airship of 2,255 blocks costs about 1.5 of 33 milliseconds a tick, and what lies still sleeps.
 
-**Mods that use it:** [Real Ropes](https://github.com/KennyG1990/vs-ropes) and [Horizons & Hulls](https://github.com/KennyG1990/vs-horizons-hulls).
+**Mods that use it:** [RopeWerks](https://github.com/KennyG1990/vs-ropewerks) and [Horizons & Hulls](https://github.com/KennyG1990/vs-horizons-hulls).
 
 ## About version 0.2.0
 

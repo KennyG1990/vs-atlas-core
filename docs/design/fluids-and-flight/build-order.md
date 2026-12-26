@@ -38,4 +38,4 @@ Steps 2 and 3 do not wait for the change to real air: only chapter 16 speaks abo
 ## Questions for Ken
 
 1. **Will you read it as somebody who learned this in AME school?** Above all: is anything missing that you would expect, and is anything in there that you would strike?
-2. **Is it all right that people with only Real Ropes do not get it?** [Why](owner.md). My advice: yes.
+2. **Is it all right that people with only RopeWerks do not get it?** [Why](owner.md). My advice: yes.

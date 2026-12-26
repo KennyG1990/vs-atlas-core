@@ -4,7 +4,7 @@ Asked for by Ken on 2026-12-24, in full on 2026-12-25.
 
 **The trip it makes possible:** park the ship over a place you want to explore, throw a rope down, rappel, tie the rope to something solid so that the ship stays moored, look around, climb back up the rope or a rope ladder, untie and fly on.
 
-**Two parts.** The physics are in Atlas Core, for every mod to use. The coils, chains and ladders are in a small mod of their own, Real Ropes. It works in a cave or on a cliff without any ship.
+**Two parts.** The physics are in Atlas Core, for every mod to use. The coils, chains and ladders are in a small mod of their own, RopeWerks. It works in a cave or on a cliff without any ship.
 
 ## A rope is real
 
