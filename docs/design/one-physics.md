@@ -31,7 +31,7 @@ Solid things are few, so each is calculated 20 times a second. Water and snow fi
 
 ## Air
 
-Air is 250 times as heavy as real air, so that a bag of a size you can build carries a ship. It is the same air for lift, drag, propellers and wind, so everything still fits together. Its density falls with height and heat by the ordinary gas law. Near the top of the world it gets warm, which ends a climb.
+Air is real air: 1.2 kg in a block at sea level, less on a warm day and less higher up. It is the same air for lift, drag, propellers, wind and whatever falls. Two scales are drawn together, because a world is small: one block of height thins the air like 25 metres, and a stiff wind of the game is 15 blocks a second. What things weigh is worked out from [density and volume](../weights.md).
 
 ## The Minecraft Physics Mod as a reference
 

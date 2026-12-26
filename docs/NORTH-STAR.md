@@ -11,7 +11,9 @@
   - [Technical](design/technical.md): engine work and unproven assumptions
   - [Impact](design/impact.md): effects on the rest of the game, balance limits and links to other mods
   - **[One physics mod](design/one-physics.md): the shared rules, the order of work and how to test them**
-  - Planned: [ropes you can climb, also from a moving ship](design/ropes.md), as a small mod of its own
+  - [Ropes you can climb, also from a moving ship](design/ropes.md), as a small mod of its own
+  - [Finding the way aboard](design/paths-aboard.md): how people and animals get about a ship
+  - [What a server can carry](design/what-a-server-carries.md): wings, waves, breaking and flowing water, measured, with a limit for each
 - **All seven mods:** [mod portfolio](mod-portfolio.md)
 - **[Three mods instead of seven](three-mods.md): a proposal for which mods to build**
 - **GitHub Project Board:** [Project 70 (`vs-atlas-core`)](https://github.com/users/KennyG1990/projects/70)
@@ -22,6 +24,7 @@
 2. **100% Standalone & Private-Server Transferable:** The built archive (`atlasphysics_0.1.0.zip`) depends solely on stock Vintage Story `1.22.7` (`VintagestoryAPI.dll`, `VSEssentials.dll`, `VSSurvivalMod.dll`, bundled `Lib/0Harmony.dll`) with **zero** `.cs` source files and **zero** references to Vintage Story Editor (`VsLive`, `LiveCore`, localhost ports, or dev paths). Dropping the ZIP into any dedicated server's `Mods/` folder and players' clients works identically to single-player or live editor runs.
 3. **Strict Server/Client Side Isolation & Clean Teardown:** Server and client sub-grid registries stay strictly separated by `EnumAppSide` so integrated hosts/editors never race threads. `ModSystem.Dispose()` unpatches all Harmony hooks, disposes GPU mesh references cleanly, and supports live hot-reloading without leaking state.
 4. **Unrestricted Walkability & Articulation Without Clang:** Entities walk freely across decks, step smoothly, sneak safely at moving edges, interact with chests/blocks in motion, hitch live animals to pivoting front axles via `EntityDraftHitch` + `RevoluteHinge`, roll over terrain or moving ferry decks via `WheelSuspension` (`grid-on-grid`), and enforce strict impulse/speed/cycle limits (`WeldDock` DAG check + anti-Clang caps) plus idle sleeping (`< 0.02 ms/tick` idle).
+5. **Real where it makes play, faked where nobody can tell** (Ken, 2026-12-25). No difficulty for its own sake. Before something is simulated it has to answer yes to one of these: does a player do something with it, does it surprise in a good way, would a fake be noticed? If not, it is a number and a picture. The server's budget in [what a server can carry](design/what-a-server-carries.md) comes before a new idea. Kept real: ropes against ships, ground and people. Faked: rope wound on a drum, waves, spray, anything at rest or far from everybody.
 
 ## Phases & Layers
 
