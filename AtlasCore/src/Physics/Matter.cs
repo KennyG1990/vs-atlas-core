@@ -43,9 +43,17 @@ namespace AtlasCore.Physics
         {
             if (b == null) return 600; lock (known) if (known.TryGetValue(b.Id, out double was)) return was;
             var table = b.BlockMaterial switch { EnumBlockMaterial.Wood => woods, EnumBlockMaterial.Metal => metals, EnumBlockMaterial.Stone or EnumBlockMaterial.Ore => rocks, _ => null }; double d = 0;
-            if (!named.TryGetValue(b.FirstCodePart(), out d) && table != null && b.Variant != null) foreach (var v in b.Variant.Values) if (v != null && table.TryGetValue(v, out d)) break;
+            d = b.Attributes?["atlasDensity"].AsDouble(0) ?? 0;          // a block that is not solid through and through says so itself
+            if (d <= 0 && !named.TryGetValue(b.FirstCodePart(), out d) && table != null && b.Variant != null) foreach (var v in b.Variant.Values) if (v != null && table.TryGetValue(v, out d)) break;
             if (d <= 0) d = Usual(b.BlockMaterial); lock (known) known[b.Id] = d; return d;
         }
+        /// <summary>What a square metre of it bears when it is bent, in newtons. A block can say it itself, in millions of them.</summary>
+        public static double Strength(Block b)
+        {
+            double own = b?.Attributes?["atlasStrength"].AsDouble(0) ?? 0; if (own > 0) return own * 1e6;
+            return b?.BlockMaterial switch { EnumBlockMaterial.Wood => 60e6, EnumBlockMaterial.Metal => 250e6, EnumBlockMaterial.Stone or EnumBlockMaterial.Ore or EnumBlockMaterial.Brick or EnumBlockMaterial.Ceramic => 5e6, EnumBlockMaterial.Ice or EnumBlockMaterial.Glass => 2e6, _ => .5e6 };
+        }
+
         /// <summary>Is it one of the woods, metals or rocks in the table?</summary>
         public static bool Known(string material) => woods.ContainsKey(material) || rocks.ContainsKey(material) || metals.ContainsKey(material);
     }

@@ -157,9 +157,11 @@ namespace AtlasCore.Physics
         HullMap.Cell[] ShapeLocked()
         {
             var all = new HullMap.Cell[voxels.Count]; int k = 0;
-            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved);
+            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)));
             return all;
         }
+        HashSet<(int X, int Y, int Z)> ownWind = new();
+        public void SetOwnWind(IReadOnlyCollection<(int X, int Y, int Z)> cells) { lock (gate) { if (ownWind.SetEquals(cells)) return; ownWind = new(cells); MeshVersion++; } }
         /// <summary>The way it lies, as nine numbers.</summary>
         internal M3 Turn => new(RotationQuat);
         double[] savedCelsius;

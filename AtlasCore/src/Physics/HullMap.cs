@@ -106,7 +106,7 @@ namespace AtlasCore.Physics
         internal struct Bulk { public int From, End; public V3 Mid, Half, Centre; public double Fill; }
 
         /// <summary>Of a cell, all that the shape needs to know.</summary>
-        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null);
+        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false);
 
         internal static HullMap Build(IReadOnlyCollection<VoxelCell> cells, HullMap old)
         {
@@ -130,11 +130,11 @@ namespace AtlasCore.Physics
             x0 -= M; y0 -= M; z0 -= M;
             int nx = x1 - x0 + 1 + M, ny = y1 - y0 + 1 + M, nz = z1 - z0 + 1 + M, n = nx * ny * nz;
             int I(int x, int y, int z) => (y * nz + z) * nx + x;
-            var tight = new bool[n]; var cloth = new bool[n];
+            var tight = new bool[n]; var cloth = new bool[n]; bool[] apart = null;
             foreach (var c in cells)
             {
                 int i = I(c.X - x0, c.Y - y0, c.Z - z0);
-                tight[i] = c.Tight; cloth[i] = c.Cloth;
+                tight[i] = c.Tight; cloth[i] = c.Cloth; if (c.OwnWind) (apart ??= new bool[n])[i] = true;
             }
             int[] step = { 1, -1, nz * nx, -nz * nx, nx, -nx };
             (int X, int Y, int Z) At(int i) => (i % nx + x0, i / (nx * nz) + y0, i / nx % nz + z0);
@@ -245,7 +245,7 @@ namespace AtlasCore.Physics
             bool Full(int i) => tight[i] || inBag[i] || fine != null && fine.Wall[i];
             for (int i = 0; i < n; i++)
             {
-                if (!Full(i)) continue;
+                if (!Full(i) || apart != null && apart[i]) continue;
                 int x = i % nx, y = i / (nx * nz), z = i / nx % nz;
                 for (int d = 0; d < 6; d++)
                 {
@@ -325,7 +325,7 @@ namespace AtlasCore.Physics
             // Whole rows for the processor, the last one filled up with panels that have no area.
             double[][] Rows(int count, int wide) { int full = (count + Vector<double>.Count - 1) / Vector<double>.Count * Vector<double>.Count; var rows = new double[wide][]; for (int r = 0; r < wide; r++) rows[r] = new double[full]; return rows; }
             map.Sides = Rows(map.Panels.Length, 7); for (int i = 0; i < map.Panels.Length; i++) { var q = map.Panels[i]; (map.Sides[0][i], map.Sides[1][i], map.Sides[2][i], map.Sides[3][i], map.Sides[4][i], map.Sides[5][i], map.Sides[6][i]) = (q.X, q.Y, q.Z, q.Nx, q.Ny, q.Nz, q.Area); }
-            var slim = new List<Cell>(); foreach (var c in cells) if (!c.Tight && !map.dry.ContainsKey((c.X, c.Y, c.Z)) && c.Carved is not { Wall: true }) slim.Add(c);          // what stands down in the hull is out of the wind
+            var slim = new List<Cell>(); foreach (var c in cells) if (!c.Tight && !c.OwnWind && !map.dry.ContainsKey((c.X, c.Y, c.Z)) && c.Carved is not { Wall: true }) slim.Add(c);          // what stands down in the hull is out of the wind
             map.SlimCount = slim.Count; map.Slim = Rows(slim.Count, 4); for (int i = 0; i < slim.Count; i++) { var q = slim[i]; (map.Slim[0][i], map.Slim[1][i], map.Slim[2][i], map.Slim[3][i]) = (q.X + .5, q.Y + .5, q.Z + .5, System.Math.Pow(q.Fill, 2.0 / 3.0)); }
             return map;
         }

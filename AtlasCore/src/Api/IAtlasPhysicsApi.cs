@@ -179,6 +179,8 @@ namespace AtlasCore.Api
         bool OnGround { get; }
         bool IsAnchored { get; set; }
         int BlockCount { get; }
+        /// <summary>How far its furthest block is from the middle of its weight.</summary>
+        double BoundingRadius { get; }
         IReadOnlyDictionary<string, string> Tags { get; }
 
         void SetTag(string key, string value);
@@ -191,6 +193,8 @@ namespace AtlasCore.Api
         void AddForce(Vec3d worldForce, Vec3d worldPoint = null);
         void AddImpulse(Vec3d worldImpulse, Vec3d worldPoint = null);
         void AddTorque(Vec3d worldTorque);
+        /// <summary>Blocks whose wind somebody else works out, wings for one. The drag of the hull leaves them out. Give all of them each time.</summary>
+        void SetOwnWind(IReadOnlyCollection<(int X, int Y, int Z)> cells);
         void Wake();
         Vec3d LocalToWorld(Vec3d localPos);
         Vec3d WorldToLocal(Vec3d worldPos);

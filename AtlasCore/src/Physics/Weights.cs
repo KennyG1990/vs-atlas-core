@@ -52,6 +52,9 @@ namespace AtlasCore.Physics
             return System.Math.Clamp(cubes * Matter.Density(b), .05, 25000);
         }
 
+        /// <summary>What a chiselled block bears when it is bent, in newtons for a square metre: as much as the weakest of what it is made of.</summary>
+        public static double? Strength(BlockEntity be) => be is BlockEntityMicroBlock { BlockIds: { Length: > 0 } ids } && be.Api != null ? ids.Min(id => Matter.Strength(be.Api.World.GetBlock(id))) : null;
+
         /// <summary>A chiselled block: every bit of it counts for its own material.</summary>
         public static double? Of(BlockEntity be)
         {
