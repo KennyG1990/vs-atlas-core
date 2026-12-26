@@ -276,6 +276,9 @@ namespace AtlasCore.Api
         internal MultiTextureMeshRef Ref;
     }
 
+    /// <summary>A block entity that knows what it weighs, because that depends on what is in it. Implement it on the block entity.</summary>
+    public interface IWeighs { double Kg { get; } }
+
     public interface IForceProvider
     {
         string ProviderId { get; }
