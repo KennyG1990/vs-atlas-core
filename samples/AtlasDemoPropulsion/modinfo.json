@@ -4,7 +4,7 @@
   "name": "Atlas Demo Propulsion",
   "version": "0.1.0",
   "description": "Minimal consumer mod demonstrating Atlas Core's public IAtlasPhysicsApi and IForceProvider.",
-  "authors": ["Ken"],
+  "authors": ["Moshine"],
   "side": "Universal",
   "iconPath": "modicon.png",
   "dependencies": {
