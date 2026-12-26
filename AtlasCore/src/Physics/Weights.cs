@@ -55,6 +55,7 @@ namespace AtlasCore.Physics
         /// <summary>A chiselled block: every bit of it counts for its own material.</summary>
         internal static double? Of(BlockEntity be)
         {
+            if (be is AtlasCore.Api.IWeighs own) return own.Kg;
             if (be is not BlockEntityMicroBlock { VoxelCuboids: { Count: > 0 } cubes, BlockIds: { Length: > 0 } made } || be.Api == null) return null; double kg = 0; var box = new CuboidWithMaterial();
             foreach (uint u in cubes) { BlockEntityMicroBlock.FromUint(u, box); double v = (box.X2 - box.X1) * (box.Y2 - box.Y1) * (box.Z2 - box.Z1) / 4096.0; kg += v * Matter.Density(be.Api.World.GetBlock(made[System.Math.Min(box.Material, made.Length - 1)])); }
             return kg;
