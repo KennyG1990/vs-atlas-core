@@ -30,6 +30,7 @@ namespace AtlasCore.Runtime
         public ConcurrentDictionary<long, CarrierState> EntityCarriers { get; } = new();
         internal JointSolver Joints { get; }
         internal ConcurrentDictionary<Guid, Rope> Ropes { get; } = new();
+        internal ConcurrentDictionary<Guid, Cloth> Cloths { get; } = new();
 
         public SideRegistry(EnumAppSide side)
         {
@@ -43,7 +44,7 @@ namespace AtlasCore.Runtime
             Berthed.Clear();
             EntityCarriers.Clear();
             Joints.Clear();
-            Ropes.Clear();
+            Ropes.Clear(); Cloths.Clear();
         }
     }
 

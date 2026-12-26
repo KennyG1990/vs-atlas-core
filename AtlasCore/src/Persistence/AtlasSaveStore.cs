@@ -18,6 +18,7 @@ namespace AtlasCore.Persistence
         [ProtoMember(1)] public List<AtlasBodySnapshotDto> Bodies = new();
         [ProtoMember(2)] public List<AtlasJointDto> Joints = new();
         [ProtoMember(3)] public List<AtlasRopeDto> Ropes = new();
+        [ProtoMember(4)] public List<AtlasClothDto> Cloths = new();
     }
 
     public static class AtlasSaveStore
@@ -136,6 +137,7 @@ namespace AtlasCore.Persistence
             foreach (var j in reg.Joints.SnapshotSpecs())
                 payload.Joints.Add(ToJointDto(j));
             foreach (var r in reg.Ropes.Values) payload.Ropes.Add(r.Pack());
+            foreach (var c in reg.Cloths.Values) payload.Cloths.Add(c.Pack());
             using var ms = new MemoryStream();
             Serializer.Serialize(ms, payload);
             return ms.ToArray();
@@ -162,6 +164,7 @@ namespace AtlasCore.Persistence
             }
             // Putting a body together wakes it. What slept on an axle, held by ropes or by a ledge, sleeps on.
             foreach (var bDto in payload.Bodies) if (bDto.Sleeping && Guid.TryParse(bDto.Id, out var bid) && reg.Bodies.TryGetValue(bid, out var slept) && slept.Axle != null) slept.IsSleeping = true;
+            foreach (var cDto in payload.Cloths ?? new()) if (Cloth.Unpack(cDto) is { } cloth) reg.Cloths[cloth.Id] = cloth;
             foreach (var rDto in payload.Ropes)
             {
                 if (Rope.Unpack(rDto) is not { } r) continue;

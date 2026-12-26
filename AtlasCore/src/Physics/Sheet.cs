@@ -84,6 +84,13 @@ namespace AtlasCore.Physics
             for (int i = 0; i < Points; i++) { double air = KgPerArea > 0 ? kg[i] / KgPerArea * Along : 0; give[i] = 1 / System.Math.Max(1e-6, kg[i] + air); }
         }
 
+        /// <summary>Spread out between these corners, at rest.</summary>
+        public void Spread(V3 a, V3 b, V3 c, V3 d)
+        {
+            for (int v = 0; v <= V; v++) for (int u = 0; u <= U; u++) { double x = (double)u / U, y = (double)v / V; P[At(u, v)] = (a * (1 - x) + b * x) * (1 - y) + (d * (1 - x) + c * x) * y; }
+            System.Array.Clear(Speed); System.Array.Clear(push); age = 9; Rest = 0;
+        }
+
         /// <summary>Held at these points, which are there when the step begins and move so fast.</summary>
         public void Hold(IReadOnlyList<(int Point, V3 At, V3 Moves)> at)
         {

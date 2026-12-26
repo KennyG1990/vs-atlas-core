@@ -236,11 +236,39 @@ namespace AtlasCore.Net
     }
 
     [ProtoContract]
+    public sealed class AtlasClothDto
+    {
+        [ProtoMember(1)] public string Id;
+        [ProtoMember(2)] public string Kind;
+        [ProtoMember(3)] public string Texture;
+        [ProtoMember(4)] public double KgPerArea;
+        [ProtoMember(5)] public double Breaks;
+        [ProtoMember(6)] public double Stretch;
+        [ProtoMember(7)] public double Leaks;
+        [ProtoMember(8)] public double Slack;
+        /// <summary>Its corners as it was cut, counted from the first one.</summary>
+        [ProtoMember(9)] public double[] Cut;
+        [ProtoMember(10)] public List<AtlasRopeEndDto> Ends;
+        /// <summary>Which cells of the coarse net are torn.</summary>
+        [ProtoMember(11)] public int[] Holes;
+        [ProtoMember(12)] public string Note;
+    }
+
+    /// <summary>Cloth that is new or hangs differently now, and cloth that is gone. How it moves nobody is told: every game works that out for itself.</summary>
+    [ProtoContract]
+    public sealed class AtlasClothsPacket
+    {
+        [ProtoMember(1)] public List<AtlasClothDto> Cloths;
+        [ProtoMember(2)] public List<string> Gone;
+    }
+
+    [ProtoContract]
     public sealed class AtlasFullSyncPacket
     {
         [ProtoMember(1)] public List<AtlasBodySnapshotDto> Bodies = new();
         [ProtoMember(2)] public List<AtlasJointDto> Joints = new();
         [ProtoMember(3)] public List<AtlasRopeDto> Ropes = new();
+        [ProtoMember(4)] public List<AtlasClothDto> Cloths = new();
     }
 
     [ProtoContract]
@@ -288,6 +316,7 @@ namespace AtlasCore.Net
             ch.RegisterMessageType<AtlasAboardPacket>();
             ch.RegisterMessageType<AtlasRopesPacket>();
             ch.RegisterMessageType<AtlasGripPacket>();
+            ch.RegisterMessageType<AtlasClothsPacket>();
         }
     }
 }
