@@ -73,11 +73,11 @@ namespace AtlasCore.Physics
         }
 
         V3 mouth; double full; V3[] due; double led;
-        /// <summary>Lays a bag down in a heap round its mouth: every ring drawn in, one in folds on the other.</summary>
-        public void Heap(V3 at, int seed)
+        /// <summary>Lays a bag down in a heap to one side of its mouth, so that the mouth can be got at: every ring drawn in, one in folds on the other.</summary>
+        public void Heap(V3 at, int seed, V3 aside)
         {
-            Stands(at); var rnd = new System.Random(seed); double far = 0; foreach (var p in P) far = System.Math.Max(far, (p - at).Length); double wide = System.Math.Clamp(far * .14, 1.2, 4);
-            for (int v = 1; v <= V; v++) for (int u = 0; u < U; u++) { double a = u * 2 * System.Math.PI / U, r = .7 + wide * (.35 + .65 * System.Math.Abs(System.Math.Sin(v * 1.3 + 1))) * System.Math.Min(1, v / 3.0) * (.85 + .3 * rnd.NextDouble()); P[At(u, v)] = at + new V3(r * System.Math.Cos(a), .15 + v * .05 + rnd.NextDouble() * .15, r * System.Math.Sin(a)); }
+            Stands(at); var rnd = new System.Random(seed); double far = 0; foreach (var p in P) far = System.Math.Max(far, (p - at).Length); double wide = System.Math.Clamp(far * .1, 1, 2.6);
+            for (int v = 1; v <= V; v++) for (int u = 0; u < U; u++) { double a = u * 2 * System.Math.PI / U, off = System.Math.Min(1, v / 4.0), r = .4 + wide * (.35 + .65 * System.Math.Abs(System.Math.Sin(v * 1.3 + 1))) * System.Math.Max(0, (v - 3) / System.Math.Max(1.0, System.Math.Abs(v - 3))) * (.85 + .3 * rnd.NextDouble()); P[At(u, v)] = at + aside * ((wide + 1.3) * off) + new V3(r * System.Math.Cos(a), .15 + v * .04 - off * .5 + rnd.NextDouble() * .1, r * System.Math.Sin(a)); }
             System.Array.Clear(Speed); Rest = 0;
         }
         /// <summary>It stands already, full.</summary>
@@ -180,7 +180,8 @@ namespace AtlasCore.Physics
                     for (int s = 0; s < 6; s++) { if ((w.Shut >> s & 1) != 0) continue; int a = s >> 1; double deep = (s & 1) == 0 ? p[a] - w.Min[a] + Thick : w.Max[a] + Thick - p[a]; if (deep < least) (least, side) = (deep, s); }
                     if (led > .02 && least > .25) continue;          // caught under a deck or a rail while it rises: the crew pulls it free
                     if (side < 0) { least = w.Max.Y + Thick - p.Y; side = 3; }
-                    int axis = side >> 1; p[axis] += (side & 1) == 0 ? -least : least; if (least > Thick * 1.5) before[i][axis] += (side & 1) == 0 ? -least : least;      // set free from deep inside, it is only put somewhere else, not thrown
+                    // Deep inside something it is led out bit by bit, and not thrown.
+                    int axis = side >> 1; bool deepIn = least > Thick * 2; if (deepIn) least = .02; p[axis] += (side & 1) == 0 ? -least : least; if (deepIn) before[i][axis] += (side & 1) == 0 ? -least : least;
                     V3 slid = p - before[i]; slid[axis] = 0; double far = slid.Length, stays = .5 * least; p = far <= stays ? p - slid : p - slid * (stays / far); hit = true;
                 }
                 P[i] = p; if (!hit) return;

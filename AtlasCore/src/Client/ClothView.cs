@@ -68,7 +68,7 @@ namespace AtlasCore.Client
             if (spec == null || rings == null || rings.Count < 3) return null; var m = Rope.Of(mouth); double far = rings.Max(r => System.Math.Max(r.X, r.Z)); int around = System.Math.Clamp((int)(far * 2), 16, 36);
             var s = Sheet.Bag(m, around, rings.Select(r => (r.Y, r.X, r.Z)).ToList(), spec.KgPerArea, spec.Breaks, spec.Stretch); double c = System.Math.Cos(turn), q = System.Math.Sin(turn); if (turn != 0) for (int i = 0; i < s.Points; i++) { var d = s.P[i] - m; s.P[i] = m + new V3(d.X * c - d.Z * q, d.Y, d.X * q + d.Z * c); }
             var b = new Bag { Spec = spec, S = s, Mouth = m, Room = System.Math.Max(1, s.Room()), High = rings[^1].Y, Share = share, From = bags, Was = full ? 1 : 0 }; b.Foot = Enumerable.Range(0, around).Select(u => (s.At(u, 0), s.P[s.At(u, 0)], new V3())).ToList(); s.Hold(b.Foot);
-            if (full) s.Stands(m); else { s.Heap(m, (int)(m.X * 31 + m.Z)); b.T.Owed = 2; b.T.Fresh = true; }
+            if (full) s.Stands(m); else { s.Heap(m, (int)(m.X * 31 + m.Z), new V3(-c, 0, -q)); b.T.Owed = 2; b.T.Fresh = true; }
             bags.Add(b); return b;
         }
 
