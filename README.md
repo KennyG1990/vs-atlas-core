@@ -21,7 +21,7 @@ By itself it does nothing you can see. It is the engine. These are the cars:
 
 ## What do I get?
 
-- **Weight that is true.** Density times volume, measured from each block's own shape. A slab weighs half. A chiselled block weighs what is left of it. [Every number has its source](https://github.com/KennyG1990/vs-atlas-core/blob/v0.3.0-rc.4/docs/weights.md).
+- **Weight that is true.** Density times volume, measured from each block's own shape. A slab weighs half. A chiselled block weighs what is left of it. [Every number has its source](https://github.com/KennyG1990/vs-atlas-core/blob/v0.3.0-rc.5/docs/weights.md).
 - **Air that is true.** One real density for everything: lift, drag, propellers, and whatever you drop. It gets thinner with altitude.
 - **Water that is true.** A thing floats when it pushes enough water aside. Leave a hole in the hull and the water finds it.
 - **Wings and rotors of any shape.** Carve one out of a block. It is measured strip by strip and does what a blade of that shape does.
@@ -35,7 +35,7 @@ If something does not fly, we do not cheat. We build a bigger balloon.
 ## Install it
 
 1. Get **Vintage Story 1.22.7** from [vintagestory.at](https://www.vintagestory.at).
-2. Download [Atlas Core 0.3.0-rc.4](https://github.com/KennyG1990/vs-atlas-core/releases/tag/v0.3.0-rc.4), and at least one of the two mods above. **Do not unpack them.**
+2. Download [Atlas Core 0.3.0-rc.5](https://github.com/KennyG1990/vs-atlas-core/releases/tag/v0.3.0-rc.5), and at least one of the two mods above. **Do not unpack them.**
 3. In the game's main menu: **Mod Manager**, **Open Mods Folder**. Drop the zip files in. Start the game again.
 4. Follow the ten-minute guide of [the airships](https://github.com/KennyG1990/vs-horizons-hulls#fly-in-ten-minutes) or [the ropes](https://github.com/KennyG1990/vs-ropewerks#drop-a-drawbridge-in-ten-minutes).
 
@@ -45,7 +45,7 @@ This is a **release candidate**: tested hard, on plain servers and in the runnin
 
 ## Build a mod on it
 
-Add `atlasphysics` to your dependencies and ask for `IAtlasPhysicsApi`. It makes bodies out of blocks, joins them with axles, hangs them on ropes, drives winches and tells you every force on them. The whole interface with comments: [IAtlasPhysicsApi.cs](https://github.com/KennyG1990/vs-atlas-core/blob/v0.3.0-rc.4/AtlasCore/src/Api/IAtlasPhysicsApi.cs). [Where it is going](https://github.com/KennyG1990/vs-atlas-core/blob/v0.3.0-rc.4/docs/NORTH-STAR.md).
+Add `atlasphysics` to your dependencies and ask for `IAtlasPhysicsApi`. It makes bodies out of blocks, joins them with axles, hangs them on ropes, drives winches and tells you every force on them. The whole interface with comments: [IAtlasPhysicsApi.cs](https://github.com/KennyG1990/vs-atlas-core/blob/v0.3.0-rc.5/AtlasCore/src/Api/IAtlasPhysicsApi.cs). [Where it is going](https://github.com/KennyG1990/vs-atlas-core/blob/v0.3.0-rc.5/docs/NORTH-STAR.md).
 
 You may build on it freely, also for mods of your own. That is what it is for.
 
