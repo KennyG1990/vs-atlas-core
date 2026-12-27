@@ -257,6 +257,18 @@ namespace AtlasCore.Runtime
                 return true;
             }
 
+            public void Take(IEnumerable<(int X, int Y, int Z)> cells)
+            {
+                Follow(); var gone = new List<(int, int, int, string)>(); var stirred = new HashSet<Piece>(); bool light = true;
+                foreach (var (x, y, z) in cells)
+                {
+                    if (!pieces.TryGetValue((Down(x), Down(y), Down(z)), out var p)) continue; var pos = Pos(x, y, z); if (Ba.GetBlock(pos) is not { Id: not 0 } was) continue;
+                    light &= was.BlockMaterial == EnumBlockMaterial.Leaves; if (Ba.GetBlockEntity(pos) is { } be) CloseFor(sapi, be); Ba.SetBlock(0, pos); if (light && Ba.GetBlock(pos).Id == 0) { p.Known[IndexIn(x, y, z)] = 0; gone.Add((x, y, z, null)); stirred.Add(p); }
+                }
+                // Leaves hold nothing up and join on to nothing. With them there is no need to go through everything that is left.
+                if (gone.Count > 0) body.Adopt(gone); if (light) foreach (var p in stirred) p.Chunk.DirtyForSaving = false; else Follow();
+            }
+
             public byte[] Data(int x, int y, int z)
             {
                 if (Ba.GetBlockEntity(Pos(x, y, z)) is not { } be) return null;

@@ -381,9 +381,20 @@ namespace AtlasCore.Api
         bool TryAssembleFromWorld(string name, BlockPos seedPos, int maxRadius, out ISubGridBody body, out string error);
         /// <summary>Server only. Makes one body of exactly these blocks. The first one becomes its cell 0 0 0. Ropes that were tied to them are tied to the body. Null when there is nothing.</summary>
         ISubGridBody Assemble(string name, IReadOnlyList<BlockPos> blocks);
+        /// <summary>The same, with tags that everybody's game knows from the first moment on.</summary>
+        ISubGridBody Assemble(string name, IReadOnlyList<BlockPos> blocks, IReadOnlyDictionary<string, string> tags);
         /// <summary>Server only, the other way round: a body that lies exactly as it was built, turned by nothing, becomes blocks of the world again, with all they hold and the ropes tied to them. False, and nothing happens, when it lies differently or something is in the way.</summary>
         bool SetDown(Guid id);
         bool RemoveBody(Guid id);
+        /// <summary>Server only. These blocks come off a body and are one of their own from now on, which goes on just as they were going, with what they hold and the ropes tied to them. Null when there is nothing to part.</summary>
+        ISubGridBody Part(Guid id, IReadOnlyCollection<BlockPos> cells);
+        /// <summary>Server only. Takes blocks off a body, many at once. They are gone, and nothing drops.</summary>
+        void Take(Guid id, IReadOnlyCollection<BlockPos> cells);
+        /// <summary>
+        /// Server only. A body becomes blocks of the world where it lies, however it lies: turned to the nearest right angle and moved to the nearest place with room for it, at most so many blocks up. Leaves that find no room are left out.
+        /// Turned says which block stands for one that lies differently now: it is given the block and where each of its directions points. False, and nothing happens, when there is no room or something somebody claimed is in the way.
+        /// </summary>
+        bool Settle(Guid id, System.Func<Block, System.Func<Vec3i, Vec3i>, Block> turned = null, int up = 1);
 
         /// <summary>Client only. Works out what these blocks, which still stand in the world, would be as a body: its bags, its weight. Nothing is shown and nothing changes.</summary>
         ISubGridBody Model(IReadOnlyList<(BlockPos At, Block Block)> blocks);

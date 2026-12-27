@@ -1,6 +1,13 @@
 # Water: our own, inside Atlas Core
 
-Direction, 2026-12-24: realistic water becomes part of the physics mod. It is planned here and gets built once the airship flies properly.
+Direction, 2026-12-24: realistic water becomes part of the physics mod. Asked for again on 2026-12-26, together with trees, buildings and the ground ([order](physics-for-the-world.md)). The airship flies, so this can start.
+
+## What comes first
+
+**One test before anything else is built:** a lake of 100,000 blocks, treated as one thing with one level, drains through a hole. It has to cost nothing at rest and under 1 ms a tick while it drains. A few hundred lines show it, without waves and without looks.
+
+- **It passes:** the plan below is built step by step.
+- **It fails:** only water near players, dams and locks gets real amounts, and a lake far away stays what it is.
 
 ## Why not build on Realistic Water
 

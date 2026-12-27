@@ -38,7 +38,8 @@ namespace AtlasCore.Physics
             public ulong[] Solid, Wet;                          // 32 x 32 x 32 bits, nothing at all where there is nothing
             public ulong[] SolidParts, WetParts;                // the same for parts of 4 x 4 x 4
             public IWorldChunk Chunk; public ChunkData Data;
-            public long Checked = -1; public double Read; public volatile bool Stale;
+            public long Checked = -1; public double Read; public volatile bool Stale, Stirred;
+            public readonly List<int> Changed = new();          // single blocks that are not what they were
         }
 
         static readonly ConditionalWeakTable<ChunkData, Section> watched = new();
@@ -47,6 +48,12 @@ namespace AtlasCore.Physics
 
         /// <summary>A block of a chunk has changed, or many.</summary>
         internal static void Touched(ChunkData data) { if (watched.TryGetValue(data, out var s)) s.Stale = true; }
+        /// <summary>One block of a chunk has changed. A tree that comes down through its neighbours does this a hundred times a second, and reading the whole chunk for each of them would cost more than the fall.</summary>
+        internal static void Touched(ChunkData data, int index)
+        {
+            if (!watched.TryGetValue(data, out var s) || s.Stale) return;
+            lock (s.Changed) { if (s.Changed.Count < 500) s.Changed.Add(index); else s.Stale = true; } s.Stirred = true;
+        }
 
         readonly Dictionary<(int, int, int), Section> sections = new();
         readonly IBlockAccessor ba; readonly IWorldAccessor world;
@@ -87,16 +94,34 @@ namespace AtlasCore.Physics
                 {
                     chunk.Unpack_ReadOnly(); var data = chunk.Data as ChunkData;
                     // Now and then it is read again even if nothing was heard, so that nothing unheard of stays wrong for long.
-                    if (s.Stale || !ReferenceEquals(s.Chunk, chunk) || !ReferenceEquals(s.Data, data) || now - s.Read > (Hears ? 20 + (cx * 7 + cy * 3 + cz) % 5 : .25)) Read(s, chunk, data);
+                    if (s.Stale || !ReferenceEquals(s.Chunk, chunk) || !ReferenceEquals(s.Data, data) || now - s.Read > (Hears ? 20 + (cx * 7 + cy * 3 + cz) % 5 : .25)) Read(s, chunk, data); else if (s.Stirred) Amend(s, data);
                 }
             }
             (last, lastAt) = (s, at); return s;
+        }
+
+        void Amend(Section s, ChunkData data)
+        {
+            int[] now; lock (s.Changed) { s.Stirred = false; now = s.Changed.ToArray(); s.Changed.Clear(); }
+            foreach (int k in now)
+            {
+                int block = data.GetSolidBlock(k), fluid = data.GetFluid(k); bool Is(int id, int want) => id > 0 && id < kind.Length && (kind[id] & want) != 0;
+                Put(Is(block, 1) || Is(fluid, 4), k, ref s.Solid, ref s.SolidParts); Put(Is(fluid, 2), k, ref s.Wet, ref s.WetParts);
+            }
+        }
+
+        /// <summary>A part that has lost a block may have others, so it goes on saying that there is something until the chunk is read again.</summary>
+        static void Put(bool there, int k, ref ulong[] bits, ref ulong[] parts)
+        {
+            if (!there) { if (bits != null) bits[k >> 6] &= ~(1UL << (k & 63)); return; }
+            bits ??= new ulong[512]; parts ??= new ulong[8]; bits[k >> 6] |= 1UL << (k & 63); int x = k & 31, z = k >> 5 & 31, y = k >> 10, p = (y >> 2) * 64 + (z >> 2) * 8 + (x >> 2); parts[p >> 6] |= 1UL << (p & 63);
         }
 
         void Read(Section s, IWorldChunk chunk, ChunkData data)
         {
             if (kind.Length == 0) Kinds();
             if (!ReferenceEquals(s.Data, data)) { if (s.Data != null) watched.Remove(s.Data); if (data != null) watched.AddOrUpdate(data, s); }
+            lock (s.Changed) { s.Changed.Clear(); s.Stirred = false; }
             (s.Chunk, s.Data, s.Read, s.Stale) = (chunk, data, now, false); s.Solid = s.Wet = s.SolidParts = s.WetParts = null; if (data == null) return;
             Layer(data.blocksLayer, 1, ref s.Solid, ref s.SolidParts); Layer(data.fluidsLayer, 2, ref s.Wet, ref s.WetParts); Layer(data.fluidsLayer, 4, ref s.Solid, ref s.SolidParts);
         }
