@@ -17,8 +17,8 @@ namespace AtlasCore.Client
         sealed class Track
         {
             public readonly List<(double T, V3[] P, float Pull, List<AtlasClimberDto> On, double Out)> Shapes = new();
-            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public double Lit = -9, Full; public float[] Bright; public Vec4f Light; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs;
-            public void Drop() { Mesh?.Dispose(); Rungs?.Dispose(); }
+            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public double Lit = -9, Full; public float[] Bright; public Vec4f Light; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs, Iron; public int IronRoom, IronRoomI; public Hook HookA, HookB;
+            public void Drop() { Mesh?.Dispose(); Rungs?.Dispose(); Iron?.Dispose(); }
         }
 
         readonly ICoreClientAPI capi;
@@ -386,6 +386,7 @@ namespace AtlasCore.Client
                 render.RenderMesh(t.Mesh);
                 // Wood and rope may lie on different sheets of the game's textures, and one shape can only be drawn from one.
                 if (rungs) { int wood = Skin(Wood).atlasTextureId; if (wood != sheet) prog.Tex2D = sheet = wood; render.RenderMesh(t.Rungs); }
+                if (t.Iron is { Disposed: false }) { int iron = Skin(Iron).atlasTextureId; if (iron != sheet) prog.Tex2D = sheet = iron; render.RenderMesh(t.Iron); }
             }
             prog?.Stop();
             if (dark != null) { dark.Stop(); before?.Use(); }
@@ -406,6 +407,7 @@ namespace AtlasCore.Client
             if (relit) { t.Lit = now + (r.Id.GetHashCode() & 15) * .01; Shine(t, p); t.Light = capi.World.BlockAccessor.GetLightRGBs((int)t.LitAt.X, (int)t.LitAt.Y, (int)t.LitAt.Z); }
             t.Drawn = (V3[])p.Clone(); t.Fine = fine; t.From = p[0]; t.Full = r.Full;
             mesh.Clear();
+            if (relit || t.HookA?.Of != r.A || t.HookB?.Of != r.B) (t.HookA, t.HookB) = (HookFor(r.A, t.HookA), HookFor(r.B, t.HookB));
             var skin = Skin(r.Spec.Texture); int sides = fine == 3 ? 6 : fine == 2 ? 4 : 3; double w = r.Spec.Thickness / 2;
             way.Clear();
             for (int i = 0; i < p.Length - 1; i++)
@@ -425,19 +427,145 @@ namespace AtlasCore.Client
                 double d = (p[^1] - p[0]).Length, sag = System.Math.Sqrt(.375 * System.Math.Max(d, .3) * (r.Length - d)); way.Clear();
                 for (int k = 0; k <= 8; k++) { double s = k / 8.0; way.Add((p[0] + (p[^1] - p[0]) * s - new V3(0, 4 * sag * s * (1 - s), 0), s * (p.Length - 1))); }
             }
-            if (r.Spec.Grip == RopeGrip.Ladder) Ladder(r, t, skin, w, sides);
+            // Close by, whatever is tied to something solid hangs in a small iron hook.
+            bool ladder = r.Spec.Grip == RopeGrip.Ladder, hooked = fine > 1 && r.Length > .7; var iron = Skin(Iron); bool apart = iron.atlasTextureId != skin.atlasTextureId;
+            var (ha, hb) = hooked ? (Hang(t.HookA, r, way, true, w), Hang(t.HookB, r, way, false, w)) : (null, null);
+            if (!apart) Irons();
+            if (ladder) Ladder(r, t, skin, w, sides);
             else if (r.Spec.Chain) Links(t, way, skin, w);
             else Tube(t, way, skin, w, sides, new V3());
             if (fine > 1 && !r.Spec.Chain && r.Spec.Grip != RopeGrip.Ladder)
             {
                 // Knots, and what is left of it, coiled up where it ends.
-                if (r.A.Tie is RopeTie.World or RopeTie.Body) Knob(t, skin, p[0], p[1], w);
-                if (r.B.Tie is RopeTie.World or RopeTie.Body) Knob(t, skin, p[^1], p[^2], w);
+                if (ha is { } a) Eye(t, skin, a, 0, w); else if (r.A.Tie is RopeTie.World or RopeTie.Body) Knob(t, skin, p[0], p[1], w, 0);
+                if (hb is { } b) Eye(t, skin, b, p.Length - 1, w); else if (r.B.Tie is RopeTie.World or RopeTie.Body) Knob(t, skin, p[^1], p[^2], w, p.Length - 1);
                 if (r.Full - r.Length > .7 && r.B.Tie != RopeTie.Hand) Coil(t, skin, p[^1], w, System.Math.Min(6, 1 + (int)((r.Full - r.Length) / 4)), r.B.Tie != RopeTie.Loose);
             }
-            if (r.Spec.Grip == RopeGrip.Ladder) Upload(ref t.Rungs, ref t.RungRoom, ref t.RungRoomI); else Upload(ref t.Mesh, ref t.Room, ref t.RoomI);
+            if (ladder) Upload(ref t.Rungs, ref t.RungRoom, ref t.RungRoomI); else Upload(ref t.Mesh, ref t.Room, ref t.RoomI);
+            if (apart || t.Iron != null) { mesh.Clear(); if (apart) Irons(); Upload(ref t.Iron, ref t.IronRoom, ref t.IronRoomI); }
+
+            void Irons()
+            {
+                foreach (var (h, e) in new[] { (ha, 0.0), (hb, p.Length - 1.0) })
+                {
+                    if (h is not { } k) continue;
+                    if (!ladder) { Fitting(t, iron, k, new V3(), e, w); continue; }
+                    var side = Across(r); side -= k.Out * side.Dot(k.Out); if (side.Length < .2) continue; side *= .21 / side.Length; Fitting(t, iron, k, side, e, w); Fitting(t, iron, k, side * -1, e, w);
+                }
+            }
         }
-        const string Wood = "game:block/wood/debarked/oak";
+        const string Wood = "game:block/wood/debarked/oak", Iron = "game:block/metal/plate/iron";
+
+        // ------------------------------------------------------------ hooks
+
+        /// <summary>The spot on a block a rope is tied to, in the space its knot is measured in: on which face, and which way that looks. Without a face there is no hook.</summary>
+        internal sealed class Hook { public RopeEnd Of; public bool There; public Vec3d Foot, Out; public bool? Bend; }
+        /// <summary>The same as it stands in the world right now. Under is where the eye of the rope lies in it, Pull the way the rope leaves.</summary>
+        readonly record struct Hung(V3 Foot, V3 Out, V3 Along, V3 Under, V3 Pull, bool Bend, V3 Down);
+        /// <summary>How far from the wood a knot lies, as the mods tie it.</summary>
+        const double Off = .08;
+
+        static double Wire(double w) => System.Math.Clamp(w * .5, .014, .024);
+        static double Round(double w) => Wire(w) * 1.1 + w * .7 + .022;
+
+        Hook HookFor(RopeEnd e, Hook before)
+        {
+            var none = new Hook { Of = e, Bend = before?.Of == e ? before.Bend : null }; if (e.Tie is not (RopeTie.World or RopeTie.Body) || e.Cell == null) return none;
+            var ba = capi.World.BlockAccessor; var pos = e.Cell; Block block;
+            if (e.Tie == RopeTie.World) block = ba.GetBlock(pos);
+            else
+            {
+                if (!Reg.Bodies.TryGetValue(e.BodyId, out var body)) return none;
+                pos = body.Berth == 0 ? null : Berths.Pos(body.Berth, e.Cell.X, e.Cell.Y, e.Cell.Z); block = pos == null ? null : ba.GetBlock(pos);
+                if (block == null || block.Id == 0) { pos = null; block = body.GetBlockCode(e.Cell.X, e.Cell.Y, e.Cell.Z) is { } code ? capi.World.GetBlock(new AssetLocation(code)) : null; }
+            }
+            // Cloth is knotted, and a drum has its own way of holding a rope.
+            if (block == null || block.Id == 0 || block.Attributes is { } a && (a["atlasCloth"].AsBool() || !a["atlasHook"].AsBool(true))) return none;
+            var at = new[] { e.At.X - e.Cell.X, e.At.Y - e.Cell.Y, e.At.Z - e.Cell.Z }; double best = .06;
+            foreach (var box in (pos == null ? block.SelectionBoxes : block.GetSelectionBoxes(ba, pos)) ?? System.Array.Empty<Cuboidf>())
+            {
+                double[] low = { box.X1, box.Y1, box.Z1 }, high = { box.X2, box.Y2, box.Z2 };
+                for (int i = 0; i < 3; i++)
+                {
+                    int j = (i + 1) % 3, k = (i + 2) % 3; if (at[j] < low[j] - .02 || at[j] > high[j] + .02 || at[k] < low[k] - .02 || at[k] > high[k] + .02) continue;
+                    foreach (int sign in new[] { 1, -1 })
+                    {
+                        double gap = sign > 0 ? at[i] - high[i] : low[i] - at[i], wrong = System.Math.Abs(gap - Off / 2); if (wrong >= best) continue;
+                        best = wrong; var n = new double[3]; n[i] = sign; (none.There, none.Out, none.Foot) = (true, new Vec3d(n[0], n[1], n[2]), new Vec3d(e.At.X - n[0] * gap, e.At.Y - n[1] * gap, e.At.Z - n[2] * gap));
+                    }
+                }
+            }
+            return none;
+        }
+
+        /// <summary>Hangs an end of the line into its hook: it then begins behind its eye.</summary>
+        Hung? Hang(Hook h, Rope r, List<(V3 At, double W)> line, bool first, double w)
+        {
+            if (h is not { There: true }) return null;
+            V3 foot = Rope.Of(h.Foot), up = Rope.Of(h.Out), one = System.Math.Abs(h.Out.Y) > .5 ? new V3(1, 0, 0) : new V3(-h.Out.Z, 0, h.Out.X), two = System.Math.Abs(h.Out.Y) > .5 ? new V3(0, 0, 1) : new V3(0, 1, 0);
+            if (h.Of.Tie == RopeTie.Body) { if (!Reg.Bodies.TryGetValue(h.Of.BodyId, out var b)) return null; V3 Turned(V3 v) => Rope.Of(b.DirectionToWorld(Rope.Of(v))); (foot, up, one, two) = (Rope.Of(b.LocalToWorld(h.Foot)), Turned(up), Turned(one), Turned(two)); }
+            var under = foot + up * (Off - w * .7); int at = first ? 0 : line.Count - 1, step = first ? 1 : -1; double back = 2 * Loop(w) + .03;
+            var pull = default(V3); for (int i = at; i >= 0 && i < line.Count; i += step) { pull = line[i].At - under; if (pull.Length > .3) break; }
+            if (pull.Length < .1) return null; pull *= 1 / pull.Length;
+            double low = pull.Dot(up); bool bend = h.Bend switch { null => low < .55, true => low < .7, _ => low < .4 }; h.Bend = bend; var down = pull - up * low; var along = one;
+            if (down.Length > .05) down *= 1 / down.Length; else down = two;
+            // Over an edge it first lies along the wood.
+            void Lift(double least) { double q = pull.Dot(up); if (q < least) { pull += up * (least - q); pull *= 1 / System.Math.Max(1e-6, pull.Length); } }
+            if (bend) { under = foot + up * System.Math.Max(Off, Round(w) + Wire(w)) + down * (Round(w) - Wire(w) - w * .7); along = up; Lift(0); }
+            else { Lift(.1); along = System.Math.Abs(pull.Dot(one)) > .8 ? two : one; }
+            if (!r.Spec.Chain && r.Spec.Grip != RopeGrip.Ladder)
+            {
+                double weight = line[at].W; while (line.Count > 2 && (line[first ? 0 : line.Count - 1].At - under).Length < back + .04) line.RemoveAt(first ? 0 : line.Count - 1);
+                if (first) line.Insert(0, (under + pull * back, weight)); else line.Add((under + pull * back, weight));
+            }
+            return new Hung(foot, up, along, under, pull, bend, down);
+        }
+        static double Loop(double w) => .03 + w * .8;
+
+        /// <summary>A plate on the wood and an open hook on it.</summary>
+        void Fitting(Track t, TextureAtlasPosition iron, Hung h, V3 shift, double e, double w)
+        {
+            double wire = Wire(w), round = Round(w), high = Off + wire - round; var foot = h.Foot + shift; int arc = t.Fine == 3 ? 6 : 3;
+            var length = h.Bend ? h.Down : h.Along; Plate(t, iron, foot + h.Out * .006, length * (round + wire * 2.2), h.Out.Cross(length) * (wire * 3), h.Out * .008, e);
+            if (h.Bend)
+            {
+                // Out of the wood, down round the bend, and up again to the tip.
+                var mid = foot + h.Out * System.Math.Max(Off, round + wire); bit.Clear(); bit.Add((foot, e));
+                for (int i = 0; i <= arc; i++) { double a = System.Math.PI * i / arc; bit.Add((mid - h.Out * (round * System.Math.Cos(a)) + h.Down * (round * System.Math.Sin(a)), e)); }
+                bit.Add((mid + h.Out * (round * 1.2) - h.Down * (round * .9), e)); Tube(t, bit, iron, wire, t.Fine == 3 ? 5 : 3, new V3()); return;
+            }
+            bit.Clear(); bit.Add((foot - h.Along * round, e));
+            for (int i = 0; i <= arc; i++) { double a = System.Math.PI * i / arc; bit.Add((foot + h.Along * (-round * System.Math.Cos(a)) + h.Out * (high + round * System.Math.Sin(a)), e)); }
+            bit.Add((foot + h.Along * (round * 1.25) + h.Out * (high * .35), e));                      // the tip stands off a little, or no rope would go in
+            Tube(t, bit, iron, wire, t.Fine == 3 ? 5 : 3, new V3());
+        }
+
+        /// <summary>The end of a rope: laid round the iron, and bound to itself.</summary>
+        void Eye(Track t, TextureAtlasPosition skin, Hung h, double e, double w)
+        {
+            double round = Loop(w); var flat = h.Along - h.Pull * h.Along.Dot(h.Pull); flat *= 1 / System.Math.Max(1e-6, flat.Length); var side = flat.Cross(h.Pull); var mid = h.Under + h.Pull * round;
+            if (t.Fine == 3) { bit.Clear(); for (int i = 0; i <= 8; i++) { double a = System.Math.PI * i / 4; bit.Add((mid + h.Pull * (round * System.Math.Cos(a)) + side * (round * .8 * System.Math.Sin(a)), e)); } Tube(t, bit, skin, w * .7, 4, new V3()); }
+            var end = h.Under + h.Pull * (2 * round); bit.Clear(); foreach (var s in new[] { -.02, .03, .08, .11 }) bit.Add((end + h.Pull * s, e)); Tube(t, bit, skin, w * 1.4, 6, new V3());
+        }
+
+        void Plate(Track t, TextureAtlasPosition skin, V3 mid, V3 a, V3 b, V3 c, double e)
+        {
+            byte light = Light(t, e); int rgba = light | light << 8 | light << 16 | 255 << 24;
+            void Side(V3 at, V3 u, V3 v)
+            {
+                var n = at * (1 / System.Math.Max(1e-9, at.Length)); int flags = VertexFlags.PackNormal(n.X, n.Y, n.Z), i = mesh.VerticesCount;
+                for (int k = 0; k < 4; k++) { double x = k is 1 or 2 ? 1 : -1, y = k > 1 ? 1 : -1; var q = mid + at + u * x + v * y - t.From; mesh.AddVertexWithFlags((float)q.X, (float)q.Y, (float)q.Z, x < 0 ? skin.x1 : (skin.x1 + skin.x2) / 2, y < 0 ? skin.y1 : (skin.y1 * 3 + skin.y2) / 4, rgba, flags); }
+                mesh.AddIndices(i, i + 1, i + 2, i, i + 2, i + 3);
+            }
+            Side(c, a, b); Side(a, b, c); Side(a * -1, b, c); Side(b, a, c); Side(b * -1, a, c);
+        }
+
+        V3 Across(Rope r)
+        {
+            // It keeps facing the way it was hung up, and leans with the rope.
+            double yaw = r.A.Tie is RopeTie.World or RopeTie.Body ? r.A.Facing : r.B.Facing; var across = new V3(System.Math.Cos(yaw), 0, -System.Math.Sin(yaw)); var e = r.A.Tie == RopeTie.Body ? r.A : r.B;
+            return e.Tie == RopeTie.Body && Reg.Bodies.TryGetValue(e.BodyId, out var b) ? Rope.Of(b.DirectionToWorld(Rope.Of(across))) : across;
+        }
 
         void Shine(Track t, V3[] p)
         {
@@ -516,9 +644,9 @@ namespace AtlasCore.Client
 
         readonly List<(V3, double)> bit = new();
 
-        void Knob(Track t, TextureAtlasPosition skin, V3 at, V3 to, double w)
+        void Knob(Track t, TextureAtlasPosition skin, V3 at, V3 to, double w, double e)
         {
-            var d = to - at; double l = d.Length; if (l < 1e-6) return; d *= 1 / l; double e = at.X == t.From.X && at.Z == t.From.Z ? 0 : t.Bright.Length - 1;
+            var d = to - at; double l = d.Length; if (l < 1e-6) return; d *= 1 / l;
             bit.Clear(); foreach (var s in new[] { -.05, .01, .07, .13 }) bit.Add((at + d * s, e));
             Tube(t, bit, skin, w * 1.9, 6, new V3());
         }
@@ -536,11 +664,7 @@ namespace AtlasCore.Client
 
         void Ladder(Rope r, Track t, TextureAtlasPosition skin, double w, int sides)
         {
-            // It keeps facing the way it was hung up, and leans with the rope.
-            double yaw = r.A.Tie is RopeTie.World or RopeTie.Body ? r.A.Facing : r.B.Facing; var across = new V3(System.Math.Cos(yaw), 0, -System.Math.Sin(yaw));
-            var e = r.A.Tie == RopeTie.Body ? r.A : r.B;
-            if (e.Tie == RopeTie.Body && Reg.Bodies.TryGetValue(e.BodyId, out var b)) across = Rope.Of(b.DirectionToWorld(Rope.Of(across)));
-            var left = new V3[way.Count]; var right = new V3[way.Count];
+            var across = Across(r); var left = new V3[way.Count]; var right = new V3[way.Count];
             for (int i = 0; i < way.Count; i++)
             {
                 var d = way[System.Math.Min(way.Count - 1, i + 1)].At - way[System.Math.Max(0, i - 1)].At; d *= 1 / System.Math.Max(1e-9, d.Length);
