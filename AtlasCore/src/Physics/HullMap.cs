@@ -108,7 +108,7 @@ namespace AtlasCore.Physics
         internal struct Bulk { public int From, End; public V3 Mid, Half, Centre; public double Fill; }
 
         /// <summary>Of a cell, all that the shape needs to know.</summary>
-        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false);
+        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false);
 
         /// <summary>
         /// For the wind: panels that lie within four blocks of each other and look nearly the same way, taken as one. The wind does not differ between them, and a balloon has thousands.
@@ -127,7 +127,7 @@ namespace AtlasCore.Physics
 
         internal static HullMap Build(IReadOnlyCollection<VoxelCell> cells, HullMap old)
         {
-            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved);
+            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy);
             var map = Build(all); map.Inherit(old); return map;
         }
 
@@ -288,12 +288,13 @@ namespace AtlasCore.Physics
 
             // What can touch something: feet, corners and outer blocks. All of it lies within the grid, so plain marks do instead of sets.
             var hard = new bool[n]; foreach (var c in cells) if (c.Hard) hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
-            var there = new bool[n]; foreach (var c in cells) there[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
+            var there = new bool[n]; foreach (var c in cells) if (!c.Leafy) there[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
             var foot = new bool[n]; var corner = new bool[n]; var feet = new List<(int X, int Y, int Z)>(); var corners = new List<(int X, int Y, int Z)>(); var outer = new List<(int X, int Y, int Z)>(); int up1 = nx * nz;
             void Mark(bool[] on, List<(int X, int Y, int Z)> to, int i) { if (on[i]) return; on[i] = true; to.Add(At(i)); }
             foreach (var c in cells)
             {
                 int i = I(c.X - x0, c.Y - y0, c.Z - z0);
+                if (c.Leafy) continue;
                 if (!there[i + 1] || !there[i - 1] || !there[i + nx] || !there[i - nx] || !there[i - up1]) outer.Add((c.X, c.Y, c.Z));
                 if (!c.Hard) continue;
                 for (int k = 0; k < 4; k++)

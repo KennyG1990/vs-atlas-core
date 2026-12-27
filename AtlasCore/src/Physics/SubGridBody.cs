@@ -40,6 +40,8 @@ namespace AtlasCore.Physics
         public double Fill { get; set; } = 1.0;
         /// <summary>A block that has been worked down to a board, a trough or a slope: how water gets round what is left of it. Nothing for any other.</summary>
         internal Carved Carved;
+        /// <summary>Leaves: they give way to everything, catch the wind, and weigh next to nothing.</summary>
+        internal bool Leafy;
         /// <summary>What an entity bumps into.</summary>
         public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
     }
@@ -48,6 +50,7 @@ namespace AtlasCore.Physics
     internal interface ILiveBlocks
     {
         bool Put(int x, int y, int z, string code, byte[] nbt);
+        void Take(IEnumerable<(int X, int Y, int Z)> cells);
         byte[] Data(int x, int y, int z);
         bool SetData(int x, int y, int z, byte[] nbt);
     }
@@ -93,6 +96,14 @@ namespace AtlasCore.Physics
         public bool IsSleeping { get; internal set; }
         public bool IsAnchored { get; set; }
         public double LowMotionTimer { get; internal set; }
+        Vec3d stayedAt, stayedTo, stayedUp; double stayed;
+        /// <summary>For a second and a half it has been in the same place but for a hand's breadth, whatever its speed says: it only trembles between the points that it rests on.</summary>
+        internal bool Stays(double dt)
+        {
+            Vec3d to = RotationQuat.RotateVector(new Vec3d(BoundingRadius, 0, 0)), up = RotationQuat.RotateVector(new Vec3d(0, BoundingRadius, 0)); const double near = .12 * .12;
+            if (stayedAt == null || stayedAt.SquareDistanceTo(Position) > near || (stayedTo - to).LengthSq() > near || (stayedUp - up).LengthSq() > near) { (stayedAt, stayedTo, stayedUp, stayed) = (Position.Clone(), to, up, 0); return false; }
+            return (stayed += dt) > 1.5;
+        }
         public long Version { get; internal set; } = 1;
         public long MeshVersion { get; internal set; } = 1;
         public double LastStepDeltaYaw { get; internal set; }
@@ -157,7 +168,7 @@ namespace AtlasCore.Physics
         HullMap.Cell[] ShapeLocked()
         {
             var all = new HullMap.Cell[voxels.Count]; int k = 0;
-            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)));
+            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy);
             return all;
         }
         HashSet<(int X, int Y, int Z)> ownWind = new();
@@ -228,6 +239,8 @@ namespace AtlasCore.Physics
         public Vec3d AccumulatedForce { get; } = new();
         public Vec3d AccumulatedTorque { get; } = new();
         public IReadOnlyDictionary<string, string> Tags => tags;
+        /// <summary>The leaves of trees do not hold it up: it goes through them.</summary>
+        internal bool Brushes { get; private set; }
 
         public int BlockCount { get { lock (gate) return voxels.Count; } }
 
@@ -278,6 +291,7 @@ namespace AtlasCore.Physics
             cell.Carved = null; if (!cell.Tight && cell.Boxes.Length > 0 && Carved.Counts(b)) { if (fill > .9995) cell.Tight = true; else cell.Carved = Carved.Of(System.Array.FindAll(cell.Boxes, x => x != null)); }
             cell.CellMassKg = cell.Weighed ?? Weights.Of(b, cell.Boxes);
             cell.Wet = at?["atlasLeaky"].AsBool(false) == true ? System.Math.Min(cell.Fill, cell.CellMassKg / Matter.Density(b)) : cell.Fill;
+            if (cell.Leafy = b.BlockMaterial == EnumBlockMaterial.Leaves) (cell.Boxes, cell.Wet, cell.Fill) = (System.Array.Empty<Cuboidf>(), .03, whole ? 1 : .15);
             return idChanged;
         }
 
@@ -288,6 +302,7 @@ namespace AtlasCore.Physics
             {
                 if (value == null) tags.Remove(key);
                 else tags[key] = value;
+                Brushes = tags.ContainsKey("atlasBrushes");
             }
             Version++;
         }
@@ -295,7 +310,7 @@ namespace AtlasCore.Physics
         /// <summary>Client: what the server says its tags are.</summary>
         internal void TakeTags(IEnumerable<KeyValuePair<string, string>> all)
         {
-            lock (gate) { tags.Clear(); foreach (var (k, v) in all) tags[k] = v; }
+            lock (gate) { tags.Clear(); foreach (var (k, v) in all) tags[k] = v; Brushes = tags.ContainsKey("atlasBrushes"); }
         }
 
         public string GetBlockCode(int lx, int ly, int lz)
@@ -314,7 +329,7 @@ namespace AtlasCore.Physics
                     BlockCode = c.BlockCode,
                     ResolvedBlockId = c.ResolvedBlockId,
                     BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
-                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Boxes = c.Boxes
+                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Boxes = c.Boxes
                 };
                 return true;
             }
@@ -347,7 +362,7 @@ namespace AtlasCore.Physics
                         BlockCode = c.BlockCode,
                         ResolvedBlockId = c.ResolvedBlockId,
                         BlockEntityNbt = Live?.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt?.Clone() as byte[],
-                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Boxes = c.Boxes
+                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Boxes = c.Boxes
                     });
                 }
                 return list;

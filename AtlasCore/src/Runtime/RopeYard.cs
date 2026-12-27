@@ -81,6 +81,13 @@ namespace AtlasCore.Runtime
             Stir(r);
         }
 
+        /// <summary>Some blocks of a body have become one of their own: what is tied to them goes along.</summary>
+        public void Along(Guid body, Guid to, HashSet<(int, int, int)> cells)
+        {
+            foreach (var r in reg.Ropes.Values) foreach (bool b in new[] { false, true })
+                if ((b ? r.B : r.A) is { Tie: RopeTie.Body, Cell: { } c } e && e.BodyId == body && cells.Contains((c.X, c.Y, c.Z))) { var now = RopeEnd.ToBody(to, e.At, c); now.Facing = e.Facing; Tie(r.Id, b, now); }
+        }
+
         public void Ashore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block)
         {
             foreach (var r in reg.Ropes.Values)

@@ -1,0 +1,10 @@
+{
+  "type": "code",
+  "modid": "heavyworld",
+  "name": "Heavy World",
+  "version": "0.1.0-dev.1",
+  "description": "The world itself follows real physics. Trees fall over, lie where they land and float down rivers. Needs Atlas Core.",
+  "authors": ["Moshine"],
+  "side": "Universal",
+  "dependencies": { "game": "1.22.7", "atlasphysics": "0.3.0-rc.7" }
+}

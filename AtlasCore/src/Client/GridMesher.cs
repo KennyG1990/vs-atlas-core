@@ -212,7 +212,7 @@ namespace AtlasCore.Client
             if (GridLooks.Of(block)?.ReplacesBlock == true) return;
             var pos = body.Berth == 0 ? null : Berths.Pos(body.Berth, c.X, c.Y, c.Z);
             var live = pos == null || block.EntityClass == null ? null : capi.World.BlockAccessor.GetBlockEntity(pos);
-            if (!Own(c, block, live, out var mesh)) mesh = capi.TesselatorManager.GetDefaultBlockMesh(block);
+            if (!Own(c, block, live, out var mesh)) mesh = Usual(c, block);
             mesh = mesh?.Clone() ?? new MeshData(true);
             if (block is IGridMeshed shaped) shaped.OnGridMesh(this, c.X, c.Y, c.Z, ref mesh);
             byte[] hsv = block.LightHsv;
@@ -224,7 +224,7 @@ namespace AtlasCore.Client
                 lights.Add((new Vec3d(c.X + .5, c.Y + .5, c.Z + .5), new Vec3f((rgb >> 16 & 255) * k, (rgb >> 8 & 255) * k, (rgb & 255) * k)));
             }
             if (mesh == null || mesh.VerticesCount == 0) return;
-            Paint(mesh);
+            Paint(mesh); Tint(mesh, c, block);
 
             bool Hidden(int quad)
             {
@@ -245,6 +245,31 @@ namespace AtlasCore.Client
             Shade(mesh, true);
             whole ??= mesh.EmptyClone();
             whole.AddMeshData(mesh, q => q >= keep.Length || keep[q]);
+        }
+
+        /// <summary>
+        /// Leaves come in several shapes, and the game picks one by where the block stands. Whatever was taken out of the landscape keeps the shapes it had there, if it says where that was (the tag atlasStood, x y z of its cell 0 0 0).
+        /// Close by, the game also draws them finer than what it calls the usual shape.
+        /// </summary>
+        MeshData Usual(VoxelCell c, Block block)
+        {
+            if (block.BlockMaterial != EnumBlockMaterial.Leaves || capi.TesselatorManager is not Vintagestory.Client.NoObf.ShapeTesselatorManager t) return capi.TesselatorManager.GetDefaultBlockMesh(block);
+            if (stood == null) { stood = new Vec3i(); if (body.Tags.TryGetValue("atlasStood", out var s) && s.Split(' ') is { Length: 3 } p && int.TryParse(p[0], out int a) && int.TryParse(p[1], out int b) && int.TryParse(p[2], out int d)) stood = new Vec3i(a, b, d); }
+            var all = (block.Lod0Mesh != null ? t.altblockModelDatasLod0 : t.altblockModelDatasLod1)?[block.Id]; if (all is not { Length: > 0 }) return block.Lod0Mesh ?? t.GetDefaultBlockMesh(block);
+            return all[GameMath.MurmurHash3Mod(stood.X + c.X, block.RandomizeAxes == EnumRandomizeAxes.XYZ ? stood.Y + c.Y : 0, stood.Z + c.Z, all.Length)];
+        }
+        Vec3i stood;
+
+        /// <summary>Leaves and grass get their green from where they grow and from the season. In the landscape the game sees to that while it draws; here they are painted once.</summary>
+        void Tint(MeshData mesh, VoxelCell c, Block block)
+        {
+            if (block.ClimateColorMapResolved == null && block.SeasonColorMapResolved == null || mesh.Rgba == null) return;
+            var at = body.LocalToWorld(new Vec3d(c.X + .5, c.Y + .5, c.Z + .5)); int rgb = capi.World.ApplyColorMapOnRgba(block.ClimateColorMapResolved, block.SeasonColorMapResolved, ColorUtil.WhiteArgb, (int)at.X, (int)System.Math.Clamp(at.Y, 1, capi.World.BlockAccessor.MapSizeY - 1), (int)at.Z);
+            for (int q = 0; q < mesh.VerticesCount / 4; q++)
+            {
+                if (!(mesh.ClimateColorMapIds != null && q < mesh.ColorMapIdsCount && mesh.ClimateColorMapIds[q] > 0 || mesh.SeasonColorMapIds != null && q < mesh.ColorMapIdsCount && mesh.SeasonColorMapIds[q] > 0)) continue;
+                for (int v = q * 16; v < q * 16 + 16; v += 4) for (int k = 0; k < 3; k++) mesh.Rgba[v + k] = (byte)(mesh.Rgba[v + k] * (rgb >> 8 * k & 255) / 255);
+            }
         }
 
         /// <summary>

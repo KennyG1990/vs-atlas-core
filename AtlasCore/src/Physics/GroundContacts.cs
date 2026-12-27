@@ -13,6 +13,9 @@ namespace AtlasCore.Physics
     internal static class GroundContacts
     {
         const double Friction = 0.5;
+        /// <summary>A tree digs its twigs into the ground, and stays on a slope where a smooth hull would slide.</summary>
+        const double Twigs = 0.65;
+        internal static System.Action<string> Trace;
         struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; }
 
         /// <summary>A body as the sums need it: how it moves, and how it gives way when it is pushed.</summary>
@@ -32,7 +35,8 @@ namespace AtlasCore.Physics
 
         public static bool Solve(SubGridBody body, IWorldAccessor world, Land land, List<SubGridBody> near, double dt)
         {
-            List<Contact> hits = null; var map = body.Map; var turn = body.Turn;
+            // Whatever has fallen over lies on its sides: there every corner can stand on something, and what was its underside is one side among others.
+            List<Contact> hits = null; var map = body.Map; var turn = body.Turn; bool over = turn.Out(0, 1, 0).Y < .85, brushes = body.Brushes;
             var ba = world.BlockAccessor; var bp = new BlockPos(0); V3 at = Rope.Of(body.Position), com = Rope.Of(body.LocalCenterOfMass), lin = Rope.Of(body.LinearVelocity), ang = Rope.Of(body.AngularVelocity);
             // High in the air one look at the room around the whole of it is enough.
             if (near == null) { var mid = turn.Out(map.Mid - com); var room = turn.Room(map.Half); double far = lin.Length * dt + ang.Length * (mid.Length + 2 * map.Half.Length) * dt + .15; if (!land.Any(at + mid - room - new V3(far, far + 1.1, far), at + mid + room + new V3(far, far + 1.1, far))) return false; }
@@ -43,7 +47,7 @@ namespace AtlasCore.Physics
                 V3 lo = at + mid - room, hi = at + mid + room; var more = new V3(far, far + 1.1, far); bool ground = land.Any(lo - more, hi + more); List<SubGridBody> by = null;
                 if (near != null) foreach (var o in near) if (o.Map.Near(o.Turn.In(at + mid - Rope.Of(o.Position)) + Rope.Of(o.LocalCenterOfMass), o.Turn.RoomIn(room + new V3(far + .7, far + .7, far + .7)))) (by ??= new()).Add(o);
                 if (!ground && by == null) continue;
-                for (int i = chunk.Feet; i < chunk.FeetEnd; i++)
+                for (int i = chunk.Feet; i < chunk.FeetEnd && !over; i++)
                 {
                     var f = map.Feet[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r;
                     // Look a little inwards, so that a hull lying along a wall does not stand on the wall.
@@ -57,7 +61,7 @@ namespace AtlasCore.Physics
                             bp.Set(wx, y, wz);
                             var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
                             double was = top;
-                            if (b != null && b.Id != 0 && !b.IsLiquid() && b.GetCollisionBoxes(ba, bp) is { } boxes)
+                            if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                                 foreach (var x in boxes)
                                     if (x != null && qx - bp.X >= x.X1 && qx - bp.X <= x.X2 && qz - bp.Z >= x.Z1 && qz - bp.Z <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01))
                                         top = System.Math.Max(top, y + x.Y2);
@@ -79,6 +83,35 @@ namespace AtlasCore.Physics
                         }
                     }
                 }
+                // A trunk across a stump, a step or the rim of a pit: there it is an edge of the land that goes into the side of the body, and none of the body's own corners goes into the land.
+                if (over && ground) for (int i = chunk.Outer; i < chunk.OuterEnd; i++)
+                {
+                    var c0 = map.Outer[i]; var own = body.Boxes(c0.X, c0.Y, c0.Z); if (own.Length == 0) continue; var m = turn.Out(c0.X + .5 - com.X, c0.Y + .5 - com.Y, c0.Z + .5 - com.Z); var v = lin + ang.Cross(m); var wide = turn.Room(new V3(.5, .5, .5)); m += at;
+                    double soon = v.Length * dt + .02; int xa = (int)System.Math.Ceiling(m.X - wide.X - soon), xb = (int)System.Math.Floor(m.X + wide.X + soon), ya = (int)System.Math.Ceiling(m.Y - wide.Y - soon), yb = (int)System.Math.Floor(m.Y + wide.Y + soon), za = (int)System.Math.Ceiling(m.Z - wide.Z - soon), zb = (int)System.Math.Floor(m.Z + wide.Z + soon);
+                    for (int y = ya - 1; y <= yb; y++) for (int z = za - 1; z <= zb; z++) for (int x = xa - 1; x <= xb; x++)
+                    {
+                        // The upright edge of a wall or of another trunk.
+                        if (x >= xa && z >= za) { int n = 0; for (int k = 0; k < 4; k++) if (land.Solid(x - (k & 1), y, z - (k >> 1))) n++; if (n == 1) Poke(new V3(x, y + .5, z), x, y, z, 3); } if (y < ya) continue;
+                        // The four blocks below this corner and the four above it. Nothing there, or level ground, is for the body's own corners.
+                        bool a0 = land.Solid(x, y - 1, z), a1 = land.Solid(x - 1, y - 1, z), a2 = land.Solid(x, y - 1, z - 1), a3 = land.Solid(x - 1, y - 1, z - 1); if (!(a0 || a1 || a2 || a3)) continue;
+                        bool b0 = land.Solid(x, y, z), b1 = land.Solid(x - 1, y, z), b2 = land.Solid(x, y, z - 1), b3 = land.Solid(x - 1, y, z - 1); if (a0 && a1 && a2 && a3 && !(b0 || b1 || b2 || b3)) continue;
+                        if (!(b0 && b1 && b2 && b3) && z >= za && x >= xa) Poke(new V3(x, y, z), x, y, z, 2);
+                        if (a0 != a1 && !b0 && !b1) Poke(new V3(x, y, z + .5), x, y, z, 0);          // the edge that runs on from here along z, and the one along x
+                        if (a0 != a2 && !b0 && !b2) Poke(new V3(x + .5, y, z), x, y, z, 1);
+                    }
+                    void Poke(V3 where, int x, int y, int z, int kind)
+                    {
+                        var r = where - at; var pv = lin + ang.Cross(r); var l = turn.In(r - pv * dt) + com; if ((int)System.Math.Floor(l.X) != c0.X || (int)System.Math.Floor(l.Y) != c0.Y || (int)System.Math.Floor(l.Z) != c0.Z) return;
+                        if (brushes)                                                                   // leaves are none
+                        {
+                            int low = 0, high = 0; if (kind == 3) { for (int k = 0; k < 4; k++) if (Hard(x - (k & 1), y, z - (k >> 1))) high++; if (high != 1) return; } else for (int k = 0; k < 4; k++) { if (kind == 0 && k > 1 || kind == 1 && (k & 1) != 0) continue; if (Hard(x - (k & 1), y - 1, z - (k >> 1))) low++; if (Hard(x - (k & 1), y, z - (k >> 1))) high++; }
+                            if (kind != 3 && (low == 0 || (kind == 2 ? high == 4 || low == 4 && high == 0 : low != 1 || high > 0))) return;
+                        }
+                        if (!WayOut(own, l.X - c0.X, l.Y - c0.Y, l.Z - c0.Z, new Beside(body, c0.X, c0.Y, c0.Z), true, out var n, out double d)) return;
+                        n = turn.Out(n) * -1; (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + pv.Dot(n) * dt });
+                    }
+                }
+                bool Hard(int x, int y, int z) { if (!land.Solid(x, y, z)) return false; if (!brushes) return true; bp.Set(x, y, z); return ba.GetBlock(bp, BlockLayersAccess.MostSolid).BlockMaterial != EnumBlockMaterial.Leaves; }
                 for (int i = chunk.Rim; i < chunk.RimEnd; i++)
                 {
                     var f = map.Rim[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r; var v = lin + ang.Cross(r);
@@ -88,19 +121,9 @@ namespace AtlasCore.Physics
                     {
                         bp.Set(bx, by1, bz);
                         var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                        if (b != null && b.Id != 0 && !b.IsLiquid() && b.GetCollisionBoxes(ba, bp) is { } boxes)
+                        if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                         {
-                            bool Open(int dx, int dy, int dz)
-                            {
-                                if (!land.Solid(bx + dx, by1 + dy, bz + dz)) return true;
-                                bp.Set(bx + dx, by1 + dy, bz + dz);
-                                var next = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                                if (next == null || next.Id == 0 || next.IsLiquid() || next.GetCollisionBoxes(ba, bp) is not { } there) return true;
-                                double nx = dx < 0 ? .999 : dx > 0 ? .001 : q.X - bx, ny = dy < 0 ? .999 : dy > 0 ? .001 : q.Y - by1, nz = dz < 0 ? .999 : dz > 0 ? .001 : q.Z - bz;
-                                foreach (var t in there) if (t != null && nx >= t.X1 && nx <= t.X2 && ny >= t.Y1 && ny <= t.Y2 && nz >= t.Z1 && nz <= t.Z2) return false;
-                                return true;
-                            }
-                            if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, Open, out var n, out double d)) (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt });
+                            if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over, out var n, out double d)) (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt });
                         }
                     }
                     if (by == null) continue;
@@ -110,7 +133,7 @@ namespace AtlasCore.Physics
                         var rel = v - Rope.Of(o.LinearVelocity) - Rope.Of(o.AngularVelocity).Cross(ro);
                         var l = o.Turn.In(ro + rel * dt) + Rope.Of(o.LocalCenterOfMass);
                         int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z); var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
-                        if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, (dx, dy, dz) => !o.HasCell(cx + dx, cy + dy, cz + dz), out var n, out double d)) continue;
+                        if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz), over || o.Turn.Out(0, 1, 0).Y < .85, out var n, out double d)) continue;
                         n = o.Turn.Out(n);
                         (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o });
                     }
@@ -127,6 +150,7 @@ namespace AtlasCore.Physics
                 h.Kn = me.Gives(h.R, h.N); h.Kt = me.Gives(h.R, side);
                 if (others[i] is { Fixed: false } o) { h.Kn += o.Gives(h.Ro, h.N); h.Kt += o.Gives(h.Ro, side); }
             }
+            double rough = brushes ? Twigs : Friction;
             for (int round = 0; round < 10; round++)
                 for (int i = 0; i < c.Length; i++)
                 {
@@ -139,11 +163,12 @@ namespace AtlasCore.Physics
                     h.Push = push;
                     slip = me.At(h.R); if (o != null) slip -= o.At(h.Ro); var t = slip - h.N * slip.Dot(h.N);
                     var rub = h.Rub - t * (1 / h.Kt);
-                    double len = rub.Length, most = Friction * h.Push;
+                    double len = rub.Length, most = rough * h.Push;
                     if (len > most) rub = most <= 0 ? default : rub * (most / len);
                     j = rub - h.Rub; me.Kick(h.R, j); if (o is { Fixed: false }) o.Kick(h.Ro, j * -1);
                     h.Rub = rub;
                 }
+            if (Trace != null) foreach (var h in c) if (h.Push > 0) Trace($"at {h.R.X:0.00} {h.R.Y:0.00} {h.R.Z:0.00} n {h.N.X:0.0} {h.N.Y:0.0} {h.N.Z:0.0} depth {h.Depth:0.000} push {h.Push:0} rub {h.Rub.Length:0}");
             me.Tell(); bool held = false;
             for (int i = 0; i < c.Length; i++)
             {
@@ -153,23 +178,46 @@ namespace AtlasCore.Physics
             return held;
         }
 
+        /// <summary>Whether there is room next to a block, on the side asked for. These are values and no objects: every corner of every ship asks, every step.</summary>
+        interface IRoom { bool Open(int dx, int dy, int dz); }
+        readonly struct Beside : IRoom
+        {
+            readonly SubGridBody body; readonly int x, y, z; public Beside(SubGridBody body, int x, int y, int z) => (this.body, this.x, this.y, this.z) = (body, x, y, z);
+            public bool Open(int dx, int dy, int dz) => !body.HasCell(x + dx, y + dy, z + dz);
+        }
+        readonly struct Around : IRoom
+        {
+            readonly Land land; readonly IBlockAccessor ba; readonly BlockPos bp; readonly bool brushes; readonly int bx, by, bz; readonly V3 q;
+            public Around(Land land, IBlockAccessor ba, BlockPos bp, bool brushes, int bx, int by, int bz, V3 q) => (this.land, this.ba, this.bp, this.brushes, this.bx, this.by, this.bz, this.q) = (land, ba, bp, brushes, bx, by, bz, q);
+            public bool Open(int dx, int dy, int dz)
+            {
+                if (!land.Solid(bx + dx, by + dy, bz + dz)) return true;
+                bp.Set(bx + dx, by + dy, bz + dz);
+                var next = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
+                if (next == null || next.Id == 0 || next.IsLiquid() || brushes && next.BlockMaterial == EnumBlockMaterial.Leaves || next.GetCollisionBoxes(ba, bp) is not { } there) return true;
+                double nx = dx < 0 ? .999 : dx > 0 ? .001 : q.X - bx, ny = dy < 0 ? .999 : dy > 0 ? .001 : q.Y - by, nz = dz < 0 ? .999 : dz > 0 ? .001 : q.Z - bz;
+                foreach (var t in there) if (t != null && nx >= t.X1 && nx <= t.X2 && ny >= t.Y1 && ny <= t.Y2 && nz >= t.Z1 && nz <= t.Z2) return false;
+                return true;
+            }
+        }
+
         /// <summary>
         /// The shortest way out of a solid block for a point inside it, sideways or down, through a side with nothing behind it.
-        /// False when the point is outside, or when up is shorter: then it stands on the block, which is the feet's business.
+        /// False when the point is outside, or when up is shorter: then it stands on the block, which is the feet's business. Unless it lies on its side and has none.
         /// </summary>
-        static bool WayOut(Cuboidf[] boxes, double x, double y, double z, System.Func<int, int, int, bool> open, out V3 normal, out double depth)
+        static bool WayOut<T>(Cuboidf[] boxes, double x, double y, double z, T room, bool up, out V3 normal, out double depth) where T : struct, IRoom
         {
             normal = default; depth = double.MaxValue;
             foreach (var b in boxes)
             {
                 if (b == null || x < b.X1 || x > b.X2 || y < b.Y1 || y > b.Y2 || z < b.Z1 || z > b.Z2) continue;
-                void Try(double d, bool edge, int dx, int dy, int dz, ref V3 n, ref double best) { if (d < best && (!edge || open(dx, dy, dz))) { best = d; n = new V3(dx, dy, dz); } }
+                void Try(double d, bool edge, int dx, int dy, int dz, ref V3 n, ref double best) { if (d < best && (!edge || room.Open(dx, dy, dz))) { best = d; n = new V3(dx, dy, dz); } }
                 Try(b.Y2 - y, b.Y2 > .99, 0, 1, 0, ref normal, ref depth);
                 Try(x - b.X1, b.X1 < .01, -1, 0, 0, ref normal, ref depth); Try(b.X2 - x, b.X2 > .99, 1, 0, 0, ref normal, ref depth);
                 Try(z - b.Z1, b.Z1 < .01, 0, 0, -1, ref normal, ref depth); Try(b.Z2 - z, b.Z2 > .99, 0, 0, 1, ref normal, ref depth);
                 Try(y - b.Y1, b.Y1 < .01, 0, -1, 0, ref normal, ref depth);
             }
-            return depth < double.MaxValue && normal.Y < .5;
+            return depth < double.MaxValue && (up || normal.Y < .5);
         }
     }
 }

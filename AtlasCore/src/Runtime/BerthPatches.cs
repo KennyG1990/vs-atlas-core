@@ -30,6 +30,7 @@ namespace AtlasCore.Runtime
         }
 
         static void BlocksChanged(ChunkData __instance) => Land.Touched(__instance);
+        static void BlockChanged(ChunkData __instance, int index3d) => Land.Touched(__instance, index3d);
 
         static void Hook(Harmony h, Type t, string name, Type[] args, string prefix = null, string postfix = null, string finalizer = null) =>
             Hook(h, t == null ? null : AccessTools.Method(t, name, args), t?.Name + "." + name, typeof(BerthPatches), prefix, postfix, finalizer);
@@ -94,8 +95,8 @@ namespace AtlasCore.Runtime
             // Nothing flows in a berth, and none of it goes into the savegame: ships are saved with what they hold.
             Hook(h, typeof(BlockAccessorBase), "SetFluidBlockInternal", null, nameof(NoFluid));
             // Whatever way a block changes, it ends up in one of these. The physics keeps a light map of the land near the ships and has to hear of it.
-            int before = Missing.Count; Hook(h, AccessTools.PropertySetter(typeof(ChunkData), "Item"), "ChunkData.Item", typeof(BerthPatches), postfix: nameof(BlocksChanged));
-            foreach (string name in new[] { "SetFluid", "SetBlockUnsafe", "SetBlockBulk", "SetBlockAir" }) Hook(h, AccessTools.Method(typeof(ChunkData), name), "ChunkData." + name, typeof(BerthPatches), postfix: nameof(BlocksChanged));
+            int before = Missing.Count; Hook(h, AccessTools.PropertySetter(typeof(ChunkData), "Item"), "ChunkData.Item", typeof(BerthPatches), postfix: nameof(BlockChanged));
+            foreach (string name in new[] { "SetFluid", "SetBlockUnsafe", "SetBlockBulk", "SetBlockAir" }) Hook(h, AccessTools.Method(typeof(ChunkData), name), "ChunkData." + name, typeof(BerthPatches), postfix: name == "SetBlockBulk" ? nameof(BlocksChanged) : nameof(BlockChanged));
             Land.Hears = Missing.Count == before;
             Hook(h, S("ServerSystemLoadAndSaveGame"), "PopulateChunksCopy", null, postfix: nameof(AfterChunksToSave));
             Hook(h, typeof(Vintagestory.GameContent.Mechanics.BEBehaviorWindmillRotor), "CheckWindSpeed", null, postfix: nameof(WindAboard));

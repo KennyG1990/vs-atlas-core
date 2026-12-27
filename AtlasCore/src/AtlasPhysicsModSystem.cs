@@ -361,10 +361,12 @@ namespace AtlasCore
                 body.Grounded = Wheeled(body) ? ApplyBodyTerrainFloor(body, sapi.World, reg) : held;
 
                 bool hanging = !body.Grounded && body.SubmergedBlocks <= 0;    // in the air nothing ever lies still by itself
-                if (body.LinearVelocity.Length() < reg.Config.SleepLinearThreshold && body.AngularVelocity.Length() < reg.Config.SleepAngularThreshold && body.CarrierBodyId == null && !hanging && !jointed.Contains(body.Id))
+                // What lies on its side rests on a dozen corners at once, and the sums never quite settle between them. A tree lies in its own twigs, and they take the rocking out of it.
+                bool settled = false; if (body.Brushes && body.Grounded) { settled = body.Stays(simDt); if (body.LinearVelocity.Length() + body.AngularVelocity.Length() * body.BoundingRadius < 1) { double less = System.Math.Pow(.1, simDt / .5); body.LinearVelocity *= less; body.AngularVelocity *= less; } }
+                if ((settled || body.LinearVelocity.Length() < reg.Config.SleepLinearThreshold && body.AngularVelocity.Length() < reg.Config.SleepAngularThreshold) && body.CarrierBodyId == null && !hanging && !jointed.Contains(body.Id))
                 {
                     body.LowMotionTimer += simDt;
-                    if (body.LowMotionTimer >= reg.Config.SleepDelaySec)
+                    if (settled || body.LowMotionTimer >= reg.Config.SleepDelaySec)
                     {
                         body.IsSleeping = true;
                         body.LinearVelocity = new Vec3d();
@@ -871,14 +873,15 @@ namespace AtlasCore
             return assembled != null;
         }
 
-        public ISubGridBody Assemble(string name, IReadOnlyList<BlockPos> blocks)
+        public ISubGridBody Assemble(string name, IReadOnlyList<BlockPos> blocks) => Assemble(name, blocks, null);
+        public ISubGridBody Assemble(string name, IReadOnlyList<BlockPos> blocks, IReadOnlyDictionary<string, string> tags)
         {
             if (sapi?.World == null || blocks == null || blocks.Count == 0) return null;
             var seedPos = blocks[0]; var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             var ba = sapi.World.BlockAccessor;
             var collected = blocks.Select(p => (Pos: p, Block: ba.GetBlock(p, BlockLayersAccess.Solid))).ToList();
 
-            var body = new SubGridBody(Guid.NewGuid(), name, new Vec3d(seedPos.X + 0.5, seedPos.Y + 0.5, seedPos.Z + 0.5), sapi.World);
+            var body = new SubGridBody(Guid.NewGuid(), name, new Vec3d(seedPos.X + 0.5, seedPos.Y + 0.5, seedPos.Z + 0.5), sapi.World); if (tags != null) foreach (var (k, v) in tags) body.SetTag(k, v);
             byte[] Held(BlockPos pos)
             {
                 if (ba.GetBlockEntity(pos) is not { } be) return null;
@@ -930,6 +933,57 @@ namespace AtlasCore
             ropes.Changed(body); RemoveBody(id);                              // after the blocks are there, so nobody falls in between
             foreach (var c in cells) ba.TriggerNeighbourBlockUpdate(To(c.X, c.Y, c.Z));
             return true;
+        }
+
+        public ISubGridBody Part(Guid id, IReadOnlyCollection<BlockPos> cells)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (reg == null || cells == null || !reg.Bodies.TryGetValue(id, out var body)) return null;
+            var want = new HashSet<(int, int, int)>(cells.Select(c => (c.X, c.Y, c.Z))); var mine = body.SnapshotCells().Where(c => want.Contains((c.X, c.Y, c.Z))).ToList(); if (mine.Count == 0 || mine.Count >= body.BlockCount) return null;
+            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) made.SetTag(k, v);
+            made.SetBlocks(mine.Select(c => (c.X, c.Y, c.Z, c.BlockCode, c.BlockEntityNbt))); made.Draw();
+            // Every block keeps its own place in the body, and with it its place in the world and its speed.
+            (made.RotationQuat, made.PrevRotationQuat) = (body.RotationQuat, body.PrevRotationQuat); made.Position = body.LocalToWorld(made.LocalCenterOfMass); made.PrevPosition = body.PrevLocalToWorld(made.LocalCenterOfMass);
+            made.LinearVelocity = body.VelocityAt(made.Position); made.AngularVelocity = body.AngularVelocity.Clone();
+            reg.Bodies[made.Id] = made; yard.Book(reg, made); BroadcastDelta(made.Id); made.SyncedVersion = made.Version; made.News.Clear(); made.NewsAll = false;
+            ropes.Along(id, made.Id, want); Take(id, cells); yard.Fill(reg, made); ropes.Changed(made); return made;
+        }
+
+        public void Take(Guid id, IReadOnlyCollection<BlockPos> cells)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (reg == null || cells == null || cells.Count == 0 || !reg.Bodies.TryGetValue(id, out var body)) return;
+            if (body.Live != null) body.Live.Take(cells.Select(c => (c.X, c.Y, c.Z))); else body.Adopt(cells.Select(c => (c.X, c.Y, c.Z, (string)null)));
+            ropes.Changed(body);
+        }
+
+        public bool Settle(Guid id, System.Func<Block, System.Func<Vec3i, Vec3i>, Block> turned = null, int up = 1)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (reg == null || !reg.Bodies.TryGetValue(id, out var body) || body.BlockCount == 0) return false;
+            // Its own three directions, each along the world's nearest that is still free.
+            var way = new Vec3i[3]; var own = new[] { new Vec3d(1, 0, 0), new Vec3d(0, 1, 0), new Vec3d(0, 0, 1) }.Select(a => body.RotationQuat.RotateVector(a)).ToArray(); var used = new bool[3];
+            foreach (int i in new[] { 0, 1, 2 }.OrderByDescending(i => System.Math.Max(System.Math.Abs(own[i].X), System.Math.Max(System.Math.Abs(own[i].Y), System.Math.Abs(own[i].Z)))))
+            { double[] v = { own[i].X, own[i].Y, own[i].Z }; int k = Enumerable.Range(0, 3).Where(a => !used[a]).OrderByDescending(a => System.Math.Abs(v[a])).First(); used[k] = true; int s = v[k] < 0 ? -1 : 1; way[i] = new Vec3i(k == 0 ? s : 0, k == 1 ? s : 0, k == 2 ? s : 0); }
+            // Nothing is ever mirrored: the third one follows from the other two.
+            { Vec3i a = way[0], b = way[1]; way[2] = new Vec3i(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X); }
+            Vec3i Turn(int x, int y, int z) => new(way[0].X * x + way[1].X * y + way[2].X * z, way[0].Y * x + way[1].Y * y + way[2].Y * z, way[0].Z * x + way[1].Z * y + way[2].Z * z);
+            var com = body.LocalCenterOfMass; var cells = body.SnapshotCells(); var ba = sapi.World.BlockAccessor;
+            double mx = com.X - .5, my = com.Y - .5, mz = com.Z - .5; Vec3d m = new(way[0].X * mx + way[1].X * my + way[2].X * mz, way[0].Y * mx + way[1].Y * my + way[2].Y * mz, way[0].Z * mx + way[1].Z * my + way[2].Z * mz);
+            int ox = (int)System.Math.Floor(body.Position.X - m.X), oy = (int)System.Math.Floor(body.Position.Y - m.Y + .001), oz = (int)System.Math.Floor(body.Position.Z - m.Z);
+            BlockPos To(VoxelCell c, int dx, int dy, int dz) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + dx, oy + t.Y + dy, oz + t.Z + dz, 0); }
+            bool Room(BlockPos p) => ba.GetChunkAtBlockPos(p) != null && Underfoot.GivesWay(ba.GetBlock(p, BlockLayersAccess.Solid)) && !(sapi.World.Claims?.Get(p) is { Length: > 0 });
+            (int X, int Y, int Z)? at = null;
+            for (int dy = 0; dy <= up && at == null; dy++) foreach (var (dx, dz) in new[] { (0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1) })
+                if (cells.All(c => c.Leafy || Room(To(c, dx, dy, dz)))) { at = (dx, dy, dz); break; }
+            if (at is not { } o) return false;
+            var put = new List<BlockPos>();
+            foreach (var c in cells)
+            {
+                var to = To(c, o.X, o.Y, o.Z); if (c.Leafy && !Room(to) || sapi.World.GetBlock(c.ResolvedBlockId) is not { } b) continue;
+                ba.SetBlock((turned?.Invoke(b, v => Turn(v.X, v.Y, v.Z)) ?? b).Id, to); put.Add(to); if (c.BlockEntityNbt == null || ba.GetBlockEntity(to) is not { } be) continue;
+                var tree = new TreeAttribute(); tree.FromBytes(c.BlockEntityNbt); tree.SetInt("posx", to.X); tree.SetInt("posy", to.InternalY); tree.SetInt("posz", to.Z); be.FromTreeAttributes(tree, sapi.World); be.MarkDirty(true);
+            }
+            Vec3d Knot(Vec3d l) { double x = l.X - .5, y = l.Y - .5, z = l.Z - .5; return new Vec3d(ox + o.X + .5 + way[0].X * x + way[1].X * y + way[2].X * z, oy + o.Y + .5 + way[0].Y * x + way[1].Y * y + way[2].Y * z, oz + o.Z + .5 + way[0].Z * x + way[1].Z * y + way[2].Z * z); }
+            BlockPos Cell(BlockPos c) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + o.X, oy + t.Y + o.Y, oz + t.Z + o.Z, 0); }
+            ropes.Ashore(id, Knot, Cell); cloths.Ashore(id, Knot, Cell); ropes.Changed(body); RemoveBody(id); foreach (var p in put) ba.TriggerNeighbourBlockUpdate(p); return true;
         }
 
         public ISubGridBody Model(IReadOnlyList<(BlockPos At, Block Block)> blocks)

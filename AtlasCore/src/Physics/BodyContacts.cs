@@ -134,7 +134,7 @@ namespace AtlasCore.Physics
                             {
                                 bp.Set(bx, y, bz);
                                 var blk = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                                if (blk != null && blk.Id != 0 && !blk.IsLiquid() && Inside(blk.GetCollisionBoxes(ba, bp), w.X - bx, w.Y - y, w.Z - bz)) { hits.Land++; hits.Nx -= r.X; hits.Nz -= r.Z; }
+                                if (blk != null && blk.Id != 0 && !blk.IsLiquid() && !(body.Brushes && blk.BlockMaterial == EnumBlockMaterial.Leaves) && Inside(blk.GetCollisionBoxes(ba, bp), w.X - bx, w.Y - y, w.Z - bz)) { hits.Land++; hits.Nx -= r.X; hits.Nz -= r.Z; }
                             }
                         }
                         if (by == null) continue;

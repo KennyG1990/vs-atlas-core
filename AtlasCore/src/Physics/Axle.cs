@@ -64,7 +64,7 @@ namespace AtlasCore.Physics
 
         public void Step(SubGridBody b, IWorldAccessor world, List<SubGridBody> near, double fastest, double dt)
         {
-            felt = true; Speed = b.AngularVelocity.Dot(Along) + Torque(b) / Inertia(b) * dt;
+            felt = true; brushes = b.Brushes; Speed = b.AngularVelocity.Dot(Along) + Torque(b) / Inertia(b) * dt;
             double rub = Rub * b.Mass * Air.Gravity / Inertia(b) * dt;
             Speed = System.Math.Abs(Speed) <= rub ? 0 : Speed - System.Math.Sign(Speed) * rub;
             Speed = double.IsFinite(Speed) ? System.Math.Clamp(Speed, -fastest, fastest) : 0;
@@ -176,12 +176,12 @@ namespace AtlasCore.Physics
             return At + turned.RotateVector(new Vec3d(s.X - Local.X, s.Y - Local.Y, s.Z - Local.Z));
         }
 
-        readonly BlockPos bp = new(0);
+        readonly BlockPos bp = new(0); bool brushes;
         bool Solid(IWorldAccessor world, List<SubGridBody> near, Vec3d p, out SubGridBody on)
         {
             on = null; bp.Set((int)System.Math.Floor(p.X), (int)System.Math.Floor(p.Y), (int)System.Math.Floor(p.Z));
             var ba = world.BlockAccessor; var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-            if (b != null && b.Id != 0 && !b.IsLiquid() && In(b.GetCollisionBoxes(ba, bp), p.X - bp.X, p.Y - bp.Y, p.Z - bp.Z)) return true;
+            if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && In(b.GetCollisionBoxes(ba, bp), p.X - bp.X, p.Y - bp.Y, p.Z - bp.Z)) return true;
             if (near == null) return false;
             foreach (var o in near)
             {
