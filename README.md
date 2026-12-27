@@ -35,7 +35,7 @@ If something does not fly, we do not cheat. We build a bigger balloon.
 ## Install it
 
 1. Get **Vintage Story 1.22.7** from [vintagestory.at](https://www.vintagestory.at).
-2. Download [Atlas Core 0.3.0-rc.6](https://github.com/KennyG1990/vs-atlas-core/releases/tag/v0.3.0-rc.6), and at least one of the two mods above. **Do not unpack them.**
+2. Download [Atlas Core 0.3.0-rc.7](https://github.com/KennyG1990/vs-atlas-core/releases/tag/v0.3.0-rc.7), and at least one of the two mods above. **Do not unpack them.**
 3. In the game's main menu: **Mod Manager**, **Open Mods Folder**. Drop the zip files in. Start the game again.
 4. Follow the ten-minute guide of [the airships](https://github.com/KennyG1990/vs-horizons-hulls#fly-in-ten-minutes) or [the ropes](https://github.com/KennyG1990/vs-ropewerks#drop-a-drawbridge-in-ten-minutes).
 
