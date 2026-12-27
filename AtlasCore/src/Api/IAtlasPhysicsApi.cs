@@ -168,6 +168,13 @@ namespace AtlasCore.Api
         string Note { get; set; }
     }
 
+    /// <summary>What a body coming down may lie on without asking.</summary>
+    public static class Underfoot
+    {
+        /// <summary>Air, grass, and what grows wild and has nothing solid about it, such as flowers and ferns. Crops, bushes and whatever somebody has put there do not give way.</summary>
+        public static bool GivesWay(Vintagestory.API.Common.Block b) => b == null || b.Id == 0 || b.Replaceable >= 6000 || b.BlockMaterial == Vintagestory.API.Common.EnumBlockMaterial.Plant && b.CollisionBoxes is not { Length: > 0 } && b.EntityClass == null && b.CropProps == null;
+    }
+
     public sealed class SubGridRaycastHit
     {
         public ISubGridBody Body { get; init; }

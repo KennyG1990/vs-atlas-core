@@ -152,7 +152,8 @@ namespace AtlasCore.Runtime
             var reg = AtlasGridRegistry.ForSide(Side(__instance));
             if (reg == null || reg.Bodies.IsEmpty || !ReferenceEquals(supplier, __instance) || Berths.South(ray.origin.Z) || !(ray.Length > 0)) return;
             double best = ray.Length;
-            if (blockSelection != null) best = System.Math.Min(best, Far(ray, blockSelection.Position.X + blockSelection.HitPosition.X, blockSelection.Position.InternalY + blockSelection.HitPosition.Y, blockSelection.Position.Z + blockSelection.HitPosition.Z));
+            // A ship that has come down in a meadow has flowers standing up through her deck. It hides nothing aboard: whoever reaches for the capstan gets the capstan.
+            if (blockSelection != null && !Pokes(reg, supplier, blockSelection.Position)) best = System.Math.Min(best, Far(ray, blockSelection.Position.X + blockSelection.HitPosition.X, blockSelection.Position.InternalY + blockSelection.HitPosition.Y, blockSelection.Position.Z + blockSelection.HitPosition.Z));
             if (entitySelection?.HitPosition != null) best = System.Math.Min(best, Far(ray, entitySelection.Position.X + entitySelection.HitPosition.X, entitySelection.Position.Y + entitySelection.HitPosition.Y, entitySelection.Position.Z + entitySelection.HitPosition.Z));
             var dir = ray.dir.Clone(); double length = dir.Length();
             foreach (var body in reg.Bodies.Values)
@@ -182,6 +183,20 @@ namespace AtlasCore.Runtime
                     entitySelection = null;
                 }
             }
+        }
+
+        /// <summary>A plant of the ground below that stands up through a ship: she has a block where it is, or just under it.</summary>
+        static bool Pokes(SideRegistry reg, IWorldIntersectionSupplier supplier, BlockPos at)
+        {
+            if (supplier.blockAccessor.GetBlock(at) is not { Id: not 0 } b || b.IsLiquid() || b.Replaceable < 6000 && b.CollisionBoxes is { Length: > 0 }) return false;
+            var mid = new Vec3d(at.X + .5, at.InternalY + .5, at.Z + .5);
+            foreach (var body in reg.Bodies.Values)
+            {
+                double r = body.BoundingRadius + 1; if (body.BlockCount == 0 || body.Position.SquareDistanceTo(mid) > r * r) continue;
+                var l = body.WorldToLocal(mid); int x = (int)System.Math.Floor(l.X), y = (int)System.Math.Floor(l.Y), z = (int)System.Math.Floor(l.Z);
+                for (int down = 0; down < 3; down++) if (body.TryGetCell(x, y - down, z, out _)) return true;
+            }
+            return false;
         }
 
         static double Far(Ray ray, double x, double y, double z) => System.Math.Sqrt((x - ray.origin.X) * (x - ray.origin.X) + (y - ray.origin.Y) * (y - ray.origin.Y) + (z - ray.origin.Z) * (z - ray.origin.Z));

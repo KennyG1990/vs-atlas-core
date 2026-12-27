@@ -918,7 +918,7 @@ namespace AtlasCore
             var o = body.LocalToWorld(new Vec3d()); var q = body.RotationQuat; int ox = (int)System.Math.Round(o.X), oy = (int)System.Math.Round(o.Y), oz = (int)System.Math.Round(o.Z);
             if (o.SquareDistanceTo(ox, oy, oz) > .02 * .02 || System.Math.Abs(q.W) < .999999) return false;
             var ba = sapi.World.BlockAccessor; var cells = body.SnapshotCells(); BlockPos To(int x, int y, int z) => new(ox + x, oy + y, oz + z, 0);
-            foreach (var c in cells) if (ba.GetChunkAtBlockPos(To(c.X, c.Y, c.Z)) == null || ba.GetBlock(To(c.X, c.Y, c.Z), BlockLayersAccess.Solid) is { Id: not 0, Replaceable: < 6000 }) return false;
+            foreach (var c in cells) if (ba.GetChunkAtBlockPos(To(c.X, c.Y, c.Z)) == null || !Underfoot.GivesWay(ba.GetBlock(To(c.X, c.Y, c.Z), BlockLayersAccess.Solid))) return false;
             foreach (var c in cells)
             {
                 var to = To(c.X, c.Y, c.Z); ba.SetBlock(c.ResolvedBlockId, to);
