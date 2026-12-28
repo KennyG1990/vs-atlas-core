@@ -112,6 +112,11 @@ public sealed class Terrain(IBlockAccessor blocks)
     // Only valid on Impact. Clearance and prediction never apply the result to the world.
     public BlockPos HitCell { get; private set; }
     public Vector Normal { get; private set; }
+    // A penetrating shot must be able to slide past an exactly tangent side
+    // without registering the same zero-time hit in the adjacent row.
+    public bool IgnoreTangencies { get; set; }
+    static bool Grazes(double x,double v,double lo,double hi)=>
+        (x<=lo+1e-9 && v<=0) || (x>=hi-1e-9 && v>=0);
     public End Trace(Vector start,Vector finish,double radius,out double fraction,BlockPos ignore=null)
     {
         fraction=1;
@@ -157,6 +162,9 @@ public sealed class Terrain(IBlockAccessor blocks)
             if (block.Id==0 || block.GetCollisionBoxes(blocks,at) is not { } boxes) continue;
             foreach(var box in boxes)
             {
+                if(IgnoreTangencies && (Grazes(start.X-x,d.X,box.X1-radius,box.X2+radius) ||
+                    Grazes(start.Y-y,d.Y,box.Y1-radius,box.Y2+radius) ||
+                    Grazes(start.Z-z,d.Z,box.Z1-radius,box.Z2+radius))) continue;
                 double low=0, high=fraction;
                 if (Clip(start.X-x,d.X,box.X1-radius,box.X2+radius,ref low,ref high) &&
                     Clip(start.Y-y,d.Y,box.Y1-radius,box.Y2+radius,ref low,ref high) &&

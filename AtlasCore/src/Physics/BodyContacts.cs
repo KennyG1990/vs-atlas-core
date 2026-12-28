@@ -24,6 +24,8 @@ namespace AtlasCore.Physics
             public int Land, Bodies;
             public SubGridBody Other;
             public double Nx, Nz;
+            public V3 Point, Local;
+            public (int X,int Y,int Z) Cell;
             public readonly int Total => Land + Bodies;
         }
 
@@ -37,6 +39,8 @@ namespace AtlasCore.Physics
 
             if (wanted.Total > before.Total)
             {
+                bool pair = wanted.Other != null && wanted.Bodies > before.Bodies &&
+                    world.Api.ModLoader.GetModSystem<Impact.KineticImpacts>()?.Pair(body, wanted.Other, wanted.Point, wanted.Local, wanted.Cell) == true;
                 double dx = toPos.X - fromPos.X, dz = toPos.Z - fromPos.Z;
                 bool xFirst = System.Math.Abs(dx) >= System.Math.Abs(dz);
                 bool keepX = false, keepZ = false, keepRot = false;
@@ -48,7 +52,7 @@ namespace AtlasCore.Physics
                     if (!upright)
                     {
                         toPos = new Vec3d(toPos.X, fromPos.Y, toPos.Z);
-                        body.LinearVelocity = new Vec3d(body.LinearVelocity.X, 0.0, body.LinearVelocity.Z);
+                        if (!pair) body.LinearVelocity = new Vec3d(body.LinearVelocity.X, 0.0, body.LinearVelocity.Z);
                         if (level) { body.Position = toPos; if (before.Total > 0) EaseOut(body, world, land, near); return; }
                     }
                 }
@@ -78,6 +82,7 @@ namespace AtlasCore.Physics
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X, -0.1 * body.AngularVelocity.Y, body.AngularVelocity.Z);
                 }
                 var v = body.LinearVelocity;
+                if (pair) return;
                 if (wanted.Other != null && wanted.Bodies > before.Bodies) Bump(body, wanted.Other, wanted.Nx, wanted.Nz);
                 else body.LinearVelocity = new Vec3d(keepX ? v.X : -0.1 * v.X, v.Y, keepZ ? v.Z : -0.1 * v.Z);
             }
@@ -150,6 +155,9 @@ namespace AtlasCore.Physics
                             if (!other.Map.HasHard((int)System.Math.Floor(l.X), (int)System.Math.Floor(l.Y), (int)System.Math.Floor(l.Z))) continue;
                             hits.Bodies++;
                             hits.Other = other;
+                            hits.Point = w;
+                            hits.Local = l;
+                            hits.Cell = (c.X,c.Y,c.Z);
                             hits.Nx -= r.X; hits.Nz -= r.Z;
                         }
                     }
