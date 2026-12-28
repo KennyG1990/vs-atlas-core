@@ -112,6 +112,21 @@ public sealed class Terrain(IBlockAccessor blocks)
     // Only valid on Impact. Clearance and prediction never apply the result to the world.
     public BlockPos HitCell { get; private set; }
     public Vector Normal { get; private set; }
+    // A penetrating shot must be able to slide past an exactly tangent side
+    // without registering the same zero-time hit in the adjacent row.
+    public bool IgnoreTangencies { get; set; }
+    // Released shots can compact a snow cell without deleting its mass.
+    // Only ignore snow during this crossing. A rock or wall replacing the
+    // cell still blocks the very next step, as does re-entry after leaving.
+    System.Collections.Generic.List<BlockPos> packed;
+    public void CrossSnow()
+    {
+        if(HitCell==null)return;
+        packed??=new();
+        if(packed.Count<48 && !packed.Contains(HitCell))packed.Add(HitCell.Copy());
+    }
+    static bool Grazes(double x,double v,double lo,double hi)=>
+        (x<=lo+1e-9 && v<=0) || (x>=hi-1e-9 && v>=0);
     public End Trace(Vector start,Vector finish,double radius,out double fraction,BlockPos ignore=null)
     {
         fraction=1;
@@ -122,6 +137,16 @@ public sealed class Terrain(IBlockAccessor blocks)
         if (!start.Finite || !finish.Finite || !(radius>=0 && radius<=2) || d.Length>128 ||
             start.Length>100000000 || finish.Length>100000000)
         { fraction=0; return End.Invalid; }
+        if(packed is {Count:>0})
+        {
+            for(int i=packed.Count-1;i>=0;i--)
+            {
+                var p=packed[i];
+                if(M.Abs(start.X-p.X-.5)>.5+radius+1e-8 ||
+                   M.Abs(start.Y-p.Y-.5)>.5+radius+1e-8 ||
+                   M.Abs(start.Z-p.Z-.5)>.5+radius+1e-8)packed.RemoveAt(i);
+            }
+        }
         // Split long diagonal spans, so work grows with distance rather than bounding volume.
         if (d.Length>2)
         {
@@ -154,9 +179,13 @@ public sealed class Terrain(IBlockAccessor blocks)
                 continue;
             }
             var block=blocks.GetBlock(at,BlockLayersAccess.Solid);
+            if (packed is {Count:>0} && block.BlockMaterial==EnumBlockMaterial.Snow && packed.Contains(at))continue;
             if (block.Id==0 || block.GetCollisionBoxes(blocks,at) is not { } boxes) continue;
             foreach(var box in boxes)
             {
+                if(IgnoreTangencies && (Grazes(start.X-x,d.X,box.X1-radius,box.X2+radius) ||
+                    Grazes(start.Y-y,d.Y,box.Y1-radius,box.Y2+radius) ||
+                    Grazes(start.Z-z,d.Z,box.Z1-radius,box.Z2+radius))) continue;
                 double low=0, high=fraction;
                 if (Clip(start.X-x,d.X,box.X1-radius,box.X2+radius,ref low,ref high) &&
                     Clip(start.Y-y,d.Y,box.Y1-radius,box.Y2+radius,ref low,ref high) &&

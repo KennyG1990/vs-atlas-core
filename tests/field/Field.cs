@@ -67,6 +67,7 @@ public sealed partial class FieldChecks : ModSystem
     {
         Log("origin "+o);
         var flow=api.ModLoader.GetModSystem<SnowSystem>()?.Flow;
+        if(part=="contacts"){Contacts();return;}
         if(part=="impacts"){Impacts();return;}
         if(part=="off"){Check(flow==null,"snow disabled"); Done();return;}
         Check(flow!=null,"Atlas snow ready");

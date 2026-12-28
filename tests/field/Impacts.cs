@@ -40,7 +40,7 @@ public sealed partial class FieldChecks
         var seat=P(5,4,12);
         ba.SetBlock(wood,seat);
         ba.SetBlock(wood,seat.UpCopy());
-        Hit(seat);
+        Hit(seat,12,1200);
         Check(k.Pending==1,"free section queued once");
         var loose=P(12,12,0);
         ba.SetBlock(stone,loose);
@@ -53,6 +53,12 @@ public sealed partial class FieldChecks
         var owned=sys.Api.Assemble("offline debris",new[]{blocked},
             new Dictionary<string,string>{{"atlasImpactOrigin","disconnected"}});
         owned.LinearVelocity=new Vec3d(0,-12,0);
+        var splinter=P(-18,12,0);
+        ba.SetBlock(wood,splinter);
+        ba.SetBlock(stone,P(-18,8,0));
+        var falling=sys.Api.Assemble("loose wood",new[]{splinter},
+            new Dictionary<string,string>{{"atlasLoose","1"},{"atlasImpactOrigin",""}});
+        falling.LinearVelocity=new Vec3d(0,-24,0);
         var target=P(12,6,12);
         for(int x=8;x<16;x++)for(int z=10;z<=14;z++)ba.SetBlock(stone,P(x,5,z));
         var creature=api.World.ClassRegistry.CreateEntity(api.World.GetEntityType(new AssetLocation("game:drifter-normal")));
@@ -79,6 +85,9 @@ public sealed partial class FieldChecks
                 Check(creature.Alive && k.Injuries==0,"malformed contacts cannot injure an intervening creature");
                 var f=k.Sweep(pos.AddCopy(-3,0,0),pos.AddCopy(3,0,0),new(38,0,0),1400,.5,null,null,null);
                 Check(f>0 && f<.5 && k.Injuries==1 && !creature.Alive,"swept contact reaches a live creature before the endpoint");
+                Check(sys.Api.GetBody(falling.Id)==null && ba.GetBlock(P(-18,8,0)).Id==stone,
+                    "loose wood shatters against intact stone after the force pass");
+                Materials(k,wood,stone,claimAt);
                 Done();
             });
         },33);
