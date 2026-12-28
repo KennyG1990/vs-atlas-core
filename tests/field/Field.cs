@@ -11,7 +11,7 @@ using AtlasCore.Snow;
 using Trebuchet;
 using V=AtlasCore.Flight.Vector;
 
-public sealed class FieldChecks : ModSystem
+public sealed partial class FieldChecks : ModSystem
 {
     ICoreServerAPI api;
     IBlockAccessor ba;
@@ -67,6 +67,7 @@ public sealed class FieldChecks : ModSystem
     {
         Log("origin "+o);
         var flow=api.ModLoader.GetModSystem<SnowSystem>()?.Flow;
+        if(part=="impacts"){Impacts();return;}
         if(part=="off"){Check(flow==null,"snow disabled"); Done();return;}
         Check(flow!=null,"Atlas snow ready");
         if(part=="reload")

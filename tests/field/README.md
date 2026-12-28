@@ -3,6 +3,7 @@
 Run `python tests/field/build.py` with .NET 10. The standalone trebuchet compiles the same flight, air and material sources under its own namespace. The Atlas ZIP goes in `run/field/mods/`. To also build the separate Creative test mod and server checks, pass the path to a vs-trebuchet checkout or put the two checkouts side by side. Set `VINTAGE_STORY` if the game is outside its default Windows location.
 
 - `python tests/field/host.py full` creates an isolated loopback server, tests the mechanism, terrain, prediction and snow, then reopens the same disposable world.
+- `python tests/field/host.py impacts` checks [server kinetic impacts](../../docs/impacts.md), including weak and glancing blows, claims, detachment, a moving block, occlusion and a live creature.
 - `python tests/field/host.py solo` checks that the Creative mod loads alone.
 - `python tests/field/host.py snow` measures a larger slide on a 16 by 12 block slope.
 - `python tests/field/host.py off` checks that the server can disable avalanche physics.
@@ -21,4 +22,4 @@ A footstep, nearby placement or break wakes the surface. Motion can carry snow a
 
 Use matching builds on the server and client. In a disposable Creative world, lay three eighths of snow on each step of a 1:1 slope and step onto a layer. Watch for snow rolling over the lip and spreading at the foot. Repeat on level ground. The flat patch should stay still with no spray.
 
-After each server tick, nearby players receive the layer depths, direction, entry speed and travel time of committed transfers within 80 blocks. The client draws temporary snow surfaces and powder. These visual approximations apply no forces and make no terrain changes. Each client displays up to 256 simultaneous transfers and drops excess visuals. The server continues to move and save the snow normally. A rock hit by itself still needs a disturbance source.
+After each server tick, nearby players receive the layer depths, direction, entry speed and travel time of committed transfers within 80 blocks. The client draws temporary snow surfaces and powder. These visual approximations apply no forces and make no terrain changes. Each client displays up to 256 simultaneous transfers and drops excess visuals. The server continues to move and save the snow normally. A released projectile can wake snow through the shared impact service.
