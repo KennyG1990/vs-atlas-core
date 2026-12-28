@@ -26,7 +26,33 @@ public sealed partial class KineticImpacts
         if(!double.IsFinite(M.Min(dx,M.Min(dy,dz))))return false;
         var normal=b.DirectionToWorld(dx<=dy && dx<=dz?new Vec3d(-M.Sign(relative.X),0,0):
             dy<=dz?new Vec3d(0,-M.Sign(relative.Y),0):new Vec3d(0,0,-M.Sign(relative.Z)));
+        return Both(a,b,point,normal,ca,x,y,z);
+    }
+
+    // Ground samples are shared corners. Bias toward the material side of
+    // each face and only accept real adjacent cells at an integer boundary.
+    static (int X,int Y,int Z)? Touch(SubGridBody body,V3 r,V3 inward)
+    {
+        var q=body.Turn.In(r+inward*.001)+Rope.Of(body.LocalCenterOfMass);
+        int x=(int)M.Floor(q.X+1e-7),y=(int)M.Floor(q.Y+1e-7),z=(int)M.Floor(q.Z+1e-7);
+        for(int i=x;i>=M.Floor(q.X-1e-7);i--)
+            for(int j=y;j>=M.Floor(q.Y-1e-7);j--)
+                for(int k=z;k>=M.Floor(q.Z-1e-7);k--)
+                    if(body.Map.HasHard(i,j,k))return (i,j,k);
+        return null;
+    }
+
+    internal void PredictedPair(SubGridBody a,SubGridBody b,V3 r,V3 n,(int X,int Y,int Z) cb,V3 centre)
+    {
+        if(contact==null || a.IsAnchored || a.Axle!=null)return;
+        if(Touch(a,r,n) is not { } ca)return;
+        Both(a,b,Rope.Of(centre),Rope.Of(n),ca,cb.X,cb.Y,cb.Z);
+    }
+
+    bool Both(SubGridBody a,SubGridBody b,Vec3d point,Vec3d normal,(int X,int Y,int Z) ca,int x,int y,int z)
+    {
         if((a.Position-b.Position).Dot(normal)<=0)return false;
+        var u=a.VelocityAt(point)-b.VelocityAt(point);
         double closing=-u.Dot(normal);
         if(!(closing>0))return false;
         double mass=1/(a.GiveAt(point,normal)+b.GiveAt(point,normal));
