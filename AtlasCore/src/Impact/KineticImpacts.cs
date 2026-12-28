@@ -60,6 +60,8 @@ public sealed partial class KineticImpacts : ModSystem, IForceProvider
         snow=api.ModLoader.GetModSystem<SnowSystem>();
         heavy=api.ModLoader.IsModEnabled("heavyworld");
         api.ObjectCache[Endpoint]=endpoint=Sweep;
+        api.ObjectCache[ContactEndpoint]=contact=Resolve;
+        probeTerrain=new Terrain(blocks);
         physics.RegisterForceProvider(this);
         listener=api.Event.RegisterGameTickListener(Process,33);
     }
@@ -71,10 +73,14 @@ public sealed partial class KineticImpacts : ModSystem, IForceProvider
         {
             if(api.ObjectCache.TryGetValue(Endpoint,out var e) && ReferenceEquals(e,endpoint))
                 api.ObjectCache.Remove(Endpoint);
+            if(api.ObjectCache.TryGetValue(ContactEndpoint,out var c) && ReferenceEquals(c,contact))
+                api.ObjectCache.Remove(ContactEndpoint);
+            contact=null;
             physics.UnregisterForceProvider(ProviderId);
             api.Event.UnregisterGameTickListener(listener);
         }
         queue.Clear();
+        fragments.Clear();
         endpoint=null;
         api=null;
     }
@@ -110,14 +116,24 @@ public sealed partial class KineticImpacts : ModSystem, IForceProvider
     /// Returns the fraction of an earlier living hit or -1 to keep the supplied endpoint.</summary>
     public double Sweep(Vec3d from,Vec3d to,Vec3d velocity,double kg,double radius,BlockPos cell,Vec3d normal,string shooterUid)
     {
+        var f=First(from,to,velocity,kg,radius,cell,normal,shooterUid,out var owner);
+        if(f==-1 && cell!=null)BreakSurface(cell,velocity,kg,normal,owner,false);
+        return f>=0?f:-1;
+    }
+
+    // Reject invalid sweeps before applying any creature or block response.
+    double First(Vec3d from,Vec3d to,Vec3d velocity,double kg,double radius,BlockPos cell,Vec3d normal,
+        string shooterUid,out IServerPlayer owner)
+    {
+        owner=null;
         if(endpoint==null || !Valid(from) || !Valid(to) || !Valid(velocity) ||
             !(kg>0) || !double.IsFinite(kg) || !(radius>=0 && radius<=2) ||
             !double.IsFinite(kg*velocity.Dot(velocity)) || from.SquareDistanceTo(to)>128*128 ||
-            !Shooter(shooterUid,out var owner)) return -1;
+            !Shooter(shooterUid,out owner)) return -2;
         var d=to-from;
         if(d.Dot(velocity)<0 || (cell!=null && (cell.dimension!=0 || !Valid(normal) ||
            normal.Dot(normal)!=1 || M.Max(M.Abs(normal.X),M.Max(M.Abs(normal.Y),M.Abs(normal.Z)))!=1 ||
-           to.SquareDistanceTo(cell.X+.5,cell.Y+.5,cell.Z+.5)>=(radius+2)*(radius+2)))) return -1;
+           to.SquareDistanceTo(cell.X+.5,cell.Y+.5,cell.Z+.5)>=(radius+2)*(radius+2)))) return -2;
         double reach=d.Length()*.5+radius+4;
         EntityAgent victim=null;
         double nearest=cell==null?double.PositiveInfinity:1;
@@ -138,8 +154,6 @@ public sealed partial class KineticImpacts : ModSystem, IForceProvider
             Strike(victim,from,velocity,kg,owner);
             return nearest;
         }
-        if(cell!=null)
-            BreakSurface(cell,velocity,kg,normal,owner,false);
         return -1;
     }
 
