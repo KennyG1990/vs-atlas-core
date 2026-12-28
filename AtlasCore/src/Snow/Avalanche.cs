@@ -110,16 +110,16 @@ public sealed class Avalanche
         Wake(new(pos.X,pos.Y+1,pos.Z));
         Neighbours(new(pos.X,pos.Y,pos.Z));
     }
-    void Neighbours(Cell c)
+    void Neighbours(Cell c,double? at=null)
     {
         foreach(var (dx,dz) in dirs)
-            for(int dy=-1;dy<=2;dy++) Wake(new(c.X+dx,c.Y+dy,c.Z+dz));
+            for(int dy=-1;dy<=2;dy++) Wake(new(c.X+dx,c.Y+dy,c.Z+dz),at);
     }
-    void Wake(Cell c)
+    void Wake(Cell c,double? at=null)
     {
         if (active.Count>=8192 || resting.Contains(c) || moving.ContainsKey(c) || Read(c)<=0) return;
         resting.Add(c);
-        active.Enqueue(new(c,0,0,0,0),clock);
+        active.Enqueue(new(c,0,0,0,0),at ?? clock);
     }
     // -2 protected/unavailable, -1 other solid, 0 air, 1..8 snow eighths.
     int Read(Cell c)
@@ -186,16 +186,18 @@ public sealed class Avalanche
             }
             else if(!moving.TryGetValue(w.At,out var latest) || latest!=w) continue;
             else moving.Remove(w.At);
-            Move(w);
+            // Run this event at its physical due time even if the previous tick
+            // exhausted the server budget. A time slice must not reorder a slide.
+            Move(w,due);
             if(Stopwatch.GetElapsedTime(start).TotalMilliseconds>=budget) break;
         }
     }
-    void Move(Wave wave)
+    void Move(Wave wave,double due)
     {
         var src=wave.At;
         int depth=Read(src);
         if(depth<=0 || Read(src with {Y=src.Y+1})!=0 || !Supported(src)) return;
-        double best=0,drop=0;
+        double best=0,drop=0,initial=0;
         int x=0,z=0,baseDepth=0,amount=0;
         Cell dest=default;
         foreach(var (dx,dz) in dirs)
@@ -209,7 +211,7 @@ public sealed class Avalanche
             if(v==0 && fall<=M.Tan(M.PI/6)) continue;
             double v2=SpeedSquared(v,fall,take/8d);
             if(v2<=best) continue;
-            (best,drop,x,z,baseDepth,amount,dest)=(v2,fall,dx,dz,n,take,to);
+            (best,drop,x,z,baseDepth,amount,dest,initial)=(v2,fall,dx,dz,n,take,to,v);
         }
         if(best<=0) return;
         var from=new BlockPos(src.X,src.Y,src.Z,0);
@@ -220,11 +222,11 @@ public sealed class Avalanche
         Transfers++;
         // Inelastic entrainment of stationary snow. Momentum, not speed, is conserved.
         double speed=M.Sqrt(best)*amount/(amount+baseDepth);
-        double time=2*M.Sqrt(1+drop*drop)/(M.Sqrt(best)+wave.Speed);
+        double time=2*M.Sqrt(1+drop*drop)/(M.Sqrt(best)+initial);
         var waveOut=new Wave(dest,x,z,speed,baseDepth+amount);
         moving[dest]=waveOut;
-        active.Enqueue(waveOut,clock+time);
-        Neighbours(src);
-        if(depth>amount) Wake(src);
+        active.Enqueue(waveOut,due+time);
+        Neighbours(src,due);
+        if(depth>amount) Wake(src,due);
     }
 }
