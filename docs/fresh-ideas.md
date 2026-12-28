@@ -1,6 +1,6 @@
 # Fresh ideas: groundbreaking gameplay mods
 
-Asked on 2026-12-24: the same question Gemini got, answered by a separate Claude agent that was told nothing about our projects, plans or earlier answers. Its text below is unedited. It played none of the mods it names and judged several by their listing only.
+Requested 2026-12-24: the same question Gemini got, answered by a separate Claude agent that was told nothing about our projects, plans or earlier answers. Its text below is unedited. It played none of the mods it names and judged several by their listing only.
 
 [Three mods instead of seven](three-mods.md) is the older answer. It built on what we already had.
 
