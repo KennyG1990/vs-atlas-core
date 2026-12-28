@@ -654,6 +654,7 @@ namespace AtlasCore
                 bool bOn = MatchBody(r.B);
                 if (aOn == bOn) continue;
                 if (r.Line.Drum is { Pull: > 0 }) return true;
+                if ((r.A.Tie == RopeTie.Entity || r.B.Tie == RopeTie.Entity) && r.Tension > 100.0) return true;
                 if (r.Tension <= 1.0) continue;
                 any = true;
                 var knot = aOn ? r.PointAt(0) : r.PointAt(r.Length);

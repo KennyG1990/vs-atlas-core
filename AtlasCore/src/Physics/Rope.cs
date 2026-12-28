@@ -35,7 +35,7 @@ namespace AtlasCore.Physics
         /// <summary>Tied differently, cut or paid out: everybody has to hear all about it again.</summary>
         public bool Changed = true;
         public V3 HandA, HandB; public bool HandKnownA, HandKnownB;
-        public double CheckIn, WakeIn, Over, Torn, LookIn, OverPullA, OverPullB; public bool Seen = true, Coarse;
+        public double CheckIn, WakeIn, Over, Torn, LookIn, OverPullA, OverPullB, ReloadGrace; public bool Seen = true, Coarse;
         public V3[] Sent; public double SentAt = -9;
         public Dictionary<long, AtlasClimberDto> Climbers { get; } = new();
 

@@ -19,7 +19,17 @@ namespace AtlasCore.Physics
         /// <summary>A tree digs its twigs into the ground, and stays on a slope where a smooth hull would slide.</summary>
         const double Twigs = 0.65;
         internal static System.Action<string> Trace;
-        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; public byte RollAxis; }
+        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; public byte RollAxis; public double SurfaceMu; }
+
+        /// <summary>Friction scale for terrain underfoot: smooth stone paths/roads, snow, and ice slide and roll easier than bare soil or stone.</summary>
+        static double SurfaceFrictionScale(Block b)
+        {
+            if (b == null || b.Id == 0) return 1.0;
+            if (b.BlockMaterial == EnumBlockMaterial.Ice) return 0.20;
+            if (b.BlockMaterial == EnumBlockMaterial.Snow) return 0.65;
+            if (b.WalkSpeedMultiplier > 1.05f) return 0.55;
+            return 1.0;
+        }
 
         /// <summary>A body as the sums need it: how it moves, and how it gives way when it is pushed.</summary>
         sealed class Moving
@@ -78,7 +88,7 @@ namespace AtlasCore.Physics
                     double qx = p.X - System.Math.Sign(r.X) * .1, qz = p.Z - System.Math.Sign(r.Z) * .1;
                     if (ground)
                     {
-                        double top = double.NegativeInfinity; int y0 = (int)System.Math.Floor(p.Y - .02), wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz);
+                        double top = double.NegativeInfinity, topMu = 1.0; int y0 = (int)System.Math.Floor(p.Y - .02), wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz);
                         for (int y = y0; y <= y0 + 1; y++)
                         {
                             if (!land.Solid(wx, y, wz)) break;
@@ -88,10 +98,13 @@ namespace AtlasCore.Physics
                             if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                                 foreach (var x in boxes)
                                     if (x != null && qx - bp.X >= x.X1 && qx - bp.X <= x.X2 && qz - bp.Z >= x.Z1 && qz - bp.Z <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01))
-                                        top = System.Math.Max(top, y + x.Y2);
+                                    {
+                                        double cand = y + x.Y2;
+                                        if (cand > top) { top = cand; topMu = SurfaceFrictionScale(b); }
+                                    }
                             if (top == was) break;
                         }
-                        if (top - p.Y > -.02 && top - p.Y < 1.35) (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, RollAxis = fRoll });
+                        if (top - p.Y > -.02 && top - p.Y < 1.35) (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, RollAxis = fRoll, SurfaceMu = topMu });
                     }
                     if (by == null) continue;
                     foreach (var o in by)
@@ -149,7 +162,8 @@ namespace AtlasCore.Physics
                         var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
                         if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                         {
-                            if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over, out var n, out double d)) (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt });
+                            if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over, out var n, out double d))
+                                (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt, SurfaceMu = n.Y > .5 ? SurfaceFrictionScale(b) : 1.0 });
                         }
                     }
                     if (by == null) continue;
@@ -201,9 +215,9 @@ namespace AtlasCore.Physics
                 if (others[i] is { Fixed: false } o) { h.Kn += o.Gives(h.Ro, h.N); h.Kt += o.Gives(h.Ro, side); }
             }
             double rough = body.Grip > 0 ? body.Grip : brushes ? Twigs : Friction;
+            bool braked = body.IsAnchored || body.GetSignal("brake") > 0.5;
             bool hasRoll = map.FootRoll != null && !over;
             V3 rollX = hasRoll ? turn.Out(1, 0, 0) : default, rollZ = hasRoll ? turn.Out(0, 0, 1) : default;
-            double muRoll = hasRoll && (body.IsAnchored || body.GetSignal("brake") > 0.5) ? BrakeFriction : RollFriction;
             int rounds = body.Simple && body.Grip <= 0 ? 4 : 10;
             for (int round = 0; round < rounds; round++)
                 for (int i = 0; i < c.Length; i++)
@@ -217,6 +231,7 @@ namespace AtlasCore.Physics
                     h.Push = push;
                     slip = me.At(h.R); if (o != null) slip -= o.At(h.Ro); var t = slip - h.N * slip.Dot(h.N);
                     var rub = h.Rub - t * (1 / h.Kt);
+                    double surfMu = h.SurfaceMu > 0 ? h.SurfaceMu : 1.0;
                     if (hasRoll && h.RollAxis != 0 && body.Grip <= 0)
                     {
                         var rawAxis = h.RollAxis == 1 ? rollX : rollZ;
@@ -227,21 +242,26 @@ namespace AtlasCore.Physics
                             dir *= 1.0 / dLen;
                             double along = rub.Dot(dir);
                             var lat = rub - dir * along;
-                            double maxAlong = muRoll * h.Push;
+                            double effRoll = braked ? (surfMu < 0.3 ? BrakeFriction * 0.5 : BrakeFriction) : RollFriction * surfMu;
+                            double maxAlong = effRoll * h.Push;
                             if (System.Math.Abs(along) > maxAlong) along = maxAlong <= 0 ? 0 : System.Math.Sign(along) * maxAlong;
-                            double latLen = lat.Length, maxLat = LateralTireGrip * h.Push;
+                            double latLen = lat.Length, maxLat = LateralTireGrip * (surfMu < 0.3 ? 0.5 : 1.0) * h.Push;
                             if (latLen > maxLat) lat = maxLat <= 0 ? default : lat * (maxLat / latLen);
                             rub = dir * along + lat;
                         }
                         else
                         {
-                            double len = rub.Length, most = rough * h.Push;
+                            double effRough = braked ? System.Math.Max(rough, BrakeFriction) * (surfMu < 0.3 ? 0.5 : 1.0) : rough * surfMu;
+                            double len = rub.Length, most = effRough * h.Push;
                             if (len > most) rub = most <= 0 ? default : rub * (most / len);
                         }
                     }
                     else
                     {
-                        double len = rub.Length, most = rough * h.Push;
+                        double effRough = (body.Grip > 0 || brushes)
+                            ? rough
+                            : braked ? System.Math.Max(rough, BrakeFriction) * (surfMu < 0.3 ? 0.5 : 1.0) : rough * surfMu;
+                        double len = rub.Length, most = effRough * h.Push;
                         if (len > most) rub = most <= 0 ? default : rub * (most / len);
                     }
                     j = rub - h.Rub; me.Kick(h.R, j); if (o is { Fixed: false }) o.Kick(h.Ro, j * -1);
