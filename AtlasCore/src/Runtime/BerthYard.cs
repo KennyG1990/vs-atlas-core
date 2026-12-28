@@ -104,7 +104,26 @@ namespace AtlasCore.Runtime
 
         sealed class Berth : ILiveBlocks
         {
-            sealed class Piece { public ServerChunk Chunk; public long Index; public int Cx, Cy, Cz; public bool Any; public readonly int[] Known = new int[32 * 32 * 32]; }
+            // Keep the exact last observed block IDs. A small body can touch
+            // eight chunks, most of them empty. Air needs no backing page.
+            const int Volume = Chunk * Chunk * Chunk, PageSize = Chunk * 4;
+
+            sealed class Piece
+            {
+                public ServerChunk Chunk;
+                public long Index;
+                public int Cx, Cy, Cz;
+                public bool Any;
+                public int[][] Known;
+
+                public int[] Page(int index)
+                {
+                    Known ??= new int[Volume / PageSize][];
+                    return Known[index / PageSize] ??= new int[PageSize];
+                }
+
+                public void Remember(int index, int id) => Page(index)[index % PageSize] = id;
+            }
 
             readonly ICoreServerAPI sapi;
             readonly ServerMain server;
@@ -152,7 +171,7 @@ namespace AtlasCore.Runtime
                     if (c.ResolvedBlockId == 0 || !pieces.TryGetValue((Down(c.X), Down(c.Y), Down(c.Z)), out var piece)) continue;
                     piece.Chunk.Unpack();
                     int i = IndexIn(c.X, c.Y, c.Z);
-                    piece.Chunk.Data[i] = piece.Known[i] = c.ResolvedBlockId; piece.Any = true;
+                    piece.Chunk.Data[i] = c.ResolvedBlockId; piece.Remember(i, c.ResolvedBlockId); piece.Any = true;
                     piece.Chunk.Empty = false;
                 }
                 var woken = new List<(BlockEntity Be, Piece Piece)>();
@@ -215,12 +234,20 @@ namespace AtlasCore.Runtime
                     p.Chunk.Unpack();
                     var data = (ChunkData)p.Chunk.Data;
                     if (data.blocksLayer == null) { if (!p.Any) continue; } else p.Any = true;
-                    for (int i = 0; i < p.Known.Length; i++)
+                    // A previously empty page can have new blocks. Keep scanning
+                    // every dirty chunk in the same linear order as the game.
+                    for (int start = 0; start < Volume; start += PageSize)
                     {
-                        int id = data.blocksLayer?.GetUnsafe_PaletteCheck(i) ?? 0;
-                        if (id == p.Known[i]) continue;
-                        p.Known[i] = id;
-                        (changes ??= new()).Add((cx * Chunk + (i & 31), cy * Chunk + (i >> 10), cz * Chunk + (i >> 5 & 31), id == 0 ? null : sapi.World.GetBlock(id).Code.ToString()));
+                        var page = p.Known?[start / PageSize];
+                        for (int j = 0; j < PageSize; j++)
+                        {
+                            int i = start + j;
+                            int id = data.blocksLayer?.GetUnsafe_PaletteCheck(i) ?? 0;
+                            if (id == (page?[j] ?? 0)) continue;
+                            page ??= p.Page(start);
+                            page[j] = id;
+                            (changes ??= new()).Add((cx * Chunk + (i & 31), cy * Chunk + (i >> 10), cz * Chunk + (i >> 5 & 31), id == 0 ? null : sapi.World.GetBlock(id).Code.ToString()));
+                        }
                     }
                 }
                 if (stirred == null) return;
@@ -264,7 +291,7 @@ namespace AtlasCore.Runtime
                 foreach (var (x, y, z) in cells)
                 {
                     if (!pieces.TryGetValue((Down(x), Down(y), Down(z)), out var p)) continue; var pos = Pos(x, y, z); if (Ba.GetBlock(pos) is not { Id: not 0 } was) continue;
-                    light &= was.BlockMaterial == EnumBlockMaterial.Leaves; if (Ba.GetBlockEntity(pos) is { } be) CloseFor(sapi, be); Ba.SetBlock(0, pos); if (light && Ba.GetBlock(pos).Id == 0) { p.Known[IndexIn(x, y, z)] = 0; gone.Add((x, y, z, null)); stirred.Add(p); }
+                    light &= was.BlockMaterial == EnumBlockMaterial.Leaves; if (Ba.GetBlockEntity(pos) is { } be) CloseFor(sapi, be); Ba.SetBlock(0, pos); if (light && Ba.GetBlock(pos).Id == 0) { p.Remember(IndexIn(x, y, z), 0); gone.Add((x, y, z, null)); stirred.Add(p); }
                 }
                 // Leaves hold nothing up and join on to nothing. With them there is no need to go through everything that is left.
                 if (gone.Count > 0) body.Adopt(gone); if (light) foreach (var p in stirred) p.Chunk.DirtyForSaving = false; else Follow();
