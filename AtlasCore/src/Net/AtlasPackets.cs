@@ -384,6 +384,17 @@ namespace AtlasCore.Net
         [ProtoMember(4)] public List<AtlasTagDto> Tags = new();
     }
 
+    /// <summary>Server broadcasts synchronized physics clock and sea-wave state so every client draws the exact same swell without per-tick traffic.</summary>
+    [ProtoContract]
+    public sealed class AtlasSeaPacket
+    {
+        [ProtoMember(1)] public double Time;
+        [ProtoMember(2)] public float WindX;
+        [ProtoMember(3)] public float WindZ;
+        [ProtoMember(4)] public float Scale;
+        [ProtoMember(5)] public bool OverrideActive;
+    }
+
     public static class AtlasPackets
     {
         public const string ChannelName = "atlasphysics";
@@ -401,6 +412,7 @@ namespace AtlasCore.Net
             ch.RegisterMessageType<AtlasClothsPacket>();
             ch.RegisterMessageType<AtlasSpansPacket>();
             ch.RegisterMessageType<AtlasSpanRidePacket>();
+            ch.RegisterMessageType<AtlasSeaPacket>();
         }
     }
 }
