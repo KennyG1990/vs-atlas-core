@@ -88,6 +88,8 @@ namespace AtlasCore.Physics
         public HullShape Hull { get; private set; }
         public Panel[] Panels = Array.Empty<Panel>();
         public (int X, int Y, int Z)[] Feet = Array.Empty<(int, int, int)>();     // lower corners of the underside
+        /// <summary>Optional per-foot anisotropic rolling gear axis (0 = normal, 1 = local X, 2 = local Z); null when body has no rolling gear.</summary>
+        internal byte[] FootRoll;
         public (int X, int Y, int Z)[] Rim = Array.Empty<(int, int, int)>();      // corners of every open side and top: what bumps into walls and ceilings
         /// <summary>The same, sorted into chunks of 8 x 8 x 8: what has nothing near it is passed over as a whole.</summary>
         internal Chunk[] Chunks = Array.Empty<Chunk>();
@@ -120,7 +122,7 @@ namespace AtlasCore.Physics
         internal struct Bulk { public int From, End; public V3 Mid, Half, Centre; public double Fill; }
 
         /// <summary>Of a cell, all that the shape needs to know.</summary>
-        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false, HullProfile Hull = HullProfile.None);
+        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false, HullProfile Hull = HullProfile.None, byte RollAxis = 0);
 
         /// <summary>
         /// For the wind: panels that lie within four blocks of each other and look nearly the same way, taken as one. The wind does not differ between them, and a balloon has thousands.
@@ -139,7 +141,7 @@ namespace AtlasCore.Physics
 
         internal static HullMap Build(IReadOnlyCollection<VoxelCell> cells, HullMap old)
         {
-            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy, c.Hull);
+            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy, c.Hull, c.RollAxis);
             var map = Build(all); map.Inherit(old); return map;
         }
 
@@ -354,8 +356,8 @@ namespace AtlasCore.Physics
             // What can touch something: feet, corners and outer blocks. All of it lies within the grid, so plain marks do instead of sets.
             var hard = new bool[n]; foreach (var c in cells) if (c.Hard) hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
             (map.hardGrid, map.gx0, map.gy0, map.gz0, map.gnx, map.gny, map.gnz) = (hard, x0, y0, z0, nx, ny, nz);
-            var there = new bool[n]; foreach (var c in cells) if (!c.Leafy) there[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
-            var foot = new bool[n]; var corner = new bool[n]; var feet = new List<(int X, int Y, int Z)>(); var corners = new List<(int X, int Y, int Z)>(); var outer = new List<(int X, int Y, int Z)>(); int up1 = nx * nz;
+            var there = new bool[n]; bool anyRoll = false; foreach (var c in cells) { if (!c.Leafy) there[I(c.X - x0, c.Y - y0, c.Z - z0)] = true; if (c.RollAxis != 0 && c.Hard) anyRoll = true; }
+            var foot = new bool[n]; var corner = new bool[n]; var cornerRoll = anyRoll ? new byte[n] : null; var feet = new List<(int X, int Y, int Z)>(); var corners = new List<(int X, int Y, int Z)>(); var outer = new List<(int X, int Y, int Z)>(); int up1 = nx * nz;
             void Mark(bool[] on, List<(int X, int Y, int Z)> to, int i) { if (on[i]) return; on[i] = true; to.Add(At(i)); }
             foreach (var c in cells)
             {
@@ -366,7 +368,18 @@ namespace AtlasCore.Physics
                 for (int k = 0; k < 4; k++)
                 {
                     int a = k & 1, b = k >> 1;
-                    if (!hard[i - up1]) Mark(foot, feet, i + a + b * nx);
+                    if (!hard[i - up1])
+                    {
+                        int fi0 = i + a + b * nx;
+                        Mark(foot, feet, fi0);
+                        if (cornerRoll != null)
+                        {
+                            byte prev = cornerRoll[fi0];
+                            if (c.RollAxis == 0) cornerRoll[fi0] = 3;
+                            else if (prev == 0) cornerRoll[fi0] = c.RollAxis;
+                            else if (prev != c.RollAxis) cornerRoll[fi0] = 3;
+                        }
+                    }
                     if (!hard[i - 1]) Mark(corner, corners, i + a * up1 + b * nx);
                     if (!hard[i + 1]) Mark(corner, corners, i + 1 + a * up1 + b * nx);
                     if (!hard[i - nx]) Mark(corner, corners, i + a + b * up1);
@@ -378,6 +391,17 @@ namespace AtlasCore.Physics
             int Of((int X, int Y, int Z) c, int bits) => (((c.Y - y0) >> bits) * ((nz >> bits) + 1) + ((c.Z - z0) >> bits)) * ((nx >> bits) + 1) + ((c.X - x0) >> bits);
             int Compare((int X, int Y, int Z) a, (int X, int Y, int Z) b) { int d = Of(a, 3) - Of(b, 3); return d != 0 ? d : I(a.X - x0, a.Y - y0, a.Z - z0) - I(b.X - x0, b.Y - y0, b.Z - z0); }
             feet.Sort(Compare); corners.Sort(Compare); outer.Sort(Compare); (map.Feet, map.Rim, map.Outer) = (feet.ToArray(), corners.ToArray(), outer.ToArray());
+            if (cornerRoll != null && map.Feet.Length > 0)
+            {
+                var fr = new byte[map.Feet.Length];
+                for (int k = 0; k < map.Feet.Length; k++)
+                {
+                    var fp = map.Feet[k];
+                    byte r = cornerRoll[I(fp.X - x0, fp.Y - y0, fp.Z - z0)];
+                    fr[k] = r <= 2 ? r : (byte)0;
+                }
+                map.FootRoll = fr;
+            }
             var chunks = new List<Chunk>(); int fi = 0, ri = 0, oi = 0;
             while (fi < map.Feet.Length || ri < map.Rim.Length || oi < map.Outer.Length)
             {

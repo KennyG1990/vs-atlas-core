@@ -46,6 +46,8 @@ namespace AtlasCore.Physics
         public HullProfile Hull;
         /// <summary>Custom ground friction / fluke grip coefficient (e.g. 4.0 for an iron anchor). 0 uses default.</summary>
         internal double Grip;
+        /// <summary>Anisotropic rolling gear axis for ground contacts: 0 = normal block, 1 = rolls along local X, 2 = rolls along local Z.</summary>
+        internal byte RollAxis;
         /// <summary>What an entity bumps into.</summary>
         public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
     }
@@ -223,7 +225,7 @@ namespace AtlasCore.Physics
         HullMap.Cell[] ShapeLocked()
         {
             var all = new HullMap.Cell[voxels.Count]; int k = 0;
-            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy, c.Hull);
+            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy, c.Hull, c.RollAxis);
             return all;
         }
         HashSet<(int X, int Y, int Z)> ownWind = new();
@@ -361,6 +363,18 @@ namespace AtlasCore.Physics
             cell.Wet = at?["atlasLeaky"].AsBool(false) == true ? System.Math.Min(cell.Fill, cell.CellMassKg / Matter.Density(b)) : cell.Fill;
             cell.Hull = HullShape.ProfileOf(b);
             cell.Grip = at?["atlasGrip"].AsDouble(0) ?? 0;
+            cell.RollAxis = 0;
+            if (at?["atlasRoll"].AsBool(false) == true)
+            {
+                string ax = at["atlasRollAxis"].AsString(null);
+                if (string.Equals(ax, "x", StringComparison.OrdinalIgnoreCase)) cell.RollAxis = 1;
+                else if (string.Equals(ax, "z", StringComparison.OrdinalIgnoreCase)) cell.RollAxis = 2;
+                else
+                {
+                    string side = b.Variant != null && b.Variant.TryGetValue("side", out var sv) ? sv : b.Code?.Path ?? "";
+                    cell.RollAxis = (side.EndsWith("east", StringComparison.OrdinalIgnoreCase) || side.EndsWith("west", StringComparison.OrdinalIgnoreCase)) ? (byte)1 : (byte)2;
+                }
+            }
             if (cell.Leafy = b.BlockMaterial == EnumBlockMaterial.Leaves) (cell.Boxes, cell.Wet, cell.Fill) = (System.Array.Empty<Cuboidf>(), .03, whole ? 1 : .15);
             return idChanged;
         }
@@ -407,7 +421,7 @@ namespace AtlasCore.Physics
                     BlockCode = c.BlockCode,
                     ResolvedBlockId = c.ResolvedBlockId,
                     BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
-                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, Boxes = c.Boxes
+                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, RollAxis = c.RollAxis, Boxes = c.Boxes
                 };
                 return true;
             }
@@ -440,7 +454,7 @@ namespace AtlasCore.Physics
                         BlockCode = c.BlockCode,
                         ResolvedBlockId = c.ResolvedBlockId,
                         BlockEntityNbt = Live?.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt?.Clone() as byte[],
-                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, Boxes = c.Boxes
+                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, RollAxis = c.RollAxis, Boxes = c.Boxes
                     });
                 }
                 return list;
