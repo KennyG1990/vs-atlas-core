@@ -12,7 +12,9 @@
 
 Vintage Story is a world of blocks, and blocks stay where you put them. **Atlas Core takes that back.** It is a real physics engine for things made of blocks: they have weight, they fall, they float, they swing, they fly, they sink. You can walk around on them while they do it.
 
-By itself it does nothing you can see. It is the engine. These are the cars:
+The development build includes loose-snow avalanches directly in Atlas Core. New worlds enable them when falling blocks are allowed. Existing worlds keep their terrain behavior unless the server sets `Enabled` to `true` in `ModConfig/atlas-snow.json`. Set it to `false` to disable snow movement. The older rc.9 release predates these [field tests and model notes](tests/field/README.md).
+
+Companion mods use the same physics.
 
 | | |
 |---|---|
