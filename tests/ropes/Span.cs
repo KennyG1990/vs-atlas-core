@@ -197,6 +197,91 @@ static class SpanBench
                 $"{r.N} stations: p10={p10 * 1000:0.0} us, median={p50 * 1000:0.0} us, asleep={r.Asleep}, sleep={sleepMs * 1000:0.00} us/tick");
         }
 
+        // 8. Suspension overhead cable & hanger tension: reed (500 kg/cable) snaps realistically; 80 m steel stone suspension holds; SetLength preserves towers
+        {
+            var reed = new Ribbon(2, 1.4, 16.3, 0.25, 18.0, 0.5 * 9810, 0.07);
+            reed.Lay(new V3(0, 20, 0), new V3(0, 20, 1.4), new V3(16, 20, 0), new V3(16, 20, 1.4), null,
+                new[] { new V3(0, 25, 0), new V3(0, 25, 1.4), new V3(16, 25, 0), new V3(16, 25, 1.4) });
+            for (int i = 0; i < 120; i++) reed.Step(Dt, default);
+            double emptyStrain = reed.Strain;
+            bool emptyHeld = reed.State == 0 && emptyStrain > 0.20 && emptyStrain < 0.70;
+
+            for (int i = 0; i < 100; i++) { reed.AddRiderLoad(0.5, 0, 80); reed.Step(Dt, default); }
+            double oneStrain = reed.Strain;
+            bool oneHeld = reed.State == 0 && oneStrain > emptyStrain + 0.10 && oneStrain < 0.90;
+
+            bool reedSnapped = false;
+            for (int i = 0; i < 160; i++) { reed.AddRiderLoad(0.5, 0, 400); if (reed.Step(Dt, default)) reedSnapped = true; }
+
+            // 80 m grand steel suspension bridge carrying 4 m wide granite stone roadway (114.3 kg/m) + 500 kg crowd holds cleanly!
+            var steel = new Ribbon(2, 4.0, 80.7, 2.2, 40.0 * (4.0 / 1.4), 25.0 * 9810, 0.02);
+            steel.Lay(new V3(0, 30, 0), new V3(0, 30, 4.0), new V3(80, 30, 0), new V3(80, 30, 4.0), null,
+                new[] { new V3(0, 46, 0), new V3(0, 46, 4.0), new V3(80, 46, 0), new V3(80, 46, 4.0) });
+            for (int i = 0; i < 200; i++) { steel.AddRiderLoad(0.5, 0, 500); steel.Step(Dt, default); }
+            double steelStrain = steel.Strain;
+            bool steelHeld = steel.State == 0 && steelStrain > 0.15 && steelStrain < 0.45;
+            steel.SetLength(84.0);
+            bool towersPreserved = steel.HasTowers;
+
+            Check("suspension reed (500 kg) holds empty+1 player then snaps under 400 kg overload while 80 m steel stone suspension holds",
+                emptyHeld && oneHeld && reedSnapped && reed.State != 0 && steelHeld && towersPreserved,
+                $"reed empty={emptyStrain * 100:0}% 1plr={oneStrain * 100:0}% snapped={reedSnapped}(state={reed.State}), steel80m={steelStrain * 100:0}%(state={steel.State}), towersAfterResize={towersPreserved}");
+        }
+
+        // 9. Deck material mass (SetSlatMass): granite stone weighs >2x oak planks, snaps wide reed catenary, and rejects invalid mass
+        {
+            var flax = new Ribbon(0, 1.4, 14.9, 0.35, 18.0, 4.0 * 9810, 0.08);
+            flax.Lay(new V3(0, 20, 0), new V3(0, 20, 1.4), new V3(14, 20, 0), new V3(14, 20, 1.4));
+            for (int i = 0; i < 240; i++) flax.Step(Dt, default);
+            double oakTension = flax.Tension, oakSag = 20 - 0.5 * (flax.L[flax.N / 2].Y + flax.R[flax.N / 2].Y);
+
+            flax.SetSlatMass(-10);
+            flax.SetSlatMass(double.NaN);
+            bool invalidRejected = Math.Abs(flax.SlatKgPerBlock - 18.0) < 1e-6;
+
+            flax.SetSlatMass(40.0);
+            for (int i = 0; i < 240; i++) flax.Step(Dt, default);
+            double stoneTension = flax.Tension, stoneSag = 20 - 0.5 * (flax.L[flax.N / 2].Y + flax.R[flax.N / 2].Y);
+
+            // Wide (3 m) reed catenary holds light oak/bamboo then snaps under 3 m granite stone masonry!
+            var wideReed = new Ribbon(0, 3.0, 12.7, 0.25, 9.0 * (3.0 / 1.4), 0.5 * 9810, 0.07);
+            wideReed.Lay(new V3(0, 20, 0), new V3(0, 20, 3.0), new V3(12, 20, 0), new V3(12, 20, 3.0));
+            for (int i = 0; i < 160; i++) wideReed.Step(Dt, default);
+            bool bambooHeld = wideReed.State == 0;
+            wideReed.SetSlatMass(40.0 * (3.0 / 1.4));
+            bool stoneSnappedReed = false;
+            for (int i = 0; i < 200; i++) if (wideReed.Step(Dt, default)) stoneSnappedReed = true;
+
+            Check("SetSlatMass scales stone roadway weight (>2x oak tension), snaps wide reed catenary, and rejects invalid mass",
+                invalidRejected && stoneTension > oakTension * 1.9 && stoneSag > oakSag + 0.01 && bambooHeld && stoneSnappedReed && wideReed.State != 0,
+                $"oak={oakTension / G:0}kg(sag={oakSag:0.00}m) -> stone={stoneTension / G:0}kg(sag={stoneSag:0.00}m), invalidRejected={invalidRejected}, wideReed bambooHeld={bambooHeld} stoneSnapped={stoneSnappedReed}(state={wideReed.State})");
+        }
+
+        // 10. Wind sway wakes & keeps span active above 1.5 b/s and re-sleeps in calm air
+        {
+            var r = new Ribbon(0, 1.5, 16.9, 0.35, 18.0, 4.0 * 9810, 0.08);
+            r.Lay(new V3(0, 20, 0), new V3(0, 20, 1.5), new V3(16, 20, 0), new V3(16, 20, 1.5));
+            for (int i = 0; i < 360; i++) r.Step(Dt, default);
+            bool sleptCalm = r.Asleep;
+            double restZ = 0.5 * (r.L[r.N / 2].Z + r.R[r.N / 2].Z);
+
+            r.Wake();
+            double maxSway = 0;
+            for (int i = 0; i < 200; i++)
+            {
+                r.Step(Dt, new V3(0, 0, 14.0));
+                maxSway = Math.Max(maxSway, Math.Abs(0.5 * (r.L[r.N / 2].Z + r.R[r.N / 2].Z) - restZ));
+            }
+            bool awakeInGale = !r.Asleep && maxSway > 0.10;
+
+            for (int i = 0; i < 400; i++) r.Step(Dt, default);
+            bool reSlept = r.Asleep;
+
+            Check("span sleeps in calm air, sways laterally under gale wind when woken, and re-sleeps when calm",
+                sleptCalm && awakeInGale && reSlept,
+                $"sleptCalm={sleptCalm}, galeSway={maxSway:0.00}m awakeInGale={awakeInGale}, reSlept={reSlept}");
+        }
+
         Console.WriteLine(bad == 0 ? "SPAN_BENCH ALL PASS" : $"SPAN_BENCH {bad} FAILED");
         return bad;
     }

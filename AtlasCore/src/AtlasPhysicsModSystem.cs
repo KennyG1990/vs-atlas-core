@@ -1510,6 +1510,7 @@ namespace AtlasCore
         public void SetSpanLength(Guid id, double length) => spans?.SetLength(id, length);
         public void SetSpanPlanks(Guid id, bool[] planks) => spans?.SetPlanks(id, planks);
         public void SetSpanSlat(Guid id, int index, bool present) => spans?.SetSlat(id, index, present);
+        public void SetSpanSlatMass(Guid id, double slatKgPerBlock) => spans?.SetSlatMass(id, slatKgPerBlock);
         public void CutSpanCable(Guid id, bool rightSide, double along) => spans?.CutCable(id, rightSide, along);
         public event System.Action<ISpan> SpanBroke;
         public event System.Action<ISpan, bool> SpanCableCut;

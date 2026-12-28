@@ -43,6 +43,7 @@ namespace AtlasCore.Physics
         // Suspension bridge overhead anchor & hanger data (optional, Style == 2)
         public V3[] OverheadL, OverheadR;
         public double[] HangerRestL, HangerRestR;
+        double towerSpanL, towerSpanR, overSagL, overSagR, towerSlopeL, towerSlopeR;
         public bool HasTowers => OverheadL != null && OverheadL.Length == N + 1;
 
         // Rider point loads queued for the next step (cleared after Step)
@@ -73,7 +74,7 @@ namespace AtlasCore.Physics
         // Scratch arrays (zero per-step allocations)
         double[] giveL, giveR, kgL, kgR, wEffL, wEffR;
         V3[] prevL, prevR, extraForceL, extraForceR;
-        double[] lamL, lamR, lamCross, lamDiag1, lamDiag2, lamHangL, lamHangR;
+        double[] lamL, lamR, lamCross, lamDiag1, lamDiag2, lamHangL, lamHangR, hangL, hangR;
 
         // Spatial solid cache (same pattern as Sheet.cs for cliff collision when hanging)
         readonly List<RopeWall> walls = new();
@@ -112,6 +113,7 @@ namespace AtlasCore.Physics
             LoadL = new double[n]; LoadR = new double[n];
             lamL = new double[n]; lamR = new double[n]; lamCross = new double[pts]; lamDiag1 = new double[n]; lamDiag2 = new double[n];
             lamHangL = new double[pts]; lamHangR = new double[pts];
+            hangL = new double[pts]; hangR = new double[pts];
             Array.Fill(Planks, true);
             Array.Fill(IntactL, true);
             Array.Fill(IntactR, true);
@@ -150,22 +152,31 @@ namespace AtlasCore.Physics
             if (Style != 2 || towers == null || towers.Count < 4)
             {
                 OverheadL = OverheadR = null; HangerRestL = HangerRestR = null;
+                towerSpanL = towerSpanR = overSagL = overSagR = towerSlopeL = towerSlopeR = 0;
                 return;
             }
             V3 tAL = towers[0], tAR = towers[1], tBL = towers[2], tBR = towers[3];
-            double towerSpan = (tBL - tAL).Length;
-            double overSag = System.Math.Clamp(towerSpan * 0.10, 0.4, 8.0);
+            V3 dL = tBL - tAL, dR = tBR - tAR;
+            towerSpanL = dL.Length;
+            towerSpanR = dR.Length;
+            double horizL = System.Math.Sqrt(dL.X * dL.X + dL.Z * dL.Z);
+            double horizR = System.Math.Sqrt(dR.X * dR.X + dR.Z * dR.Z);
+            towerSlopeL = dL.Y / System.Math.Max(0.5, horizL);
+            towerSlopeR = dR.Y / System.Math.Max(0.5, horizR);
+            overSagL = System.Math.Clamp(towerSpanL * 0.10, 0.4, 8.0);
+            overSagR = System.Math.Clamp(towerSpanR * 0.10, 0.4, 8.0);
             OverheadL = new V3[N + 1]; OverheadR = new V3[N + 1];
             HangerRestL = new double[N + 1]; HangerRestR = new double[N + 1];
             for (int i = 0; i <= N; i++)
             {
                 double s = (double)i / N;
-                double dip = 4 * s * (1 - s) * overSag;
-                OverheadL[i] = tAL + (tBL - tAL) * s - new V3(0, dip, 0);
-                OverheadR[i] = tAR + (tBR - tAR) * s - new V3(0, dip, 0);
+                double dipL = 4 * s * (1 - s) * overSagL;
+                double dipR = 4 * s * (1 - s) * overSagR;
+                OverheadL[i] = tAL + dL * s - new V3(0, dipL, 0);
+                OverheadR[i] = tAR + dR * s - new V3(0, dipR, 0);
                 // Desired flatter deck elevation between anchors
-                V3 deckL = AtAL + (AtBL - AtAL) * s - new V3(0, 4 * s * (1 - s) * System.Math.Min(0.6, towerSpan * 0.015), 0);
-                V3 deckR = AtAR + (AtBR - AtAR) * s - new V3(0, 4 * s * (1 - s) * System.Math.Min(0.6, towerSpan * 0.015), 0);
+                V3 deckL = AtAL + (AtBL - AtAL) * s - new V3(0, 4 * s * (1 - s) * System.Math.Min(0.6, towerSpanL * 0.015), 0);
+                V3 deckR = AtAR + (AtBR - AtAR) * s - new V3(0, 4 * s * (1 - s) * System.Math.Min(0.6, towerSpanR * 0.015), 0);
                 HangerRestL[i] = System.Math.Max(0.25, (OverheadL[i] - deckL).Length);
                 HangerRestR[i] = System.Math.Max(0.25, (OverheadR[i] - deckR).Length);
             }
@@ -192,12 +203,23 @@ namespace AtlasCore.Physics
             Wake();
         }
 
+        public void SetSlatMass(double kgPerBlock)
+        {
+            if (!double.IsFinite(kgPerBlock) || kgPerBlock < 0) return;
+            kgPerBlock = System.Math.Min(kgPerBlock, 5000.0);
+            if (System.Math.Abs(SlatKgPerBlock - kgPerBlock) < 1e-6) return;
+            SlatKgPerBlock = kgPerBlock;
+            RebuildMasses();
+            Wake();
+        }
+
         public void SetLength(double newLength)
         {
             newLength = System.Math.Max(1.0, newLength);
             if (System.Math.Abs(newLength - Length) < 1e-5) return;
             int targetN = StationsFor(newLength);
             if (targetN == N) { Length = newLength; RebuildMasses(); Wake(); return; }
+            V3[] savedTowers = HasTowers ? new[] { OverheadL[0], OverheadR[0], OverheadL[^1], OverheadR[^1] } : null;
             var (oldL, oldR, oldVL, oldVR, oldPlanks) = (L, R, VL, VR, Planks);
             int oldN = N;
             Length = newLength;
@@ -212,6 +234,7 @@ namespace AtlasCore.Physics
                 VL[i] = oldVL[k] + (oldVL[k + 1] - oldVL[k]) * t;
                 VR[i] = oldVR[k] + (oldVR[k + 1] - oldVR[k]) * t;
             }
+            if (savedTowers != null) SetupTowers(savedTowers);
             SetPlanks(oldPlanks);
             UpdateBounds();
             Wake();
@@ -450,6 +473,11 @@ namespace AtlasCore.Physics
             }
             bool allowShear = !SingleCable && State == 0;
             bool useTowers = HasTowers && State == 0;
+            if (useTowers)
+            {
+                Array.Clear(hangL);
+                if (!SingleCable) Array.Clear(hangR);
+            }
 
             for (int part = 0; part < Parts; part++)
             {
@@ -591,23 +619,38 @@ namespace AtlasCore.Physics
                         if (i == N - 1 && PinBR) { var d = R[N - 1] - R[N]; double dl = d.Length; if (dl > 1e-9) Pull[3] += d * (tN / dl); }
                     }
                 }
+                if (useTowers)
+                {
+                    for (int i = 1; i < N; i++)
+                    {
+                        hangL[i] += lamHangL[i] * invHH;
+                        if (!SingleCable) hangR[i] += lamHangR[i] * invHH;
+                    }
+                }
             }
 
             // Average tensions & anchor pulls over substeps
             double invParts = 1.0 / Parts;
             for (int k = 0; k < 4; k++) Pull[k] *= invParts;
+            for (int i = 0; i < N; i++)
+            {
+                LoadL[i] *= invParts;
+                if (!SingleCable) LoadR[i] *= invParts;
+            }
+            // Fold overhead parabolic suspension cable & hanger tensions into LoadL/LoadR so Strain/Breaks reflect real main-cable load.
+            if (useTowers)
+            {
+                FoldOverheadTension(hangL, LoadL, towerSpanL, overSagL, towerSlopeL, invParts);
+                if (!SingleCable)
+                    FoldOverheadTension(hangR, LoadR, towerSpanR, overSagR, towerSlopeR, invParts);
+            }
             double maxLoad = 0;
             int worstSeg = 0;
             bool worstRight = false;
             for (int i = 0; i < N; i++)
             {
-                LoadL[i] *= invParts;
                 if (IntactL[i] && LoadL[i] > maxLoad) { maxLoad = LoadL[i]; worstSeg = i; worstRight = false; }
-                if (!SingleCable)
-                {
-                    LoadR[i] *= invParts;
-                    if (IntactR[i] && LoadR[i] > maxLoad) { maxLoad = LoadR[i]; worstSeg = i; worstRight = true; }
-                }
+                if (!SingleCable && IntactR[i] && LoadR[i] > maxLoad) { maxLoad = LoadR[i]; worstSeg = i; worstRight = true; }
             }
             Tension = maxLoad;
             Strain = maxLoad / Breaks;
@@ -648,6 +691,32 @@ namespace AtlasCore.Physics
             else Rest = 0;
 
             return snapped;
+        }
+
+        void FoldOverheadTension(double[] hang, double[] load, double spanLen, double sag, double slope, double invParts)
+        {
+            if (spanLen < 0.5 || sag < 0.1) return;
+            double vA = 0, mMid = 0;
+            for (int i = 1; i < N; i++)
+            {
+                double f = hang[i] * invParts;
+                if (f <= 0) continue;
+                double s = (double)i / N;
+                vA += f * (1.0 - s);
+                double arm = s <= 0.5 ? s : 1.0 - s;
+                mMid += f * (0.5 * spanLen * arm);
+            }
+            double H = mMid / System.Math.Max(0.25, sag);
+            double cumF = 0;
+            for (int i = 0; i < N; i++)
+            {
+                if (i > 0) cumF += hang[i] * invParts;
+                double vSeg = (vA - H * slope) - cumF;
+                double tOver = System.Math.Sqrt(H * H + vSeg * vSeg);
+                double tHang = System.Math.Max(i > 0 ? hang[i] * invParts : 0, i + 1 < N ? hang[i + 1] * invParts : 0);
+                double peak = System.Math.Max(tOver, tHang);
+                if (peak > load[i]) load[i] = peak;
+            }
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
