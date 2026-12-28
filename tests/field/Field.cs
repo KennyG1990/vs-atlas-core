@@ -132,38 +132,57 @@ public sealed class FieldChecks : ModSystem
         {
             // Independent active fronts across the same hill. Measure warm queue time
             // including terrain writes without permanently changing the reload fixture.
-            for(int x=0;x<=28;x++)
-            for(int z=-29;z<=-14;z++)
+            List<int> prior=null;
+            int? transfers=null;
+            foreach(double budget in new[]{.5,.05,2.0})
             {
-                int h=Math.Max(0,12-x);
-                ba.SetBlock(plank,P(x,h,z));
-                if(x<12) ba.SetBlock(Snow(3),P(x,h+1,z));
+                probe=new Avalanche(api.World,budget);
+                if(prior!=null)
+                    for(int x=0;x<=28;x++)
+                    for(int z=-29;z<=-14;z++)
+                    for(int y=14;y>0;y--)
+                        if(Units(x,y,z)>0) ba.SetBlock(0,P(x,y,z));
+                for(int x=0;x<=28;x++)
+                for(int z=-29;z<=-14;z++)
+                {
+                    int h=Math.Max(0,12-x);
+                    ba.SetBlock(plank,P(x,h,z));
+                    if(x<12) ba.SetBlock(Snow(3),P(x,h+1,z));
+                }
+                // Side and rear barriers give the moving snow only the downhill exit.
+                for(int x=-1;x<=28;x++)
+                {
+                    int h=Math.Max(0,12-x);
+                    ba.SetBlock(plank,P(x,h+1,-30));ba.SetBlock(plank,P(x,h+1,-13));
+                }
+                for(int z=-29;z<=-14;z++)
+                {
+                    ba.SetBlock(plank,P(-1,13,z));ba.SetBlock(plank,P(28,1,z));
+                    probe.Disturb(P(0,13,z));
+                }
+                List<double> ticks=new();
+                for(int k=0;k<2000 && probe.Pending>0;k++)
+                {
+                    int gc=GC.CollectionCount(0);
+                    long before=GC.GetAllocatedBytesForCurrentThread();
+                    long t=Stopwatch.GetTimestamp();
+                    probe.Tick(.03333f);
+                    double ms=Stopwatch.GetElapsedTime(t).TotalMilliseconds;
+                    ticks.Add(ms);
+                    if(ms>3) Log($"snow slow step {k} ms={ms:F4} collections={GC.CollectionCount(0)-gc} allocated={GC.GetAllocatedBytesForCurrentThread()-before}");
+                }
+                var cells=new List<int>();
+                for(int x=0;x<=28;x++)
+                for(int z=-29;z<=-14;z++)
+                for(int y=1;y<=14;y++) cells.Add(Units(x,y,z));
+                int units=cells.Sum();
+                ticks.Sort();
+                Log($"large snow budget={budget} cells=192 ticks={ticks.Count} transfers={probe.Transfers} avg={ticks.Average():F4} p95={ticks[(int)(ticks.Count*.95)]:F4} max={ticks[^1]:F4} ms units={units}");
+                Check(probe.Pending==0 && units==576 && probe.Transfers>190,"large slide settles with all snow");
+                if(prior!=null) Check(cells.SequenceEqual(prior) && transfers==probe.Transfers,
+                    "identical snow distribution and moves across server budgets");
+                prior=cells; transfers=probe.Transfers;
             }
-            // Side and rear barriers give the moving snow only the downhill exit.
-            for(int x=-1;x<=28;x++)
-            {
-                int h=Math.Max(0,12-x);
-                ba.SetBlock(plank,P(x,h+1,-30));ba.SetBlock(plank,P(x,h+1,-13));
-            }
-            for(int z=-29;z<=-14;z++)
-            {
-                ba.SetBlock(plank,P(-1,13,z));ba.SetBlock(plank,P(28,1,z));
-                probe.Disturb(P(0,13,z));
-            }
-            List<double> ticks=new();
-            for(int k=0;k<2000 && probe.Pending>0;k++)
-            {
-                long t=Stopwatch.GetTimestamp();
-                probe.Tick(.03333f);
-                ticks.Add(Stopwatch.GetElapsedTime(t).TotalMilliseconds);
-            }
-            int units=0;
-            for(int x=0;x<=28;x++)
-            for(int z=-29;z<=-14;z++)
-            for(int y=1;y<=14;y++) units+=Units(x,y,z);
-            ticks.Sort();
-            Log($"large snow cells=192 ticks={ticks.Count} transfers={probe.Transfers} avg={ticks.Average():F4} p95={ticks[(int)(ticks.Count*.95)]:F4} max={ticks[^1]:F4} ms units={units}");
-            Check(probe.Pending==0 && units==576 && probe.Transfers>190,"large slide settles with all snow");
             Done();return;
         }
         for(int x=-14;x<88;x++)for(int z=-12;z<8;z++)ba.SetBlock(plank,P(x,0,z));

@@ -15,6 +15,7 @@ elif mode=='solo':
     files=[out/'mods/Trebuchet-field.zip']
 else:
     files=[out/'mods/AtlasCore-field.zip',out/'mods/Trebuchet-field.zip',out/'fixtures/FieldChecks-field.zip']
+    if args.heavy: files.append(args.heavy)
 out.mkdir(parents=True,exist_ok=True)
 data=Path(tempfile.mkdtemp(prefix=mode+'-',dir=out))
 print('Scratch server',data,flush=True)
