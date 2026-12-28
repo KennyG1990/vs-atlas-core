@@ -39,7 +39,7 @@ namespace AtlasCore.Physics
         public string Note { get => note; set { note = value ?? ""; Changed = true; } }
 
         public bool Changed = true;
-        public double CheckIn, LookIn;
+        public double CheckIn, LookIn, WindCheckIn;
         public bool Seen = true;
         public V3[] SentL, SentR;
         public double SentAt = -9;
