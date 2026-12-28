@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AtlasCore.Physics
 {
@@ -180,6 +181,7 @@ namespace AtlasCore.Physics
         internal double Hardest => jerk;
         double[] kg = System.Array.Empty<double>();
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Begin(Action<V3, V3, List<RopeWall>> solids, Func<V3, bool> water, double dt)
         {
             jerk = 0; if (kg.Length < P.Length) kg = new double[P.Length];
@@ -234,6 +236,7 @@ namespace AtlasCore.Physics
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Fall(double h, V3 wind)
         {
             if (Turns && (Drum.Fast = Drum.Out <= RopeDrum.Slow)) Pace(h);
@@ -271,6 +274,7 @@ namespace AtlasCore.Physics
         bool known;
 
         /// <summary>How hard every piece has to pull so that none gets longer than its load allows. All pieces at once: what one does, the next one feels.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Pull(double h, double t)
         {
             int n = Pieces; double l0 = Piece, stiff = Breaks / (Stretch * l0), damp = stiff * .08, soft = 1 / (h * (stiff * h + damp));
@@ -589,6 +593,7 @@ namespace AtlasCore.Physics
             return false;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Move(double h, double t)
         {
             int n = Pieces; double calm = System.Math.Min(1, h / .14);
@@ -616,6 +621,7 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>Whatever got into something solid comes out again by the nearest side.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         static bool Keep(List<RopeWall> near, ref V3 q, ref V3 v)
         {
             bool moved = false; if (near == null) return false;
@@ -637,6 +643,7 @@ namespace AtlasCore.Physics
             return moved;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void End(double dt)
         {
             double fast = 0; Tension = 0; Tightest = 0;
@@ -703,13 +710,14 @@ namespace AtlasCore.Physics
         /// <summary>Asking for the wind takes the game longer than a whole step of the rope, and it does not change that fast. A taut stay does not feel it at all.</summary>
         void Feel(Func<V3, V3> wind, double dt) { if (Straight || (gustIn -= dt) > 0) return; gust = wind(P[Pieces / 2]); gustIn = .4 + .2 * System.Math.Abs(System.Math.IEEERemainder(P[0].X + P[0].Z, 1)); }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static void Step(IReadOnlyList<RopeLine> ropes, IReadOnlyCollection<RopeWeight> weights, double dt, Func<V3, V3> wind, Action<V3, V3, List<RopeWall>> solids, Func<V3, bool> water)
         {
             bool hasJunction = false;
             foreach (var m in weights)
-                if (m.IsJunction || (m.Moves && m.Turn[0] == 0 && m.Turn[1] == 0 && m.Turn[2] == 0)) { hasJunction = true; break; }
+                if (m.IsJunction) { hasJunction = true; break; }
             int cuts = hasJunction ? 8 : 1;
-            int sweeps = hasJunction ? 8 : ropes.Count > 1 && weights.Count > 0 ? 3 : 1;
+            int sweeps = ropes.Count <= 1 ? 1 : hasJunction ? 8 : weights.Count > 0 ? 3 : 1;
             foreach (var r in ropes) { r.Begin(solids, water, dt); cuts = System.Math.Max(cuts, r.Cuts(dt)); }
             if (hasJunction && solids != null)
             {

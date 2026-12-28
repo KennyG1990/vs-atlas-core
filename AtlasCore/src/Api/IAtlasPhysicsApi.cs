@@ -194,9 +194,12 @@ namespace AtlasCore.Api
         public double Power { get; init; } = 1e9;
     }
 
-    public enum RopeTie { Loose, World, Body, Hand, Cloth, Hook }
+    public enum RopeTie { Loose, World, Body, Hand, Cloth, Hook, Entity }
 
-    /// <summary>What an end of a rope is tied to: nothing, a block in the world, a block of a body, somebody's hand, a corner of a cloth, or a lifting hook on the free end of another rope.</summary>
+    /// <summary>How a player moves along a rope: normal hand-over-hand climbing or trolley ziplining.</summary>
+    public enum RopeTraverse { Climb = 0, Zipline = 1, FastZipline = 2 }
+
+    /// <summary>What an end of a rope is tied to: nothing, a block in the world, a block of a body, somebody's hand, a corner of a cloth, a lifting hook on another rope, or a dynamic living entity.</summary>
     public sealed class RopeEnd
     {
         public RopeTie Tie { get; private init; }
@@ -206,7 +209,9 @@ namespace AtlasCore.Api
         public bool HookEndB { get; private init; }
         public int Corner { get; private init; }
         public long EntityId { get; private init; }
-        /// <summary>The knot, in the world or in the body's own space.</summary>
+        /// <summary>Optional rip-out threshold in newtons for <see cref="RopeTie.Entity"/> (0 = never rips out; sustained 0.1 s or 1.6x shock fires RopeCameOff).</summary>
+        public double PullOutNewtons { get; private init; }
+        /// <summary>The knot, in the world, in the body's own space, or as a yaw-rotated local offset on a tethered entity.</summary>
         public Vec3d At { get; private init; } = new();
         /// <summary>The block it is tied round. When that is gone, so is the knot.</summary>
         public BlockPos Cell { get; private init; }
@@ -219,6 +224,15 @@ namespace AtlasCore.Api
         public static RopeEnd InHand(long entity) => new() { Tie = RopeTie.Hand, EntityId = entity };
         public static RopeEnd ToCloth(Guid cloth, int corner) => new() { Tie = RopeTie.Cloth, ClothId = cloth, Corner = System.Math.Clamp(corner, 0, 3) };
         public static RopeEnd ToHook(Guid parentRopeId, bool endB = false) => new() { Tie = RopeTie.Hook, HookRopeId = parentRopeId, HookEndB = endB };
+        public static RopeEnd ToEntity(long entityId, Vec3d localOffset = null, double pullOutNewtons = 0) => new()
+        {
+            Tie = RopeTie.Entity,
+            EntityId = entityId,
+            At = localOffset != null && double.IsFinite(localOffset.X) && double.IsFinite(localOffset.Y) && double.IsFinite(localOffset.Z)
+                ? localOffset.Clone()
+                : new Vec3d(0, 0.8, 0),
+            PullOutNewtons = double.IsFinite(pullOutNewtons) && pullOutNewtons > 0 ? pullOutNewtons : 0
+        };
     }
 
     public interface IRope
@@ -512,6 +526,8 @@ namespace AtlasCore.Api
         bool IsOnRope(long entityId);
         /// <summary>Client only: this player takes hold of a rope, or lets go. While they hold on they climb with the walking keys, swing with left and right, slide with sneak and let go with jump.</summary>
         bool GrabRope(Guid id, double along);
+        /// <summary>Client only: clip onto a rope with a specific traverse mode (hand climbing or iron/steel zipline trolley).</summary>
+        bool GrabRope(Guid id, double along, RopeTraverse mode);
         void LetGoOfRope();
         /// <summary>Client only: the rope this player hangs on.</summary>
         IRope Climbing { get; }
@@ -565,5 +581,7 @@ namespace AtlasCore.Api
         void UnregisterBuoyancyField(string fieldId);
 
         SubGridRaycastHit RaycastSubGrids(Vec3d rayOrigin, Vec3d rayDir, double maxRange = 6.0);
+        /// <summary>Swept segment hit test against moving SubGridBodies (accounts for PrevPosition -> Position body motion so fast projectiles/harpoons do not tunnel).</summary>
+        SubGridRaycastHit RaycastSubGridsSegment(Vec3d from, Vec3d to);
     }
 }

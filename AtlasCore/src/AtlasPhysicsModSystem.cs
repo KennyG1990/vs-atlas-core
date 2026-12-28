@@ -279,7 +279,7 @@ namespace AtlasCore
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null) return;
             owedTime = System.Math.Min(owedTime + System.Math.Clamp(dt, 0, 0.25), 0.25);
-            if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty && reg.Spans.IsEmpty && !reg.Cloths.Values.Any(c => c.Awake || c.CheckIn <= 0)) { foreach (var c in reg.Cloths.Values) c.CheckIn -= owedTime; simTime += owedTime; owedTime = 0; ropes.Tell(simTime); cloths.Tell(simTime); spans.Tell(simTime); return; }
+            if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty && reg.Spans.IsEmpty && !reg.Cloths.Values.Any(c => c.Awake || c.CheckIn <= 0)) { foreach (var c in reg.Cloths.Values) c.CheckIn -= owedTime; simTime += owedTime; owedTime = 0; ropes.FlushEntityTethers(); ropes.Tell(simTime); cloths.Tell(simTime); spans.Tell(simTime); return; }
             yard.Tick(reg, reg.Bodies.Values.ToList(), dt, id => RemoveBody(id));
             var list = reg.Bodies.Values.ToList();
             foreach (var body in list)
@@ -291,6 +291,7 @@ namespace AtlasCore
             ropes.Land = land ??= new Land(sapi.World); land.Begin(dt);
             Doze(reg, list, dt);
             while (owedTime >= StepSeconds) { owedTime -= StepSeconds; simTime += StepSeconds; Step(reg, list, StepSeconds); }
+            ropes.FlushEntityTethers();
 
             CarryRiders(reg);
             Blows.Deal(reg, sapi, simTime, dt, players.Select(p => KeyValuePair.Create(p.Key, p.Value.Body)).Concat(reg.EntityCarriers.Select(c => KeyValuePair.Create(c.Key, c.Value.BodyId))));
@@ -1516,7 +1517,8 @@ namespace AtlasCore
         public event System.Action<ISpan, bool> SpanCableCut;
         public event System.Action<ISpan, int> SpanEndCameOff;
         public bool IsOnRope(long entityId) => RopeHands.Has(coreApi?.Side ?? EnumAppSide.Server, entityId);
-        public bool GrabRope(Guid id, double along) => ropeView?.Grab(id, along) == true;
+        public bool GrabRope(Guid id, double along) => ropeView?.Grab(id, along, RopeTraverse.Climb) == true;
+        public bool GrabRope(Guid id, double along, RopeTraverse mode) => ropeView?.Grab(id, along, mode) == true;
         public void LetGoOfRope() => ropeView?.LetGo(false);
         public IRope Climbing => ropeView?.Held;
         public event System.Action<IRope, IRope> RopeBroke;
@@ -1546,6 +1548,9 @@ namespace AtlasCore
 
         public SubGridRaycastHit RaycastSubGrids(Vec3d rayOrigin, Vec3d rayDir, double maxRange = 6.0) =>
             CollisionPatches.Raycast(AtlasGridRegistry.ForSide(coreApi?.Side), rayOrigin, rayDir, maxRange);
+
+        public SubGridRaycastHit RaycastSubGridsSegment(Vec3d from, Vec3d to) =>
+            CollisionPatches.RaycastSegment(AtlasGridRegistry.ForSide(coreApi?.Side), from, to);
 
         // ------------------------------------------------------------ Preset Prefabs & Chest Helpers
 

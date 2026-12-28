@@ -140,6 +140,7 @@ namespace AtlasCore.Physics
 
         static bool Bit(ulong[] bits, int k) => bits != null && (bits[k >> 6] >> (k & 63) & 1) != 0;
         public bool Solid(int x, int y, int z) => y >= 0 && Bit(At(x >> 5, y >> 5, z >> 5).Solid, (y & 31) << 10 | (z & 31) << 5 | x & 31);
+        public bool Wet(int x, int y, int z) => y >= 0 && Bit(At(x >> 5, y >> 5, z >> 5).Wet, (y & 31) << 10 | (z & 31) << 5 | x & 31);
 
         /// <summary>Is there anything solid, or anything wet, in this room? It may say yes for something just outside of it.</summary>
         public bool Any(V3 lo, V3 hi, bool wet = false)

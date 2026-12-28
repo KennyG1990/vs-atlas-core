@@ -169,6 +169,7 @@ namespace AtlasCore.Net
         [ProtoMember(10)] public int Corner;
         [ProtoMember(11)] public string HookRopeId;
         [ProtoMember(12)] public bool HookEndB;
+        [ProtoMember(13)] public double PullOutNewtons;
     }
 
     [ProtoContract]
