@@ -139,6 +139,19 @@ namespace AtlasCore.Physics
         }
 
         static bool Bit(ulong[] bits, int k) => bits != null && (bits[k >> 6] >> (k & 63) & 1) != 0;
+        public bool Loaded(int x, int y, int z) => y >= 0 && At(x >> 5, y >> 5, z >> 5).Chunk != null;
+        /// <summary>Single-lookup water-surface state for wave fetch rays: -1 unloaded, 0 dry/blocked, 1 open water.</summary>
+        public int SurfaceState(int x, int y, int z)
+        {
+            if (y < 0) return 0;
+            int cy = y >> 5, ly = y & 31, k = ly << 10 | (z & 31) << 5 | x & 31;
+            var s = At(x >> 5, cy, z >> 5);
+            if (s.Chunk == null) return -1;
+            if (!Bit(s.Wet, k) || Bit(s.Solid, k)) return 0;
+            if (ly < 31) return Bit(s.Solid, k + 1024) ? 0 : 1;
+            var above = At(x >> 5, cy + 1, z >> 5);
+            return above.Chunk != null && Bit(above.Solid, (z & 31) << 5 | x & 31) ? 0 : 1;
+        }
         public bool Solid(int x, int y, int z) => y >= 0 && Bit(At(x >> 5, y >> 5, z >> 5).Solid, (y & 31) << 10 | (z & 31) << 5 | x & 31);
         public bool Wet(int x, int y, int z) => y >= 0 && Bit(At(x >> 5, y >> 5, z >> 5).Wet, (y & 31) << 10 | (z & 31) << 5 | x & 31);
 

@@ -86,7 +86,7 @@ namespace AtlasCore.Client
             foreach (var s in b.Map.Basins)
             {
                 var p = b.LocalToWorld(new Vec3d(s.Centre.X, s.Floor + .1, s.Centre.Z));
-                if (Wet(p)) return true;
+                if (Wet(p) || Wet(new Vec3d(p.X, p.Y - 2.0, p.Z))) return true;
             }
             return false;
         }
