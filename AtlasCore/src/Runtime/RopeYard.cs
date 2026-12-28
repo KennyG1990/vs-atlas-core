@@ -439,7 +439,7 @@ namespace AtlasCore.Runtime
         // ------------------------------------------------------------ one physics step
 
         readonly Dictionary<Guid, (RopeWeight W, SubGridBody B)> weights = new();
-        readonly Dictionary<long, (RopeWeight W, Entity E, V3 StartVel, double MassKg)> entityWeights = new();
+        readonly Dictionary<long, (RopeWeight W, Entity E, V3 StartVel, double MassKg, bool HasPull)> entityWeights = new();
         readonly Dictionary<long, (Entity E, V3 DvSum, double MassKg)> tickEntityTethers = new();
         readonly Dictionary<long, (Entity E, Vintagestory.API.Datastructures.DoubleAttribute Fx, Vintagestory.API.Datastructures.DoubleAttribute Fy, Vintagestory.API.Datastructures.DoubleAttribute Fz, Vintagestory.API.Datastructures.DoubleAttribute N)> entityAttrCache = new();
         double tickEntityDt;
@@ -498,7 +498,15 @@ namespace AtlasCore.Runtime
             }
             tickEntityTethers.Remove(entityId);
             if (sapi.World.GetEntityById(entityId) is { } ent)
+            {
                 WriteTetherForce(entityId, ent, 0, 0, 0, 0);
+                if (ent.Attributes != null)
+                {
+                    ent.Attributes.SetBool("atlasSimValid", false);
+                    ent.Attributes.SetDouble("atlasPullFx", 0);
+                    ent.Attributes.SetDouble("atlasPullFz", 0);
+                }
+            }
             entityAttrCache.Remove(entityId);
         }
 
@@ -593,6 +601,9 @@ namespace AtlasCore.Runtime
                 if (r.SpanId != null) continue;          // driven directly by SpanYard in lockstep
                 Check(r, dt);
                 Hands(r, dt);
+                // Hold entity-tethered ropes still while a tethered entity's chunk is still loading on server restart.
+                if ((r.A.Tie == RopeTie.Entity && sapi.World.GetEntityById(r.A.EntityId) == null) ||
+                    (r.B.Tie == RopeTie.Entity && sapi.World.GetEntityById(r.B.EntityId) == null)) continue;
                 if (IsClothTether(r)) continue;
                 foreach (var g in grips.Values)
                     if (g.Rope == r.Id)
@@ -800,10 +811,18 @@ namespace AtlasCore.Runtime
                     ew.E.ServerPos.Motion.Add(dv.X / 60.0, dv.Y / 60.0, dv.Z / 60.0);
                     ew.E.Pos.Motion.Set(ew.E.ServerPos.Motion);
                 }
+                if (ew.HasPull && ew.E.Attributes != null)
+                {
+                    ew.E.Attributes.SetDouble("atlasSimVx", ew.W.V.X);
+                    ew.E.Attributes.SetDouble("atlasSimVz", ew.W.V.Z);
+                    ew.E.Attributes.SetBool("atlasSimValid", true);
+                }
+                // Pure rope reaction excludes any self-applied draft hoof impulse so atlasTetherN reports real trace pull.
+                V3 dvRope = dv - ew.W.PushV;
                 if (tickEntityTethers.TryGetValue(eid, out var acc))
-                    tickEntityTethers[eid] = (ew.E, acc.DvSum + dv, ew.MassKg);
+                    tickEntityTethers[eid] = (ew.E, acc.DvSum + dvRope, ew.MassKg);
                 else
-                    tickEntityTethers[eid] = (ew.E, dv, ew.MassKg);
+                    tickEntityTethers[eid] = (ew.E, dvRope, ew.MassKg);
             }
             for (int wi = 0; wi < workBuf.Count; wi++) Break(workBuf[wi], dt);
 
@@ -816,7 +835,7 @@ namespace AtlasCore.Runtime
                 }
                 if (e.Tie == RopeTie.Entity && sapi.World.GetEntityById(e.EntityId) is { Alive: true } te)
                 {
-                    var w = EntityWeight(te, ref usedEntityWeights);
+                    var w = EntityWeight(te, dt, ref usedEntityWeights);
                     var p = EntityPoint(te, e.At);
                     if (usedEntityHolds == entityHoldPool.Count) entityHoldPool.Add(new RopeHold());
                     var h = entityHoldPool[usedEntityHolds++];
@@ -829,7 +848,7 @@ namespace AtlasCore.Runtime
             }
         }
 
-        RopeWeight EntityWeight(Entity te, ref int used)
+        RopeWeight EntityWeight(Entity te, double dt, ref int used)
         {
             if (entityWeights.TryGetValue(te.EntityId, out var known)) return known.W;
             if (used == entityWeightPool.Count) entityWeightPool.Add(new RopeWeight { Moves = true });
@@ -837,6 +856,25 @@ namespace AtlasCore.Runtime
             double mass = EntityMass(te);
             V3 vel = Rope.Of(te.ServerPos.Motion) * 60.0;
             if (!vel.Sound || vel.Length > 80.0) vel = default;
+            bool hasPull = false;
+            V3 pushV = default;
+            if (te.Attributes != null)
+            {
+                double pfx = te.Attributes.GetDouble("atlasPullFx", 0);
+                double pfz = te.Attributes.GetDouble("atlasPullFz", 0);
+                if (pfx != 0 || pfz != 0)
+                {
+                    hasPull = true;
+                    te.Attributes.SetDouble("atlasPullFx", 0);
+                    te.Attributes.SetDouble("atlasPullFz", 0);
+                    if (double.IsFinite(pfx) && double.IsFinite(pfz))
+                    {
+                        double mag = System.Math.Sqrt(pfx * pfx + pfz * pfz);
+                        if (mag > 50000.0) { double s = 50000.0 / mag; pfx *= s; pfz *= s; }
+                        pushV = new V3(pfx * dt / mass, 0, pfz * dt / mass);
+                    }
+                }
+            }
             w.Give = 1.0 / mass;
             w.Moves = true;
             w.IsJunction = false;
@@ -844,10 +882,10 @@ namespace AtlasCore.Runtime
             w.W = default;
             w.Went = default;
             w.Turned = default;
-            w.PushV = default;
+            w.PushV = pushV;
             w.PushW = default;
             System.Array.Clear(w.Turn);
-            entityWeights[te.EntityId] = (w, te, vel, mass);
+            entityWeights[te.EntityId] = (w, te, vel, mass, hasPull);
             return w;
         }
 
@@ -879,7 +917,8 @@ namespace AtlasCore.Runtime
             // What hangs on it only stays up as long as it is reckoned with.
             bool Hangs(RopeEnd e) => e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b) && !b.IsSleeping
                 || e.Tie == RopeTie.Hook && reg.Ropes.TryGetValue(e.HookRopeId, out var pr) && !pr.Line.Asleep
-                || e.Tie == RopeTie.Entity && sapi.World.GetEntityById(e.EntityId) is { Alive: true } te && te.ServerPos.Motion.LengthSq() > 1e-6;
+                || e.Tie == RopeTie.Entity && sapi.World.GetEntityById(e.EntityId) is { Alive: true } te &&
+                    (te.ServerPos.Motion.LengthSq() > 1e-6 || (te.Attributes != null && (System.Math.Abs(te.Attributes.GetDouble("atlasPullFx", 0)) > 1.0 || System.Math.Abs(te.Attributes.GetDouble("atlasPullFz", 0)) > 1.0)));
             if (Hangs(r.A) || Hangs(r.B) || Moved(r.A, r.Line.P[0]) || Moved(r.B, r.Line.P[^1])) return true;
             for (int gi = 0; gi < r.GuideList.Count; gi++) if (Hangs(r.GuideList[gi].At)) return true;
             return Met(r);
@@ -996,10 +1035,12 @@ namespace AtlasCore.Runtime
         /// <summary>Is everything it is tied to still there?</summary>
         void Check(Rope r, double dt)
         {
+            if (r.ReloadGrace > 0) r.ReloadGrace = System.Math.Max(0, r.ReloadGrace - dt);
             if ((r.CheckIn -= dt) > 0) return;
             r.CheckIn = .25;
-            if (!There(r.A)) { Tie(r.Id, false, RopeEnd.Loose()); CameOff?.Invoke(r, false); }
-            if (!There(r.B)) { Tie(r.Id, true, RopeEnd.Loose()); CameOff?.Invoke(r, true); }
+            bool inGrace = r.ReloadGrace > 0;
+            if (!There(r.A, r.Line.P[0], inGrace)) { Tie(r.Id, false, RopeEnd.Loose()); CameOff?.Invoke(r, false); }
+            if (!There(r.B, r.Line.P[^1], inGrace)) { Tie(r.Id, true, RopeEnd.Loose()); CameOff?.Invoke(r, true); }
             if (r.GuideList.Count > 0)
             {
                 bool dropped = false;
@@ -1012,7 +1053,7 @@ namespace AtlasCore.Runtime
         }
 
         /// <summary>Is what this is tied to still there? Land that is not loaded counts as there.</summary>
-        internal bool There(RopeEnd e)
+        internal bool There(RopeEnd e, V3 endPos = default, bool inGrace = false)
         {
             switch (e.Tie)
             {
@@ -1021,7 +1062,12 @@ namespace AtlasCore.Runtime
                     return sapi.World.BlockAccessor.GetBlock(e.Cell, BlockLayersAccess.Solid) is { Id: not 0 };
                 case RopeTie.Body: return reg.Bodies.TryGetValue(e.BodyId, out var b) && (e.Cell == null || b.GetBlockCode(e.Cell.X, e.Cell.Y, e.Cell.Z) != null);
                 case RopeTie.Hand: return sapi.World.GetEntityById(e.EntityId) is { Alive: true };
-                case RopeTie.Entity: return sapi.World.GetEntityById(e.EntityId) is { Alive: true };
+                case RopeTie.Entity:
+                    var ent = sapi.World.GetEntityById(e.EntityId);
+                    if (ent != null) return ent.Alive;
+                    if (inGrace) return true;
+                    at.Set((int)System.Math.Floor(endPos.X), (int)System.Math.Floor(endPos.Y), (int)System.Math.Floor(endPos.Z));
+                    return sapi.World.BlockAccessor.GetChunkAtBlockPos(at) == null;
                 case RopeTie.Cloth: return reg.Cloths.ContainsKey(e.ClothId) && e.Corner is >= 0 and <= 3;
                 case RopeTie.Hook: return reg.Ropes.TryGetValue(e.HookRopeId, out var pr) && (e.HookEndB ? pr.B.Tie : pr.A.Tie) == RopeTie.Loose;
                 default: return true;
