@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using AtlasCore.Api;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
@@ -15,41 +16,344 @@ namespace AtlasCore.Physics
     {
         const double G = Air.Gravity;
 
-        /// <summary>Height of the water surface over each column of the world near a body.</summary>
+        /// <summary>Height of the water surface over each column of the world near a body, plus hull-tight coarse wave evaluation (&lt;0.015 ms/ship).</summary>
         sealed class Sea
         {
             double[] top = System.Array.Empty<double>(); int x0, z0, wide, deep; readonly BlockPos p = new(0);
+            // 3x3 exposure map covering only the body's own footprint [ex0..ex0+2*eh, ez0..ez0+2*eh] so nearby breakwaters never bleed across walls.
+            readonly double[] exp3 = new double[9];
+            double ex0, ez0, invExpStep;
+            bool uniformExp;
+            double uniformExpVal;
+            // Hull-tight wave grid (3x3 small/medium hulls br <= 9, 5x5 large hulls br > 9) centered directly on body (bx, bz) each substep.
+            int wn = 3, wnM2 = 1;
+            double wx0, wz0, wInvStep = 0.25;
+            readonly double[] wH = new double[25], wVy = new double[25];
+            // Exact quadratic wave surface fit over 3x3 grid for small/medium open-ocean hulls (br <= 9),
+            // and fast drag-plane quadratic fit for all uniform open-ocean hulls (including 5x5 large ships).
+            double qBx, qBz, qH0, qHx, qHz, qHxx, qHzz, qHxz, qVy0, qVyx, qVyz;
+            public bool FastQuad;
+            public bool FastDragQuad;
             public double Low, High;
             /// <summary>No water anywhere near: nothing needs to be asked.</summary>
             public bool Dry;
+            /// <summary>True when every column in the ship's sea footprint contains water (enables O(1) deep-panel &amp; deep-cell fast paths).</summary>
+            public bool AllWet;
+            /// <summary>True when every column in the footprint has the exact same still water level (skips Math.Floor + top[] lookups in open sea).</summary>
+            public bool UniformSea;
             /// <summary>No water stands higher than this, and if it is an open sea everywhere, none lower.</summary>
             public double Most, Least;
+            /// <summary>Wave-adjusted vertical bounds for broadphase culling this step.</summary>
+            public double MostNow, LeastNow;
+            public double MaxExposure;
+            public bool HasWaves;
+            /// <summary>Wave orbital velocity at the ship's center in world space (used by Drag without per-panel matrix transforms).</summary>
+            public V3 CenterWaveVel;
 
-            public void Look(SubGridBody body, IBlockAccessor ba, Land land)
+            public void Look(SubGridBody body, IBlockAccessor ba, Land land, bool wavesActive, bool refreshExposure, double windDirX, double windDirZ)
             {
                 double r = body.BoundingRadius + 3; var at = body.Position; (Low, High) = (at.Y - r, at.Y + r);
                 (x0, z0) = ((int)System.Math.Floor(at.X - r) - 1, (int)System.Math.Floor(at.Z - r) - 1); wide = (int)System.Math.Ceiling(2 * r) + 3; deep = wide; (Most, Least) = (double.NegativeInfinity, double.PositiveInfinity);
-                Dry = !land.Any(new V3(x0, Low - 1, z0), new V3(x0 + wide, High + 1, z0 + deep), true); if (Dry) return;
+                HasWaves = false; AllWet = false; UniformSea = false; CenterWaveVel = default;
+                Dry = !land.Any(new V3(x0, Low - 1, z0), new V3(x0 + wide, High + 1, z0 + deep), true); if (Dry) { MaxExposure = 0; MostNow = Most; LeastNow = Least; return; }
                 if (top.Length < wide * deep) top = new double[wide * deep];
                 int hi = (int)System.Math.Floor(High) + 1, lo = (int)System.Math.Floor(Low) - 1;
+                bool allWet = true;
                 for (int z = 0, i = 0; z < deep; z++) for (int x = 0; x < wide; x++, i++)
                 {
                     double t = double.NegativeInfinity; int y = land.Wettest(x0 + x, z0 + z, hi, lo);
                     if (y >= 0) { p.Set(x0 + x, y, z0 + z); var f = ba.GetBlock(p, BlockLayersAccess.Fluid); t = y + (y == hi ? 1.0 : (f?.LiquidLevel ?? 0) / 8.0); }
+                    else allWet = false;
                     top[i] = t; Most = System.Math.Max(Most, t); Least = System.Math.Min(Least, t);
+                }
+                AllWet = allWet;
+                UniformSea = allWet && (Most - Least) < 1e-6;
+                MostNow = Most; LeastNow = Least;
+                if (!wavesActive) { MaxExposure = 0; return; }
+                if (!refreshExposure) return;
+
+                // Compact 3x3 exposure map bounded strictly to the ship's own hull radius so waves never bleed through a nearby breakwater wall.
+                double eh = System.Math.Max(1.0, body.BoundingRadius);
+                ex0 = at.X - eh; ez0 = at.Z - eh;
+                invExpStep = 1.0 / eh;
+                double maxExp = 0, minExp = 1.0;
+                for (int gz = 0, gi = 0; gz < 3; gz++)
+                {
+                    int wz = System.Math.Clamp((int)System.Math.Floor(ez0 + gz * eh), z0, z0 + deep - 1);
+                    int cz = wz - z0;
+                    for (int gx = 0; gx < 3; gx++, gi++)
+                    {
+                        int wx = System.Math.Clamp((int)System.Math.Floor(ex0 + gx * eh), x0, x0 + wide - 1);
+                        int cx = wx - x0;
+                        double t = top[cz * wide + cx];
+                        if (double.IsNegativeInfinity(t)) { exp3[gi] = 0; minExp = 0; continue; }
+                        int sy = (int)System.Math.Floor(t - 0.05);
+                        // Deeply submerged wreck (water continues above the search ceiling hi): zero surface wave exposure.
+                        if (sy >= hi && land.Wet(wx, hi + 1, wz)) { exp3[gi] = 0; minExp = 0; continue; }
+                        double e = Waves.Exposure(land, wx, sy, wz, windDirX, windDirZ);
+                        exp3[gi] = e;
+                        if (e > maxExp) maxExp = e;
+                        if (e < minExp) minExp = e;
+                    }
+                }
+                MaxExposure = maxExp;
+                uniformExp = (maxExp - minExp) < 1e-4;
+                uniformExpVal = maxExp;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            double SampleExp(double x, double z)
+            {
+                double fx = (x - ex0) * invExpStep;
+                double fz = (z - ez0) * invExpStep;
+                int gx0 = fx < 1.0 ? 0 : 1;
+                int gz0 = fz < 1.0 ? 0 : 1;
+                double tx = fx - gx0; if (tx < 0) tx = 0; else if (tx > 1) tx = 1;
+                double tz = fz - gz0; if (tz < 0) tz = 0; else if (tz > 1) tz = 1;
+                int i00 = gz0 * 3 + gx0;
+                double omx = 1.0 - tx, omz = 1.0 - tz;
+                return omx * omz * exp3[i00] + tx * omz * exp3[i00 + 1] + omx * tz * exp3[i00 + 3] + tx * tz * exp3[i00 + 4];
+            }
+
+            public void UpdateWaves(in WaveFrame wf, double bx, double bz, double br)
+            {
+                if (Dry || !wf.Active || MaxExposure <= 1e-4)
+                {
+                    HasWaves = false;
+                    FastQuad = false;
+                    FastDragQuad = false;
+                    CenterWaveVel = default;
+                    MostNow = Most;
+                    LeastNow = Least;
+                    return;
+                }
+                HasWaves = true;
+                // Hull-tight coarse grid: 3x3 (with exact C-inf quadratic surface) for hulls up to 18 blocks, 5x5 bilinear for larger ships.
+                int n = br <= 9.0 ? 3 : 5;
+                wn = n; wnM2 = n - 2;
+                double half = System.Math.Max(1.0, br + 0.25);
+                double step = (2.0 * half) / (n - 1);
+                wx0 = bx - half;
+                wz0 = bz - half;
+                wInvStep = 1.0 / step;
+
+                Waves.FillGrid(in wf, wx0, wz0, step, n, wH, wVy, out double cvx, out double cvy, out double cvz);
+
+                int total = n * n;
+                double minH = double.PositiveInfinity, maxH = double.NegativeInfinity;
+                if (uniformExp)
+                {
+                    double e = uniformExpVal;
+                    if (e < 0.9999)
+                    {
+                        for (int gi = 0; gi < total; gi++)
+                        {
+                            double h = wH[gi] * e;
+                            wH[gi] = h; wVy[gi] *= e;
+                            if (h < minH) minH = h;
+                            if (h > maxH) maxH = h;
+                        }
+                    }
+                    else
+                    {
+                        for (int gi = 0; gi < total; gi++)
+                        {
+                            double h = wH[gi];
+                            if (h < minH) minH = h;
+                            if (h > maxH) maxH = h;
+                        }
+                    }
+                    CenterWaveVel = new V3(cvx * e, cvy * e, cvz * e);
+                }
+                else
+                {
+                    for (int gz = 0, gi = 0; gz < n; gz++)
+                    {
+                        double wz = wz0 + gz * step;
+                        for (int gx = 0; gx < n; gx++, gi++)
+                        {
+                            double e = SampleExp(wx0 + gx * step, wz);
+                            double h = wH[gi] * e;
+                            wH[gi] = h; wVy[gi] *= e;
+                            if (h < minH) minH = h;
+                            if (h > maxH) maxH = h;
+                        }
+                    }
+                    double ce = SampleExp(bx, bz);
+                    CenterWaveVel = new V3(cvx * ce, cvy * ce, cvz * ce);
+                }
+                if (minH > maxH) { minH = 0; maxH = 0; }
+                MostNow = Most + maxH + 0.05;
+                LeastNow = Least + minH - 0.05;
+
+                // Exact quadratic fit to center + 4 cardinal edges + corner twist: used for Float+Drag on br <= 9 (3x3),
+                // and for Drag's binary wet/dry panel switch on large 5x5 hulls (Float keeps full 5x5 bilinear for multi-crest buoyancy).
+                FastDragQuad = UniformSea;
+                FastQuad = UniformSea && n == 3;
+                if (FastDragQuad)
+                {
+                    qBx = bx; qBz = bz;
+                    double invH = 1.0 / half, inv2H = 0.5 * invH, invH2 = invH * invH;
+                    int cIdx = n == 3 ? 4 : 12;
+                    int lIdx = n == 3 ? 3 : 10, rIdx = n == 3 ? 5 : 14;
+                    int tIdx = n == 3 ? 1 : 2, bIdx = n == 3 ? 7 : 22;
+                    int tlIdx = 0, trIdx = n - 1, blIdx = n * (n - 1), brIdx = n * n - 1;
+                    double hc = wH[cIdx];
+                    qH0 = Most + hc;
+                    qHx = (wH[rIdx] - wH[lIdx]) * inv2H;
+                    qHz = (wH[bIdx] - wH[tIdx]) * inv2H;
+                    qHxx = (wH[rIdx] - 2.0 * hc + wH[lIdx]) * (0.5 * invH2);
+                    qHzz = (wH[bIdx] - 2.0 * hc + wH[tIdx]) * (0.5 * invH2);
+                    qHxz = (wH[brIdx] - wH[blIdx] - wH[trIdx] + wH[tlIdx]) * (0.25 * invH2);
+                    if (FastQuad)
+                    {
+                        qVy0 = wVy[4];
+                        qVyx = (wVy[5] - wVy[3]) * inv2H;
+                        qVyz = (wVy[7] - wVy[1]) * inv2H;
+                    }
                 }
             }
 
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public double QuadHeightAt(double x, double z)
+            {
+                double dx = x - qBx, dz = z - qBz;
+                return qH0 + dx * (qHx + qHxx * dx + qHxz * dz) + dz * (qHz + qHzz * dz);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public double QuadHeightRel(double dx, double dz) => qH0 + dx * (qHx + qHxx * dx + qHxz * dz) + dz * (qHz + qHzz * dz);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void GetDragQuad(double br, out double h0, out double hx, out double hz, out double hxx, out double hzz, out double hxz, out double curvPad)
+            {
+                h0 = qH0; hx = qHx; hz = qHz; hxx = qHxx; hzz = qHzz; hxz = qHxz;
+                // Exact upper bound on |hxx*dx^2 + hzz*dz^2 + hxz*dx*dz| for dx^2 + dz^2 <= br^2 (AM-GM: |dx*dz| <= 0.5*(dx^2+dz^2)).
+                curvPad = (System.Math.Max(System.Math.Abs(hxx), System.Math.Abs(hzz)) + 0.5 * System.Math.Abs(hxz)) * (br * br) + 1e-6;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public double QuadPlaneRel(double dx, double dz, out double hx, out double hz, out double waveVy)
+            {
+                hx = qHx + 2.0 * qHxx * dx + qHxz * dz;
+                hz = qHz + 2.0 * qHzz * dz + qHxz * dx;
+                waveVy = qVy0 + qVyx * dx + qVyz * dz;
+                return qH0 + dx * (qHx + qHxx * dx + qHxz * dz) + dz * (qHz + qHzz * dz);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public double UniformPlaneAt(double x, double z, out double hx, out double hz, out double waveVy)
+            {
+                double fx = (x - wx0) * wInvStep, fz = (z - wz0) * wInvStep;
+                int gx0 = (int)fx; if (gx0 < 0) gx0 = 0; else if (gx0 > wnM2) gx0 = wnM2;
+                int gz0 = (int)fz; if (gz0 < 0) gz0 = 0; else if (gz0 > wnM2) gz0 = wnM2;
+                double tx = fx - gx0; if (tx < 0) tx = 0; else if (tx > 1) tx = 1;
+                double tz = fz - gz0; if (tz < 0) tz = 0; else if (tz > 1) tz = 1;
+                int i00 = gz0 * wn + gx0, i10 = i00 + 1, i01 = i00 + wn, i11 = i01 + 1;
+                double omx = 1.0 - tx, omz = 1.0 - tz;
+                double h00 = wH[i00], h10 = wH[i10], h01 = wH[i01], h11 = wH[i11];
+                double h0 = omz * h00 + tz * h01, h1 = omz * h10 + tz * h11;
+                hx = (h1 - h0) * wInvStep;
+                hz = (omx * (h01 - h00) + tx * (h11 - h10)) * wInvStep;
+                waveVy = omx * (omz * wVy[i00] + tz * wVy[i01]) + tx * (omz * wVy[i10] + tz * wVy[i11]);
+                return Most + (omx * h0 + tx * h1);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public double UniformWaveH(double x, double z)
+            {
+                double fx = (x - wx0) * wInvStep, fz = (z - wz0) * wInvStep;
+                int gx0 = (int)fx; if (gx0 < 0) gx0 = 0; else if (gx0 > wnM2) gx0 = wnM2;
+                int gz0 = (int)fz; if (gz0 < 0) gz0 = 0; else if (gz0 > wnM2) gz0 = wnM2;
+                double tx = fx - gx0; if (tx < 0) tx = 0; else if (tx > 1) tx = 1;
+                double tz = fz - gz0; if (tz < 0) tz = 0; else if (tz > 1) tz = 1;
+                int i00 = gz0 * wn + gx0, i10 = i00 + 1, i01 = i00 + wn, i11 = i01 + 1;
+                double omx = 1.0 - tx, omz = 1.0 - tz;
+                return Most + (omx * omz * wH[i00] + tx * omz * wH[i10] + omx * tz * wH[i01] + tx * tz * wH[i11]);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public double UniformAtWithVy(double x, double z, out double waveVy)
+            {
+                double fx = (x - wx0) * wInvStep, fz = (z - wz0) * wInvStep;
+                int gx0 = (int)fx; if (gx0 < 0) gx0 = 0; else if (gx0 > wnM2) gx0 = wnM2;
+                int gz0 = (int)fz; if (gz0 < 0) gz0 = 0; else if (gz0 > wnM2) gz0 = wnM2;
+                double tx = fx - gx0; if (tx < 0) tx = 0; else if (tx > 1) tx = 1;
+                double tz = fz - gz0; if (tz < 0) tz = 0; else if (tz > 1) tz = 1;
+                int i00 = gz0 * wn + gx0, i10 = i00 + 1, i01 = i00 + wn, i11 = i01 + 1;
+                double omx = 1.0 - tx, omz = 1.0 - tz;
+                double w00 = omx * omz, w10 = tx * omz, w01 = omx * tz, w11 = tx * tz;
+                waveVy = w00 * wVy[i00] + w10 * wVy[i10] + w01 * wVy[i01] + w11 * wVy[i11];
+                return Most + (w00 * wH[i00] + w10 * wH[i10] + w01 * wH[i01] + w11 * wH[i11]);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public double At(double x, double z)
             {
                 if (Dry) return double.NegativeInfinity;
+                if (UniformSea) return HasWaves ? Most + SampleWaveH(x, z) : Most;
                 int a = (int)System.Math.Floor(x) - x0, b = (int)System.Math.Floor(z) - z0;
-                return a < 0 || b < 0 || a >= wide || b >= deep ? double.NegativeInfinity : top[b * wide + a];
+                if ((uint)a >= (uint)wide || (uint)b >= (uint)deep) return double.NegativeInfinity;
+                double still = top[b * wide + a];
+                if (!HasWaves || double.IsNegativeInfinity(still)) return still;
+                return still + SampleWaveH(x, z);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public double AtWithVy(double x, double z, out double waveVy)
+            {
+                waveVy = 0;
+                if (Dry) return double.NegativeInfinity;
+                double still;
+                if (UniformSea)
+                {
+                    still = Most;
+                    if (!HasWaves) return still;
+                }
+                else
+                {
+                    int a = (int)System.Math.Floor(x) - x0, b = (int)System.Math.Floor(z) - z0;
+                    if ((uint)a >= (uint)wide || (uint)b >= (uint)deep) return double.NegativeInfinity;
+                    still = top[b * wide + a];
+                    if (!HasWaves || double.IsNegativeInfinity(still)) return still;
+                }
+                double fx = (x - wx0) * wInvStep, fz = (z - wz0) * wInvStep;
+                int gx0 = (int)fx; if (gx0 < 0) gx0 = 0; else if (gx0 > wnM2) gx0 = wnM2;
+                int gz0 = (int)fz; if (gz0 < 0) gz0 = 0; else if (gz0 > wnM2) gz0 = wnM2;
+                double tx = fx - gx0; if (tx < 0) tx = 0; else if (tx > 1) tx = 1;
+                double tz = fz - gz0; if (tz < 0) tz = 0; else if (tz > 1) tz = 1;
+                int i00 = gz0 * wn + gx0, i10 = i00 + 1, i01 = i00 + wn, i11 = i01 + 1;
+                double omx = 1.0 - tx, omz = 1.0 - tz;
+                double w00 = omx * omz, w10 = tx * omz, w01 = omx * tz, w11 = tx * tz;
+                waveVy = w00 * wVy[i00] + w10 * wVy[i10] + w01 * wVy[i01] + w11 * wVy[i11];
+                return still + (w00 * wH[i00] + w10 * wH[i10] + w01 * wH[i01] + w11 * wH[i11]);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            double SampleWaveH(double x, double z)
+            {
+                double fx = (x - wx0) * wInvStep, fz = (z - wz0) * wInvStep;
+                int gx0 = (int)fx; if (gx0 < 0) gx0 = 0; else if (gx0 > wnM2) gx0 = wnM2;
+                int gz0 = (int)fz; if (gz0 < 0) gz0 = 0; else if (gz0 > wnM2) gz0 = wnM2;
+                double tx = fx - gx0; if (tx < 0) tx = 0; else if (tx > 1) tx = 1;
+                double tz = fz - gz0; if (tz < 0) tz = 0; else if (tz > 1) tz = 1;
+                int i00 = gz0 * wn + gx0, i10 = i00 + 1, i01 = i00 + wn, i11 = i01 + 1;
+                double omx = 1.0 - tx, omz = 1.0 - tz;
+                return omx * omz * wH[i00] + tx * omz * wH[i10] + omx * tz * wH[i01] + tx * tz * wH[i11];
             }
         }
 
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SubGridBody, SeaCache> seas = new();
-        sealed class SeaCache { public readonly Sea Sea = new(); public double Age = 99; public Vec3d Where; }
+        static int nextSeaSlot;
+        sealed class SeaCache
+        {
+            public readonly Sea Sea = new();
+            public readonly int Slot = System.Threading.Interlocked.Increment(ref nextSeaSlot) & 7;
+            public double Age = 99, ExpAge = 99;
+            public Vec3d Where;
+            public double WindDirX, WindDirZ;
+            public bool WavesLooked;
+        }
 
         public static void Weather(SubGridBody body, IWorldAccessor world, double dt)
         {
@@ -71,7 +375,7 @@ namespace AtlasCore.Physics
             body.Wind = new Vec3d(w.X * Air.StiffWind, 0, w.Z * Air.StiffWind);
         }
 
-        public static void Apply(SubGridBody body, IWorldAccessor world, Land land, IEnumerable<IBuoyancyField> fields, double dt)
+        public static void Apply(SubGridBody body, IWorldAccessor world, Land land, IEnumerable<IBuoyancyField> fields, in WaveFrame waveFrame, double dt)
         {
             Weather(body, world, dt);
             body.AddAmbientForce(new Vec3d(0, -body.Mass * G, 0), body.Along > 0 ? body.LocalToWorld(body.WeightAt) : null);
@@ -84,10 +388,25 @@ namespace AtlasCore.Physics
                 if (bag.LiftKg > 0) body.AddAmbientForce(new Vec3d(0, bag.LiftKg * G, 0), body.LocalToWorld(bag.LocalCentre));
             }
 
-            // Water changes slowly, so it is looked at a few times a second, and whenever the ship has come somewhere else.
+            // Water changes slowly, so it is looked at a few times a second (staggered per ship to avoid synchronized fleet spikes),
+            // and wave exposure is refreshed on movement, wind turn, or every 1.2 s.
             var cache = seas.GetOrCreateValue(body); var sea = cache.Sea;
-            if ((cache.Age += dt) > 0.4 || body.Position.Y - body.BoundingRadius < sea.Low - .5 || body.Position.Y + body.BoundingRadius > sea.High + .5 || cache.Where == null || cache.Where.HorizontalSquareDistanceTo(body.Position) > 4)
-            { sea.Look(body, world.BlockAccessor, land); (cache.Age, cache.Where) = (0, body.Position.Clone()); }
+            double windDot = cache.WindDirX * waveFrame.WindDirX + cache.WindDirZ * waveFrame.WindDirZ;
+            bool moved = cache.Where == null || cache.Where.HorizontalSquareDistanceTo(body.Position) > 4 || body.Position.Y - body.BoundingRadius < sea.Low - .5 || body.Position.Y + body.BoundingRadius > sea.High + .5;
+            bool needWaveLook = waveFrame.Active && (!cache.WavesLooked || windDot < 0.85);
+            cache.Age += dt; cache.ExpAge += dt;
+            if (cache.Age > 0.4 || needWaveLook || moved)
+            {
+                bool firstLook = cache.Where == null;
+                bool refreshExp = waveFrame.Active && (needWaveLook || moved || cache.ExpAge >= 2.4);
+                sea.Look(body, world.BlockAccessor, land, waveFrame.Active, refreshExp, waveFrame.WindDirX, waveFrame.WindDirZ);
+                // Deterministic round-robin stagger across 8 ticks (and 2.4 s exposure slots) so ships never clump on Sea.Look.
+                double phaseOffset = cache.Slot * 0.05;
+                cache.Age = (firstLook || needWaveLook) ? phaseOffset : 0;
+                if (refreshExp) cache.ExpAge = (firstLook || needWaveLook) ? (phaseOffset * 6.0) : 0;
+                (cache.Where, cache.WindDirX, cache.WindDirZ, cache.WavesLooked) = (body.Position.Clone(), waveFrame.WindDirX, waveFrame.WindDirZ, waveFrame.Active);
+            }
+            sea.UpdateWaves(in waveFrame, body.Position.X, body.Position.Z, body.BoundingRadius);
 
             double under = 0;
             foreach (var bf in fields)
@@ -109,31 +428,125 @@ namespace AtlasCore.Physics
         {
             double under = 0, fy = 0, tx = 0, tz = 0; var map = body.Map; var turn = body.Turn; V3 at = Rope.Of(body.Position), com = Rope.Of(body.LocalCenterOfMass), v = Rope.Of(body.LinearVelocity), w = Rope.Of(body.AngularVelocity);
             if (!sea.Dry)
+            {
+                bool hasWaves = sea.HasWaves, allWet = sea.AllWet, fastQuad = sea.FastQuad, uniformSea = sea.UniformSea;
+                double mostNow = sea.MostNow, leastNow = sea.LeastNow;
+                // Project (w x r).Y and world-down into body-local space once per ship; accumulate local buoyancy moment
+                // and rotate once at the end (exact linearity: sum(lift * R*(c-com)) == R * sum(lift * (c-com))).
+                V3 aL = turn.In(new V3(w.Z, 0, -w.X));
+                V3 upNegL = turn.In(new V3(0, -1, 0));
+                double lmx = 0, lmy = 0, lmz = 0;
+                var wets = map.Wets;
                 foreach (var b in map.Bulks)
                 {
-                    var mid = turn.Out(b.Mid - com); double room = turn.Room(b.Half).Y; if (at.Y + mid.Y - room >= sea.Most) continue;
-                    if (at.Y + mid.Y + room <= sea.Least)
+                    var mid = turn.Out(b.Mid - com); var roomV = turn.Room(b.Half); double room = roomV.Y;
+                    if (at.Y + mid.Y - room >= mostNow) continue;
+                    if (at.Y + mid.Y + room <= leastNow)
                     {
-                        var r = turn.Out(b.Centre - com); double lift = Air.Water * b.Fill * G; under += b.Fill; fy += lift; tx -= r.Z * lift; tz += r.X * lift;
+                        double lift = Air.Water * b.Fill * G; under += b.Fill; fy += lift;
+                        lmx += (b.Centre.X - com.X) * lift; lmy += (b.Centre.Y - com.Y) * lift; lmz += (b.Centre.Z - com.Z) * lift;
+                        continue;
+                    }
+                    if (uniformSea)
+                    {
+                        double d0, bVy;
+                        V3 nL;
+                        if (hasWaves)
+                        {
+                            // Exact tangent wave plane + orbital velocity at each 4x4x4 Bulk center (1 lookup per Bulk),
+                            // transformed into body-local coordinates once per Bulk (zero turn.Out calls inside the slice loop).
+                            double bH0 = fastQuad
+                                ? sea.QuadPlaneRel(mid.X, mid.Z, out double bHx, out double bHz, out bVy)
+                                : sea.UniformPlaneAt(at.X + mid.X, at.Z + mid.Z, out bHx, out bHz, out bVy);
+                            double bPad = System.Math.Abs(bHx) * roomV.X + System.Math.Abs(bHz) * roomV.Z + 0.08;
+                            if (at.Y + mid.Y - room >= bH0 + bPad) continue;
+                            if (at.Y + mid.Y + room <= bH0 - bPad)
+                            {
+                                double lift = Air.Water * b.Fill * G; under += b.Fill; fy += lift;
+                                lmx += (b.Centre.X - com.X) * lift; lmy += (b.Centre.Y - com.Y) * lift; lmz += (b.Centre.Z - com.Z) * lift;
+                                continue;
+                            }
+                            nL = turn.In(new V3(bHx, -1.0, bHz));
+                            d0 = bH0 - bHx * mid.X - bHz * mid.Z - at.Y;
+                        }
+                        else
+                        {
+                            nL = upNegL;
+                            d0 = mostNow - at.Y;
+                            bVy = 0;
+                        }
+                        double nx = nL.X, ny = nL.Y, nz = nL.Z;
+                        double d0c = d0 - (nx * com.X + ny * com.Y + nz * com.Z);
+                        for (int i = b.From; i < b.End; i++)
+                        {
+                            var c = wets[i];
+                            double depth = d0c + nx * c.AtX + ny * c.AtY + nz * c.AtZ;
+                            double half = c.Half;
+                            if (depth <= -half) continue;
+                            double dx = c.AtX - com.X, dy = c.AtY - com.Y, dz = c.AtZ - com.Z;
+                            double cube, lift;
+                            if (depth >= half)
+                            {
+                                cube = c.Fill;
+                                lift = Air.Water * cube * G;
+                            }
+                            else
+                            {
+                                double inv2h = 0.5 / half;
+                                double part = (depth + half) * inv2h;
+                                cube = part * c.Fill;
+                                lift = Air.Water * cube * G - 1300.0 * System.Math.Min(1, c.Fill * inv2h) * ((v.Y + aL.X * dx + aL.Y * dy + aL.Z * dz) - bVy);
+                            }
+                            under += cube; fy += lift; lmx += dx * lift; lmy += dy * lift; lmz += dz * lift;
+                        }
                         continue;
                     }
                     for (int i = b.From; i < b.End; i++)
                     {
-                        var c = map.Wets[i]; var r = turn.Out(c.AtX - com.X, c.AtY - com.Y, c.AtZ - com.Z);
-                        double part = System.Math.Clamp(sea.At(at.X + r.X, at.Z + r.Z) - (at.Y + r.Y - c.Half), 0, 2 * c.Half) / (2 * c.Half); if (part <= 0) continue;
+                        var c = wets[i]; var r = turn.Out(c.AtX - com.X, c.AtY - com.Y, c.AtZ - com.Z);
+                        double wy = at.Y + r.Y;
+                        if (wy - c.Half >= mostNow) continue;
+                        double part, waveVy = 0;
+                        if (allWet && wy + c.Half <= leastNow) part = 1.0;
+                        else
+                        {
+                            double surf = sea.AtWithVy(at.X + r.X, at.Z + r.Z, out waveVy);
+                            part = System.Math.Clamp(surf - (wy - c.Half), 0, 2 * c.Half) / (2 * c.Half);
+                            if (part <= 0) continue;
+                        }
                         double cube = part * c.Fill, lift = Air.Water * cube * G;
-                        // A hull that bobs makes waves, and the waves carry the energy off. Only what cuts the surface makes them.
-                        if (part < 1) lift -= 1300.0 * System.Math.Min(1, c.Fill / (2 * c.Half)) * (v.Y + w.Z * r.X - w.X * r.Z);
+                        // A hull that bobs relative to the wave surface makes radiating ripples that carry the energy off.
+                        if (part < 1) lift -= 1300.0 * System.Math.Min(1, c.Fill / (2 * c.Half)) * ((v.Y + w.Z * r.X - w.X * r.Z) - waveVy);
                         under += cube; fy += lift; tx -= r.Z * lift; tz += r.X * lift;
                     }
                 }
+                if (lmx != 0 || lmy != 0 || lmz != 0)
+                {
+                    var wm = turn.Out(lmx, lmy, lmz);
+                    tx -= wm.Z; tz += wm.X;
+                }
+            }
             foreach (var b in map.Basins)
             {
                 double had = b.Water, over = 0;               // how far the sea stands above the lowest point of the rim
                 if (b.Rim is { } r && !sea.Dry)
                 {
-                    var p = at + turn.Out(r.X + .5 - com.X, r.Y + b.Rise - com.Y, r.Z + .5 - com.Z);
-                    over = sea.At(p.X, p.Z) - p.Y;
+                    if (!sea.HasWaves)
+                    {
+                        var p = at + turn.Out(r.X + .5 - com.X, r.Y + b.Rise - com.Y, r.Z + .5 - com.Z);
+                        over = sea.At(p.X, p.Z) - p.Y;
+                    }
+                    else
+                    {
+                        var pts = b.WaveRim ??= BuildWaveRim(body, b, r);
+                        for (int ri = 0; ri < pts.Length; ri++)
+                        {
+                            var q = pts[ri];
+                            var p = at + turn.Out(q.X - com.X, q.Y - com.Y, q.Z - com.Z);
+                            double o = sea.At(p.X, p.Z) - p.Y;
+                            if (o > over) over = o;
+                        }
+                    }
                 }
                 if (over > 0) b.Water = System.Math.Min(b.Volume, b.Water + 1.7 * System.Math.Pow(over, 1.5) * dt);      // flow over a weir one block wide
                 else if (!Leak(b)) b.Water = System.Math.Max(0, b.Water - 0.05 * dt);                                // the crew bails
@@ -159,6 +572,69 @@ namespace AtlasCore.Physics
             return under;
         }
 
+        static V3[] BuildWaveRim(SubGridBody body, Basin b, (int X, int Y, int Z) r)
+        {
+            double rimY = r.Y + b.Rise;
+            var list = new List<V3>(5) { new V3(r.X + 0.5, rimY, r.Z + 0.5) };
+            // Find the 4 horizontal extremes of genuinely open rim spill cells (no solid roof/overhead at any y >= r.Y,
+            // AND at least one horizontal neighbor at y = r.Y open to exterior water outside a low gunwale wall)
+            // so enclosed cabins and high bow bulwarks NEVER flood through solid hull walls.
+            int maxSolidY = r.Y;
+            foreach (var s in body.Solids()) if (s.Y > maxSolidY) maxSolidY = s.Y;
+
+            bool OpenOverhead(int cx, int cz)
+            {
+                for (int y = r.Y; y <= maxSolidY; y++)
+                    if (body.HasCell(cx, y, cz)) return false;
+                return true;
+            }
+            bool HasOpenGunwaleAtRim(int cx, int cy, int cz)
+            {
+                if (!OpenOverhead(cx, cz)) return false;
+                // A cell borders a genuine overtopping gunwale at r.Y when a horizontal neighbor is open at r.Y
+                // and is either a wall top ending below r.Y (HasCell at r.Y - 1) or outside the basin (not inside b).
+                ReadOnlySpan<(int Dx, int Dz)> dirs = stackalloc (int, int)[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
+                for (int d = 0; d < 4; d++)
+                {
+                    int nx = cx + dirs[d].Dx, nz = cz + dirs[d].Dz;
+                    if (body.HasCell(nx, r.Y, nz)) continue;
+                    if (body.Map.BasinAt(nx, cy, nz) == b) continue;
+                    if (!OpenOverhead(nx, nz)) continue;
+                    return true;
+                }
+                return false;
+            }
+
+            bool any = false;
+            (int X, int Z) minX = default, maxX = default, minZ = default, maxZ = default;
+            int topY = int.MinValue;
+            foreach (var c in b.Cells) if (c.Y > topY) topY = c.Y;
+            if (topY != int.MinValue && topY <= r.Y)
+            {
+                foreach (var c in b.Cells)
+                {
+                    if (c.Y != topY || !HasOpenGunwaleAtRim(c.X, c.Y, c.Z)) continue;
+                    if (!any) { minX = maxX = minZ = maxZ = (c.X, c.Z); any = true; continue; }
+                    if (c.X < minX.X) minX = (c.X, c.Z);
+                    if (c.X > maxX.X) maxX = (c.X, c.Z);
+                    if (c.Z < minZ.Z) minZ = (c.X, c.Z);
+                    if (c.Z > maxZ.Z) maxZ = (c.X, c.Z);
+                }
+                if (any)
+                {
+                    void AddUnique((int X, int Z) pt)
+                    {
+                        var v = new V3(pt.X + 0.5, rimY, pt.Z + 0.5);
+                        for (int i = 0; i < list.Count; i++)
+                            if (System.Math.Abs(list[i].X - v.X) < 0.1 && System.Math.Abs(list[i].Z - v.Z) < 0.1) return;
+                        list.Add(v);
+                    }
+                    AddUnique(minX); AddUnique(maxX); AddUnique(minZ); AddUnique(maxZ);
+                }
+            }
+            return list.ToArray();
+        }
+
         /// <summary>Pressure and friction on every side that meets water or wind. A flat side is pushed hard, a sloped one sheds the flow:
         /// a single block gets a drag coefficient of 1.1, a ball 0.24 and a rounded balloon end-on 0.13, close to real tables for this size and speed.</summary>
         static void Drag(SubGridBody body, Sea sea, double dt)
@@ -167,12 +643,56 @@ namespace AtlasCore.Physics
             V3 v = turn.In(Rope.Of(body.LinearVelocity)), w = turn.In(Rope.Of(body.AngularVelocity)), wind = turn.In(Rope.Of(body.Wind));
             if (body.SubmergedBlocks > 0)
             {
+                bool hasWaves = sea.HasWaves, allWet = sea.AllWet, fastDragQuad = sea.FastDragQuad, uniformWaved = hasWaves && sea.UniformSea;
+                double mostNow = sea.MostNow, leastNow = sea.LeastNow;
+                V3 waveVelLocal = hasWaves ? turn.In(sea.CenterWaveVel) : default;
+                V3 rxL = turn.In(new V3(1, 0, 0)), ryL = turn.In(new V3(0, 1, 0)), rzL = turn.In(new V3(0, 0, 1));
+                V3 dragWaveN = default;
+                double dragWaveD0 = 0, dHxx = 0, dHzz = 0, dHxz = 0, dCurvPad = 0;
+                if (fastDragQuad)
+                {
+                    sea.GetDragQuad(body.BoundingRadius, out double dH0, out double dHx, out double dHz, out dHxx, out dHzz, out dHxz, out dCurvPad);
+                    dragWaveN = turn.In(new V3(dHx, -1.0, dHz));
+                    dragWaveD0 = dH0 - at.Y;
+                }
                 foreach (var s in map.Panels)
                 {
                     double rx = s.X - com.X, ry = s.Y - com.Y, rz = s.Z - com.Z, rho = body.AirDensity, cf = .006;
                     double ux = v.X + w.Y * rz - w.Z * ry, uy = v.Y + w.Z * rx - w.X * rz, uz = v.Z + w.X * ry - w.Y * rx;
-                    var p = at + turn.Out(rx, ry, rz);
-                    if (sea.At(p.X, p.Z) > p.Y) { rho = Air.Water; cf = .004; } else { ux -= wind.X; uy -= wind.Y; uz -= wind.Z; }
+                    bool inWater;
+                    if (fastDragQuad)
+                    {
+                        double d = dragWaveD0 + dragWaveN.X * rx + dragWaveN.Y * ry + dragWaveN.Z * rz;
+                        if (d > dCurvPad) inWater = true;
+                        else if (d <= -dCurvPad) inWater = false;
+                        else
+                        {
+                            double dx = rxL.X * rx + rxL.Y * ry + rxL.Z * rz;
+                            double dz = rzL.X * rx + rzL.Y * ry + rzL.Z * rz;
+                            inWater = (d + dHxx * dx * dx + dHzz * dz * dz + dHxz * dx * dz) > 0;
+                        }
+                    }
+                    else
+                    {
+                        double py = at.Y + ryL.X * rx + ryL.Y * ry + ryL.Z * rz;
+                        inWater = false;
+                        if (py < mostNow)
+                        {
+                            if (allWet && py <= leastNow) inWater = true;
+                            else
+                            {
+                                double px = at.X + rxL.X * rx + rxL.Y * ry + rxL.Z * rz;
+                                double pz = at.Z + rzL.X * rx + rzL.Y * ry + rzL.Z * rz;
+                                inWater = (uniformWaved ? sea.UniformWaveH(px, pz) : sea.At(px, pz)) > py;
+                            }
+                        }
+                    }
+                    if (inWater)
+                    {
+                        rho = Air.Water; cf = .004;
+                        if (hasWaves) { ux -= waveVelLocal.X; uy -= waveVelLocal.Y; uz -= waveVelLocal.Z; }
+                    }
+                    else { ux -= wind.X; uy -= wind.Y; uz -= wind.Z; }
                     double speed = System.Math.Sqrt(ux * ux + uy * uy + uz * uz);
                     if (speed < 1e-6) continue;
                     // Air and water are never quite still: half a block per second of eddies keeps small swings from going on for ever.
@@ -182,9 +702,41 @@ namespace AtlasCore.Physics
                 }
                 for (int i = 0; i < map.SlimCount; i++)              // masts, ropes, rails and wheels
                 {
-                    double rx = map.Slim[0][i] - com.X, ry = map.Slim[1][i] - com.Y, rz = map.Slim[2][i] - com.Z; var p = at + turn.Out(rx, ry, rz); bool inWater = sea.At(p.X, p.Z) > p.Y;
+                    double rx = map.Slim[0][i] - com.X, ry = map.Slim[1][i] - com.Y, rz = map.Slim[2][i] - com.Z;
+                    bool inWater;
+                    if (fastDragQuad)
+                    {
+                        double d = dragWaveD0 + dragWaveN.X * rx + dragWaveN.Y * ry + dragWaveN.Z * rz;
+                        if (d > dCurvPad) inWater = true;
+                        else if (d <= -dCurvPad) inWater = false;
+                        else
+                        {
+                            double dx = rxL.X * rx + rxL.Y * ry + rxL.Z * rz;
+                            double dz = rzL.X * rx + rzL.Y * ry + rzL.Z * rz;
+                            inWater = (d + dHxx * dx * dx + dHzz * dz * dz + dHxz * dx * dz) > 0;
+                        }
+                    }
+                    else
+                    {
+                        double py = at.Y + ryL.X * rx + ryL.Y * ry + ryL.Z * rz;
+                        inWater = false;
+                        if (py < mostNow)
+                        {
+                            if (allWet && py <= leastNow) inWater = true;
+                            else
+                            {
+                                double px = at.X + rxL.X * rx + rxL.Y * ry + rxL.Z * rz;
+                                double pz = at.Z + rzL.X * rx + rzL.Y * ry + rzL.Z * rz;
+                                inWater = (uniformWaved ? sea.UniformWaveH(px, pz) : sea.At(px, pz)) > py;
+                            }
+                        }
+                    }
                     double ux = v.X + w.Y * rz - w.Z * ry, uy = v.Y + w.Z * rx - w.X * rz, uz = v.Z + w.X * ry - w.Y * rx;
-                    if (!inWater) { ux -= wind.X; uy -= wind.Y; uz -= wind.Z; }
+                    if (inWater)
+                    {
+                        if (hasWaves) { ux -= waveVelLocal.X; uy -= waveVelLocal.Y; uz -= waveVelLocal.Z; }
+                    }
+                    else { ux -= wind.X; uy -= wind.Y; uz -= wind.Z; }
                     double k = -.5 * (inWater ? Air.Water : body.AirDensity) * map.Slim[3][i] * .5 * (System.Math.Sqrt(ux * ux + uy * uy + uz * uz) + .5);
                     var f = new V3(k * ux, k * uy, k * uz); force += f; torque += new V3(rx, ry, rz).Cross(f);
                 }

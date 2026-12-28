@@ -640,5 +640,20 @@ namespace AtlasCore.Api
         SubGridRaycastHit RaycastSubGrids(Vec3d rayOrigin, Vec3d rayDir, double maxRange = 6.0);
         /// <summary>Swept segment hit test against moving SubGridBodies (accounts for PrevPosition -> Position body motion so fast projectiles/harpoons do not tunnel).</summary>
         SubGridRaycastHit RaycastSubGridsSegment(Vec3d from, Vec3d to);
+
+        /// <summary>Current synchronized physics simulation clock in seconds (server simTime; client interpolated play time).</summary>
+        double SimTime { get; }
+        /// <summary>Local open-water wave exposure in [0..1] at world (x, z): 0 in caves, shallow shores, puddles, and sheltered harbor lees; 1 in deep open sea.</summary>
+        double WaveExposureAt(double x, double z);
+        /// <summary>Ocean wave surface displacement (blocks above still water) at world (x, z) right now, accounting for local depth and shelter.</summary>
+        double WaveHeightAt(double x, double z);
+        /// <summary>Ocean wave surface displacement (blocks above still water) at world (x, z) at explicit simulation time <paramref name="time"/>.</summary>
+        double WaveHeightAt(double x, double z, double time);
+        /// <summary>Ocean wave orbital water velocity (blocks/s) at world (x, z) right now, accounting for local depth and shelter.</summary>
+        Vec3d WaveVelocityAt(double x, double z);
+        /// <summary>Server only: overrides the wave-driving wind vector (m/s) and optional amplitude scale for weather mods or tests; broadcast to clients.</summary>
+        void SetWaveOverride(Vec3d wind, double scale = 1.0);
+        /// <summary>Server only: clears any wave override and returns waves to following live world wind.</summary>
+        void ClearWaveOverride();
     }
 }

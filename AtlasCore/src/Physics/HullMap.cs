@@ -26,6 +26,8 @@ namespace AtlasCore.Physics
         internal readonly Dictionary<(int, int, int), double> Brim = new();
         /// <summary>How far above the bottom of its cell the lowest point of the rim is.</summary>
         public double Rise;
+        /// <summary>Cached extreme open-top rim points for wave overtopping across bow, stern, port, and starboard gunwales.</summary>
+        internal V3[] WaveRim;
         double volume = -1;
         public double Volume { get { if (volume >= 0) return volume; double v = Cells.Count; foreach (var p in Parts) v += p.Share; foreach (double b in Brim.Values) v += b - 1; return volume = v; } }
         /// <summary>Local height of the water that stands inside.</summary>

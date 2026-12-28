@@ -38,6 +38,10 @@ namespace AtlasCore.Client
         readonly IClientNetworkChannel net;
         readonly Dictionary<Guid, Track> tracks = new();
         double play = double.NaN, newest = double.NegativeInfinity, newestAt, drift;
+        /// <summary>Synchronized client playback clock (matches server simTime - Behind) shared with ropes and ocean waves.</summary>
+        public double PlayTime => !double.IsNaN(play) ? play : (newest > double.NegativeInfinity ? newest + System.Math.Min(now - newestAt, Ahead) - Behind : 0.0);
+        /// <summary>Feeds a fresh server simTime timestamp into the playback clock even when no ships are moving.</summary>
+        public void HearTime(double t) { if (t > newest) { newest = t; newestAt = now; } }
         /// <summary>Real time. Adding up frame times would take messages that waited out a frozen frame for fresh ones, and run ahead of them.</summary>
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         double now => clock.Elapsed.TotalSeconds;

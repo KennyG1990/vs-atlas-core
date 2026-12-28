@@ -75,7 +75,12 @@ namespace AtlasCore
         Motion motion;
         BerthYard yard;
         RopeYard ropes; ClothYard cloths; SpanYard spans;
-        RopeView ropeView; ClothView clothView;
+        RopeView ropeView; ClothView clothView; WaveView waveView;
+        WaveFrame seaWaveFrame;
+        double seaWindX, seaWindZ, seaScale = 1.0, seaWindAge = 99, seaSyncAge = 99, seaWakeAge = 99;
+        bool waveOverrideActive;
+        Vec3d waveOverrideWind = new();
+        double waveOverrideScale = 1.0;
         bool deltaDirty;
         bool restoredFromSave;
         bool resting;
@@ -156,6 +161,7 @@ namespace AtlasCore
             clientNet.SetMessageHandler<AtlasCellsPacket>(OnCellsPacket);
             clientNet.SetMessageHandler<AtlasRopesPacket>(pkt => ropeView?.Receive(pkt)); clientNet.SetMessageHandler<AtlasClothsPacket>(pkt => clothView?.Receive(pkt));
             clientNet.SetMessageHandler<AtlasSpansPacket>(OnSpansPacket);
+            clientNet.SetMessageHandler<AtlasSeaPacket>(pkt => waveView?.Receive(pkt));
 
             clientRenderer = new SubGridRenderer(api);
             foreach (var stage in new[] { EnumRenderStage.Before, EnumRenderStage.ShadowFar, EnumRenderStage.ShadowNear, EnumRenderStage.Opaque })
@@ -164,6 +170,7 @@ namespace AtlasCore
             api.Event.RegisterRenderer(clientRenderer, EnumRenderStage.AfterFinalComposition, "atlasphysics-wireframes");
             ropeView = new RopeView(api, clientNet); clothView = new ClothView(api);
             motion = new Motion(api, clientNet, ropeView);
+            waveView = new WaveView(api, motion);
 
             api.ChatCommands.Create("atlasclient")
                 .WithDescription("Atlas Core client debug lines toggle.")
@@ -212,6 +219,7 @@ namespace AtlasCore
             if (capi != null)
             {
                 AtlasGridRegistry.ClientBlockAccessor = null;
+                waveView?.Dispose();
                 motion?.Dispose();
                 ropeView?.Dispose(); clothView?.Dispose();
                 if (clientRenderer != null)
@@ -273,13 +281,34 @@ namespace AtlasCore
         readonly HashSet<Guid> jointedBuf = new(), tiedBodiesBuf = new(), deferredBuf = new();
         readonly Dictionary<Guid, double> bodyStepDtBuf = new();
         readonly List<Vec3d> observerBuf = new();
+        readonly Dictionary<long, (double At, double Exp)> swimmerExpCache = new();
+        double swimmerCachePruneAt;
+        static readonly List<SubGridBody> emptyBodies = new();
 
         void OnServerTick(float dt)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null) return;
             owedTime = System.Math.Min(owedTime + System.Math.Clamp(dt, 0, 0.25), 0.25);
-            if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty && reg.Spans.IsEmpty && !reg.Cloths.Values.Any(c => c.Awake || c.CheckIn <= 0)) { foreach (var c in reg.Cloths.Values) c.CheckIn -= owedTime; simTime += owedTime; owedTime = 0; ropes.FlushEntityTethers(); ropes.Tell(simTime); cloths.Tell(simTime); spans.Tell(simTime); return; }
+            ropes.Land = land ??= new Land(sapi.World); land.Begin(dt);
+            if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty && reg.Spans.IsEmpty && !reg.Cloths.Values.Any(c => c.Awake || c.CheckIn <= 0))
+            {
+                foreach (var c in reg.Cloths.Values) c.CheckIn -= owedTime;
+                simTime += owedTime;
+                owedTime = 0;
+                UpdateSeaWind(emptyBodies, dt);
+                RideWavesSwimmers(reg, dt);
+                if ((seaSyncAge += dt) >= 0.4 && sapi.World.AllOnlinePlayers.Length > 0)
+                {
+                    seaSyncAge = 0;
+                    BroadcastSeaState();
+                }
+                ropes.FlushEntityTethers();
+                ropes.Tell(simTime);
+                cloths.Tell(simTime);
+                spans.Tell(simTime);
+                return;
+            }
             yard.Tick(reg, reg.Bodies.Values.ToList(), dt, id => RemoveBody(id));
             var list = reg.Bodies.Values.ToList();
             foreach (var body in list)
@@ -288,14 +317,27 @@ namespace AtlasCore
                 body.PrevRotationQuat = body.RotationQuat;
                 body.LastStepDeltaYaw = 0.0;
             }
-            ropes.Land = land ??= new Land(sapi.World); land.Begin(dt);
+            UpdateSeaWind(list, dt);
             Doze(reg, list, dt);
-            while (owedTime >= StepSeconds) { owedTime -= StepSeconds; simTime += StepSeconds; Step(reg, list, StepSeconds); }
+            WakeFloatingInWaves(list, dt);
+            while (owedTime >= StepSeconds)
+            {
+                owedTime -= StepSeconds;
+                simTime += StepSeconds;
+                seaWaveFrame = Waves.BuildFrame(simTime, seaWindX, seaWindZ, seaScale);
+                Step(reg, list, StepSeconds);
+            }
             ropes.FlushEntityTethers();
+            RideWavesSwimmers(reg, dt);
 
             CarryRiders(reg);
             Blows.Deal(reg, sapi, simTime, dt, players.Select(p => KeyValuePair.Create(p.Key, p.Value.Body)).Concat(reg.EntityCarriers.Select(c => KeyValuePair.Create(c.Key, c.Value.BodyId))));
             BroadcastPoses(reg);
+            if ((seaSyncAge += dt) >= 0.4 && sapi.World.AllOnlinePlayers.Length > 0)
+            {
+                seaSyncAge = 0;
+                BroadcastSeaState();
+            }
             ropes.CarryClimbers();
             ropes.Tell(simTime);
             cloths.Tell(simTime);
@@ -411,7 +453,7 @@ namespace AtlasCore
                     catch (Exception ex) { sapi.Logger.Error($"[atlasphysics] ForceProvider '{fp.ProviderId}' error: {ex}"); }
                 }
                 if (body.IsSleeping || body.IsAnchored) continue;
-                Forces.Apply(body, sapi.World, land, buoyancyFields.Values, bDt);
+                Forces.Apply(body, sapi.World, land, buoyancyFields.Values, in seaWaveFrame, bDt);
                 Tread(body, (at, kg) => body.AddAmbientForce(new Vec3d(0, -kg * Air.Gravity, 0), at));
             }
 
@@ -828,6 +870,128 @@ namespace AtlasCore
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             var pkt = BuildFullSyncPacket(reg);
             serverNet.SendPacket(pkt, player);
+            serverNet.SendPacket(BuildSeaPacket(), player);
+        }
+
+        AtlasSeaPacket BuildSeaPacket() => new()
+        {
+            Time = simTime,
+            WindX = (float)seaWindX,
+            WindZ = (float)seaWindZ,
+            Scale = (float)seaScale,
+            OverrideActive = waveOverrideActive
+        };
+
+        void BroadcastSeaState()
+        {
+            if (serverNet == null || sapi == null) return;
+            var pkt = BuildSeaPacket();
+            Traffic?.Invoke(pkt, sapi.World.AllOnlinePlayers.Length);
+            serverNet.BroadcastPacket(pkt);
+        }
+
+        void UpdateSeaWind(List<SubGridBody> list, double dt)
+        {
+            if (waveOverrideActive)
+            {
+                seaWindX = waveOverrideWind.X;
+                seaWindZ = waveOverrideWind.Z;
+                seaScale = waveOverrideScale;
+                seaWaveFrame = Waves.BuildFrame(simTime, seaWindX, seaWindZ, seaScale);
+                return;
+            }
+            if ((seaWindAge += dt) >= 0.25)
+            {
+                seaWindAge = 0;
+                Vec3d sampleAt = null;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i].SubmergedBlocks > 0) { sampleAt = list[i].Position; break; }
+                }
+                if (sampleAt == null)
+                {
+                    var online = sapi.World.AllOnlinePlayers;
+                    for (int i = 0; i < online.Length; i++)
+                        if (online[i] is IServerPlayer { ConnectionState: EnumClientState.Playing, Entity: { } e }) { sampleAt = e.Pos.XYZ; break; }
+                }
+                sampleAt ??= sapi.World.DefaultSpawnPosition?.XYZ ?? new Vec3d(0, sapi.World.SeaLevel, 0);
+                // Sample above terrain/roofs so an indoor player or roofed boathouse never silences open-sea wind server-wide.
+                int rx = (int)System.Math.Floor(sampleAt.X), rz = (int)System.Math.Floor(sampleAt.Z);
+                int rainY = sapi.World.BlockAccessor.GetRainMapHeightAt(rx, rz);
+                double skyY = System.Math.Min(sapi.World.BlockAccessor.MapSizeY - 2, System.Math.Max(sampleAt.Y, rainY + 2));
+                var w = sapi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(sampleAt.X, skyY, sampleAt.Z));
+                double tx = w.X * Air.StiffWind, tz = w.Z * Air.StiffWind;
+                double tSpdSq = tx * tx + tz * tz;
+                if (tSpdSq < 0.05 * 0.05) { seaWindX = 0; seaWindZ = 0; }
+                else
+                {
+                    double alpha = seaWindX == 0 && seaWindZ == 0 ? 1.0 : System.Math.Min(1.0, dt * 6.0);
+                    seaWindX += (tx - seaWindX) * alpha;
+                    seaWindZ += (tz - seaWindZ) * alpha;
+                }
+                seaScale = 1.0;
+            }
+            seaWaveFrame = Waves.BuildFrame(simTime, seaWindX, seaWindZ, seaScale);
+        }
+
+        void WakeFloatingInWaves(List<SubGridBody> list, double dt)
+        {
+            if (!seaWaveFrame.Active || land == null || (seaWakeAge += dt) < 0.5) return;
+            seaWakeAge = 0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var b = list[i];
+                if (!b.IsSleeping || b.IsAnchored || b.Grounded || b.SubmergedBlocks <= 0) continue;
+                int wx = (int)System.Math.Floor(b.Position.X), wz = (int)System.Math.Floor(b.Position.Z);
+                int probeDown = System.Math.Clamp((int)System.Math.Ceiling(b.BoundingRadius) + 2, 4, 24);
+                int sy = land.Wettest(wx, wz, (int)System.Math.Floor(b.Position.Y) + 3, (int)System.Math.Floor(b.Position.Y) - probeDown);
+                if (sy < 2) continue;
+                double exp = Waves.Exposure(land, wx, sy, wz, seaWaveFrame.WindDirX, seaWaveFrame.WindDirZ);
+                if (seaWaveFrame.MaxAmp * exp > 0.04) b.Wake();
+            }
+        }
+
+        void RideWavesSwimmers(SideRegistry reg, double dt)
+        {
+            if (!seaWaveFrame.Active || land == null || sapi?.World?.LoadedEntities == null) return;
+            if (simTime - swimmerCachePruneAt > 10.0 || swimmerExpCache.Count > 256)
+            {
+                swimmerCachePruneAt = simTime;
+                swimmerExpCache.Clear();
+            }
+            foreach (var e in sapi.World.LoadedEntities.Values)
+            {
+                if (e == null || !e.Alive || (e is EntityAgent ea && ea.MountedOn != null) || e.ServerPos.Dimension != 0) continue;
+                if (!e.Swimming && !e.FeetInLiquid) continue;
+                if (reg.EntityCarriers.ContainsKey(e.EntityId) || reg.SpanCarriers.ContainsKey(e.EntityId) || players.ContainsKey(e.EntityId) || RopeHands.Server.ContainsKey(e.EntityId)) continue;
+                if (e is EntityPlayer ep && ep.Player is IServerPlayer sp && (sp.WorldData.CurrentGameMode == EnumGameMode.Spectator || sp.WorldData.FreeMove)) continue;
+                int ix = (int)System.Math.Floor(e.ServerPos.X), iy = (int)System.Math.Floor(e.ServerPos.Y), iz = (int)System.Math.Floor(e.ServerPos.Z);
+                int sy = land.Wettest(ix, iz, iy + 2, iy - 2);
+                if (sy < 2) continue;
+                // Surface-swimmer band only: require entity near the waterline AND its top/head above water so underwater fish and divers are never yanked up.
+                if (e.ServerPos.Y < sy - 0.65 || e.ServerPos.Y > sy + 1.65) continue;
+                double headY = e.ServerPos.Y + System.Math.Clamp(e.SelectionBox?.Y2 ?? 0.9, 0.4, 2.0);
+                if (land.Wet(ix, (int)System.Math.Floor(headY + 0.35), iz)) continue;
+
+                double exp;
+                if (swimmerExpCache.TryGetValue(e.EntityId, out var cached) && simTime - cached.At < 0.35) exp = cached.Exp;
+                else
+                {
+                    exp = Waves.Exposure(land, ix, sy, iz, seaWaveFrame.WindDirX, seaWaveFrame.WindDirZ);
+                    swimmerExpCache[e.EntityId] = (simTime, exp);
+                }
+                if (exp <= 0.05) continue;
+                Waves.Sample(in seaWaveFrame, e.ServerPos.X, e.ServerPos.Z, exp, out double wh, out double wvy, out double wvx, out double wvz);
+                double targetY = sy + 0.70 + wh;
+                double wantVy = System.Math.Clamp((targetY - e.ServerPos.Y) * 2.4 + wvy * 0.65, -2.5, 2.5);
+                double curVy = e.ServerPos.Motion.Y * 60.0;
+                double dvY = System.Math.Clamp((wantVy - curVy) * System.Math.Min(1.0, dt * 6.0), -1.8, 1.8);
+                double dvX = System.Math.Clamp(wvx * 0.12 * dt, -0.3, 0.3);
+                double dvZ = System.Math.Clamp(wvz * 0.12 * dt, -0.3, 0.3);
+                if (!double.IsFinite(dvX) || !double.IsFinite(dvY) || !double.IsFinite(dvZ)) continue;
+                e.ServerPos.Motion.Add(dvX / 60.0, dvY / 60.0, dvZ / 60.0);
+                e.Pos.Motion.Set(e.ServerPos.Motion);
+            }
         }
 
         void BroadcastFullSync()
@@ -1600,6 +1764,79 @@ namespace AtlasCore
 
         public SubGridRaycastHit RaycastSubGridsSegment(Vec3d from, Vec3d to) =>
             CollisionPatches.RaycastSegment(AtlasGridRegistry.ForSide(coreApi?.Side), from, to);
+
+        public double SimTime => sapi != null ? simTime : (motion?.PlayTime ?? 0.0);
+
+        public double WaveExposureAt(double x, double z)
+        {
+            if (!double.IsFinite(x) || !double.IsFinite(z)) return 0.0;
+            var activeLand = sapi != null ? (land ??= new Land(sapi.World)) : waveView?.ClientLand;
+            var w = sapi?.World ?? capi?.World as IWorldAccessor;
+            if (activeLand == null || w?.BlockAccessor == null) return 0.0;
+            int ix = (int)System.Math.Floor(x), iz = (int)System.Math.Floor(z);
+            int seaY = w.SeaLevel;
+            int hi = System.Math.Min(w.BlockAccessor.MapSizeY - 2, seaY + 32);
+            int lo = System.Math.Max(1, seaY - 32);
+            int sy = activeLand.Wettest(ix, iz, hi, lo);
+            if (sy < 2)
+            {
+                int rain = w.BlockAccessor.GetRainMapHeightAt(ix, iz);
+                sy = activeLand.Wettest(ix, iz, System.Math.Min(w.BlockAccessor.MapSizeY - 2, rain + 4), System.Math.Max(1, rain - 8));
+            }
+            if (sy < 2) return 0.0;
+            var f = sapi != null ? seaWaveFrame : (waveView?.CurrentFrame ?? default);
+            return Waves.Exposure(activeLand, ix, sy, iz, f.WindDirX, f.WindDirZ);
+        }
+
+        public double WaveHeightAt(double x, double z) => WaveHeightAt(x, z, SimTime);
+
+        public double WaveHeightAt(double x, double z, double time)
+        {
+            if (!double.IsFinite(x) || !double.IsFinite(z) || !double.IsFinite(time)) return 0.0;
+            var cur = sapi != null ? seaWaveFrame : (waveView?.CurrentFrame ?? default);
+            var f = System.Math.Abs(time - cur.Time) < 1e-6 ? cur : Waves.BuildFrame(time, cur.WindX, cur.WindZ, cur.Scale);
+            if (!f.Active) return 0.0;
+            return Waves.Height(in f, x, z, WaveExposureAt(x, z));
+        }
+
+        public Vec3d WaveVelocityAt(double x, double z)
+        {
+            if (!double.IsFinite(x) || !double.IsFinite(z)) return new Vec3d();
+            var cur = sapi != null ? seaWaveFrame : (waveView?.CurrentFrame ?? default);
+            double t = SimTime;
+            var f = System.Math.Abs(t - cur.Time) < 1e-6 ? cur : Waves.BuildFrame(t, cur.WindX, cur.WindZ, cur.Scale);
+            if (!f.Active) return new Vec3d();
+            Waves.Sample(in f, x, z, WaveExposureAt(x, z), out _, out double vy, out double vx, out double vz);
+            return new Vec3d(vx, vy, vz);
+        }
+
+        public void SetWaveOverride(Vec3d wind, double scale = 1.0)
+        {
+            if (sapi == null || wind == null || !SubGridBody.IsFinite(wind) || !double.IsFinite(scale)) return;
+            waveOverrideActive = true;
+            waveOverrideWind = new Vec3d(System.Math.Clamp(wind.X, -40.0, 40.0), 0.0, System.Math.Clamp(wind.Z, -40.0, 40.0));
+            waveOverrideScale = System.Math.Clamp(scale, 0.0, 2.5);
+            seaWindX = waveOverrideWind.X;
+            seaWindZ = waveOverrideWind.Z;
+            seaScale = waveOverrideScale;
+            seaWaveFrame = Waves.BuildFrame(simTime, seaWindX, seaWindZ, seaScale);
+            BroadcastSeaState();
+        }
+
+        public void ClearWaveOverride()
+        {
+            if (sapi == null) return;
+            waveOverrideActive = false;
+            waveOverrideScale = 1.0;
+            seaScale = 1.0;
+            seaWindX = 0;
+            seaWindZ = 0;
+            seaWindAge = 99;
+            seaSyncAge = 0;
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            UpdateSeaWind(reg != null && !reg.Bodies.IsEmpty ? reg.Bodies.Values.ToList() : emptyBodies, 0.25);
+            BroadcastSeaState();
+        }
 
         // ------------------------------------------------------------ Preset Prefabs & Chest Helpers
 
