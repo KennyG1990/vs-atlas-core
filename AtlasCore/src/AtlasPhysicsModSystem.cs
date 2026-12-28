@@ -531,18 +531,22 @@ namespace AtlasCore
                 }
             }
 
-            // #60: Auto-settle small loose weights (<= 9 blocks) back into world blocks once resting quietly on world ground with slack line.
+            // #60 / ROPE-3: Auto-settle loose weights & cargo baskets (<= 72 blocks) back into world blocks once resting quietly on level ground with slack lines.
             AutoSettleLoose(reg, list, simDt);
         }
+
+        const int MaxLooseBlocks = 72;
 
         void AutoSettleLoose(SideRegistry reg, List<SubGridBody> list, double dt)
         {
             for (int i = 0; i < list.Count; i++)
             {
                 var body = list[i];
-                if (!body.Loose || body.BlockCount <= 0 || body.BlockCount > 9 || body.IsAnchored || body.Axle != null || body.CarrierBodyId != null) continue;
+                if (!body.Loose || body.BlockCount <= 0 || body.BlockCount > MaxLooseBlocks || body.IsAnchored || body.Axle != null || body.CarrierBodyId != null) continue;
                 if (!reg.Bodies.ContainsKey(body.Id) || jointedBuf.Contains(body.Id)) continue;
                 if (!body.GroundedOnWorld) { body.LooseQuiet = 0; continue; }
+                // Built cargo baskets (> 9 blocks) only auto-settle when resting upright on level ground.
+                if (body.BlockCount > 9 && body.RotationQuat.RotateVector(new Vec3d(0, 1, 0)).Y < 0.85) { body.LooseQuiet = 0; continue; }
                 bool calm = body.IsSleeping || (body.LinearVelocity.LengthSq() < 0.25 * 0.25 && body.AngularVelocity.LengthSq() < 0.30 * 0.30);
                 if (!calm || IsLoosePulled(reg, body)) { body.LooseQuiet = 0; continue; }
                 body.LooseQuiet += dt;
@@ -583,14 +587,16 @@ namespace AtlasCore
                 pz += dir.Z * scale;
             }
             if (!any) return false;
-            double effWeight = System.Math.Max(0.0, body.Mass - body.SubmergedBlocks * 1000.0) * Air.Gravity;
+            double riderKg = Trodden(body).Mass;
+            double effWeight = System.Math.Max(0.0, body.Mass + riderKg - body.SubmergedBlocks * 1000.0) * Air.Gravity;
             double grip = body.Grip > 0 ? body.Grip : 0.5;
             double fUp = System.Math.Max(0.0, py);
             double fHoriz = System.Math.Sqrt(px * px + pz * pz);
             double nForce = System.Math.Max(0.0, effWeight - fUp);
             double fHold = grip * nForce;
-            // 0.78 / 0.80 margin below RopeWerks' 0.92 / 0.95 breakaway threshold prevents settle/loosen oscillation.
-            return fUp > effWeight * 0.78 || fHoriz > System.Math.Max(120.0, fHold * 0.80);
+            // Baskets (> 9 blocks) wait until lines are genuinely slack (< 35% weight) before auto-settling; anchors/stones use 0.78 / 0.80 margin below RopeWerks' 0.92 / 0.95 breakaway threshold.
+            double upLim = body.BlockCount > 9 ? 0.35 : 0.78;
+            return fUp > effWeight * upLim || fHoriz > System.Math.Max(120.0, fHold * 0.80);
         }
 
         Block TurnSettledBlock(Block b, System.Func<Vec3i, Vec3i> turn)
@@ -1162,6 +1168,28 @@ namespace AtlasCore
             body.PrevPosition = body.Position.Clone();
             // Players hear of the body before its blocks go away, so nobody standing on them falls in between.
             reg.Bodies[body.Id] = body;
+            // Proactively register living entities (animals, villagers, players) already standing inside/on the assembled blocks so lifting carries them from tick 0.
+            float entRad = (float)(body.BoundingRadius + 2.5);
+            long nowMs = sapi.World.ElapsedMilliseconds;
+            foreach (var ent in sapi.World.GetEntitiesAround(body.Position, entRad, entRad, e => e != null && e.Alive && e.Pos.Dimension == 0))
+            {
+                if (ent is EntityAgent { MountedOn.Entity: not null } || ent.Swimming || reg.EntityCarriers.ContainsKey(ent.EntityId)) continue;
+                var loc = body.WorldToLocal(ent.Pos.XYZ);
+                int cx = (int)System.Math.Floor(loc.X), cz = (int)System.Math.Floor(loc.Z);
+                int cy0 = (int)System.Math.Floor(loc.Y - 0.65), cy1 = (int)System.Math.Floor(loc.Y + 0.15);
+                bool stands = false;
+                for (int cy = cy0; cy <= cy1 && !stands; cy++)
+                {
+                    var boxes = body.Boxes(cx, cy, cz);
+                    for (int bi = 0; bi < boxes.Length; bi++)
+                    {
+                        double top = cy + boxes[bi].Y2;
+                        if (loc.Y >= top - 0.35 && loc.Y <= top + 0.45) { stands = true; break; }
+                    }
+                }
+                if (stands)
+                    reg.EntityCarriers[ent.EntityId] = new CarrierState { BodyId = body.Id, LastLocalPos = loc, LastContactMs = nowMs };
+            }
             yard.Book(reg, body);
             ropes.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0)); cloths.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0)); spans.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0));
             BroadcastDelta(body.Id);
@@ -1321,7 +1349,48 @@ namespace AtlasCore
             }
             Vec3d Knot(Vec3d l) { double x = l.X - .5, y = l.Y - .5, z = l.Z - .5; return new Vec3d(ox + o.X + .5 + way[0].X * x + way[1].X * y + way[2].X * z, oy + o.Y + .5 + way[0].Y * x + way[1].Y * y + way[2].Y * z, oz + o.Z + .5 + way[0].Z * x + way[1].Z * y + way[2].Z * z); }
             BlockPos Cell(BlockPos c) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + o.X, oy + t.Y + o.Y, oz + t.Z + o.Z, 0); }
-            ropes.Ashore(id, Knot, Cell); cloths.Ashore(id, Knot, Cell); spans.Ashore(id, Knot, Cell); ropes.Changed(body); RemoveBody(id); foreach (var p in put) ba.TriggerNeighbourBlockUpdate(p); return true;
+            // Preserve every living entity riding on/inside the settling body (both non-player EntityCarriers and server-tracked players) at its exact grid-snapped deck position.
+            var riders = new List<(Entity Who, Vec3d To)>();
+            var seenRiders = new HashSet<long>();
+            foreach (var kv in reg.EntityCarriers.ToArray())
+            {
+                if (kv.Value.BodyId != id) continue;
+                var ent = sapi.World.GetEntityById(kv.Key);
+                if (ent == null || !ent.Alive || ent is EntityAgent { MountedOn.Entity: not null } || !seenRiders.Add(kv.Key)) continue;
+                var dest = Knot(body.WorldToLocal(ent.Pos.XYZ));
+                dest.Y += 0.04;
+                riders.Add((ent, dest));
+            }
+            foreach (var kv in players.ToArray())
+            {
+                if (kv.Value.Body != id) continue;
+                players.TryRemove(kv.Key, out _);
+                var ent = sapi.World.GetEntityById(kv.Key);
+                if (ent == null || !ent.Alive || ent is EntityAgent { MountedOn.Entity: not null } || !seenRiders.Add(kv.Key)) continue;
+                var dest = Knot(kv.Value.Local);
+                dest.Y += 0.04;
+                riders.Add((ent, dest));
+            }
+            foreach (var p in sapi.World.AllOnlinePlayers)
+            {
+                var ent = p?.Entity;
+                if (ent == null || !ent.Alive || ent is EntityAgent { MountedOn.Entity: not null } || seenRiders.Contains(ent.EntityId)) continue;
+                var l = body.WorldToLocal(ent.Pos.XYZ);
+                if (l.X < body.LocalMin.X - 0.5 || l.X > body.LocalMax.X + 0.5 || l.Z < body.LocalMin.Z - 0.5 || l.Z > body.LocalMax.Z + 0.5 || l.Y < body.LocalMin.Y - 0.2 || l.Y > body.LocalMax.Y + 2.5) continue;
+                seenRiders.Add(ent.EntityId);
+                var dest = Knot(l);
+                dest.Y += 0.04;
+                riders.Add((ent, dest));
+            }
+            ropes.Ashore(id, Knot, Cell); cloths.Ashore(id, Knot, Cell); spans.Ashore(id, Knot, Cell); ropes.Changed(body); RemoveBody(id);
+            foreach (var (who, to) in riders)
+            {
+                try { who.TeleportToDouble(to.X, to.Y, to.Z); } catch { }
+                who.Pos.SetPos(to.X, to.Y, to.Z);
+                who.ServerPos.SetPos(to.X, to.Y, to.Z);
+                who.PositionBeforeFalling.Set(to.X, to.Y, to.Z);
+            }
+            foreach (var p in put) ba.TriggerNeighbourBlockUpdate(p); return true;
         }
 
         public ISubGridBody Model(IReadOnlyList<(BlockPos At, Block Block)> blocks)

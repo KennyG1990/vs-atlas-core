@@ -194,14 +194,16 @@ namespace AtlasCore.Api
         public double Power { get; init; } = 1e9;
     }
 
-    public enum RopeTie { Loose, World, Body, Hand, Cloth }
+    public enum RopeTie { Loose, World, Body, Hand, Cloth, Hook }
 
-    /// <summary>What an end of a rope is tied to: nothing, a block in the world, a block of a body, somebody's hand, or a corner of a cloth.</summary>
+    /// <summary>What an end of a rope is tied to: nothing, a block in the world, a block of a body, somebody's hand, a corner of a cloth, or a lifting hook on the free end of another rope.</summary>
     public sealed class RopeEnd
     {
         public RopeTie Tie { get; private init; }
         public Guid BodyId { get; private init; }
         public Guid ClothId { get; private init; }
+        public Guid HookRopeId { get; private init; }
+        public bool HookEndB { get; private init; }
         public int Corner { get; private init; }
         public long EntityId { get; private init; }
         /// <summary>The knot, in the world or in the body's own space.</summary>
@@ -216,6 +218,7 @@ namespace AtlasCore.Api
         public static RopeEnd ToBody(Guid body, Vec3d local, BlockPos cell) => new() { Tie = RopeTie.Body, BodyId = body, At = local.Clone(), Cell = cell?.Copy() };
         public static RopeEnd InHand(long entity) => new() { Tie = RopeTie.Hand, EntityId = entity };
         public static RopeEnd ToCloth(Guid cloth, int corner) => new() { Tie = RopeTie.Cloth, ClothId = cloth, Corner = System.Math.Clamp(corner, 0, 3) };
+        public static RopeEnd ToHook(Guid parentRopeId, bool endB = false) => new() { Tie = RopeTie.Hook, HookRopeId = parentRopeId, HookEndB = endB };
     }
 
     public interface IRope

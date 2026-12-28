@@ -14,6 +14,10 @@ namespace AtlasCore.Physics
         public V3 V, W;                  // speed and spin
         public V3 PushV, PushW;          // what everything else adds to them during this step
         public V3 Went, Turned;          // since the step began
+        /// <summary>True for point-mass hook junctions that must collide against solid terrain and hulls.</summary>
+        public bool IsJunction;
+        public V3 Origin;
+        public List<RopeWall> Walls, HullWalls;
         public V3 Spun(V3 t) => new(Turn[0] * t.X + Turn[3] * t.Y + Turn[4] * t.Z, Turn[3] * t.X + Turn[1] * t.Y + Turn[5] * t.Z, Turn[4] * t.X + Turn[5] * t.Y + Turn[2] * t.Z);
     }
 
@@ -701,8 +705,23 @@ namespace AtlasCore.Physics
 
         public static void Step(IReadOnlyList<RopeLine> ropes, IReadOnlyCollection<RopeWeight> weights, double dt, Func<V3, V3> wind, Action<V3, V3, List<RopeWall>> solids, Func<V3, bool> water)
         {
-            int cuts = 1, sweeps = ropes.Count > 1 && weights.Count > 0 ? 3 : 1;
+            bool hasJunction = false;
+            foreach (var m in weights)
+                if (m.IsJunction || (m.Moves && m.Turn[0] == 0 && m.Turn[1] == 0 && m.Turn[2] == 0)) { hasJunction = true; break; }
+            int cuts = hasJunction ? 8 : 1;
+            int sweeps = hasJunction ? 8 : ropes.Count > 1 && weights.Count > 0 ? 3 : 1;
             foreach (var r in ropes) { r.Begin(solids, water, dt); cuts = System.Math.Max(cuts, r.Cuts(dt)); }
+            if (hasJunction && solids != null)
+            {
+                foreach (var m in weights)
+                {
+                    if (!m.IsJunction) continue;
+                    m.Walls ??= new List<RopeWall>(32);
+                    m.Walls.Clear();
+                    var pad = new V3(1.5, 2.5, 1.5);
+                    solids(m.Origin - pad, m.Origin + pad, m.Walls);
+                }
+            }
             double h = dt / cuts; if (wind != null) foreach (var r in ropes) r.Feel(wind, dt);
             for (int c = 0; c < cuts; c++)
             {
@@ -712,7 +731,40 @@ namespace AtlasCore.Physics
                 for (int s = 0; s < sweeps; s++)
                     if (((c + s) & 1) == 0) for (int i = 0; i < ropes.Count; i++) ropes[i].Pull(h, t);
                     else for (int i = ropes.Count - 1; i >= 0; i--) ropes[i].Pull(h, t);
-                foreach (var m in weights) { m.Went += m.V * h; m.Turned += m.W * h; }
+                foreach (var m in weights)
+                {
+                    if (m.IsJunction)
+                    {
+                        double fast = m.V.Length;
+                        if (fast > 60) m.V *= 60 / fast;
+                    }
+                    m.Went += m.V * h;
+                    m.Turned += m.W * h;
+                    if (m.IsJunction)
+                    {
+                        V3 q = m.Origin + m.Went;
+                        V3 v = m.V;
+                        bool hit = false;
+                        if (m.Walls is { Count: > 0 } && Keep(m.Walls, ref q, ref v)) hit = true;
+                        for (int ri = 0; ri < ropes.Count; ri++)
+                        {
+                            var hs = ropes[ri].Hulls;
+                            for (int hi = 0; hi < hs.Count; hi++)
+                            {
+                                var ship = hs[hi];
+                                if (ship?.Solids == null) continue;
+                                if ((q - ship.Middle - ship.On.Went).Length > ship.Reach + 1.0) continue;
+                                V3 at = ship.In(q), go = ship.Into(v - ship.V(q));
+                                m.HullWalls ??= new List<RopeWall>(16);
+                                m.HullWalls.Clear();
+                                var hpad = new V3(0.5, 0.5, 0.5);
+                                ship.Solids(at - hpad, at + hpad, m.HullWalls);
+                                if (Keep(m.HullWalls, ref at, ref go)) { q = ship.Out(at); v = ship.V(q) + ship.Back(go); hit = true; }
+                            }
+                        }
+                        if (hit) { m.Went = q - m.Origin; m.V = v; }
+                    }
+                }
                 foreach (var r in ropes) r.Move(h, t);
             }
             foreach (var r in ropes) r.End(dt);

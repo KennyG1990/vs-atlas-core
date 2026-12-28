@@ -100,13 +100,13 @@ namespace AtlasCore.Physics
 
         // ------------------------------------------------------------ for the savegame and for other players
 
-        internal static AtlasRopeEndDto Pack(RopeEnd e) => new() { Tie = (int)e.Tie, BodyId = e.Tie == RopeTie.Body ? e.BodyId.ToString("N") : null, EntityId = e.EntityId, X = e.At.X, Y = e.At.Y, Z = e.At.Z, Cell = e.Cell == null ? null : new[] { e.Cell.X, e.Cell.Y, e.Cell.Z }, Facing = e.Facing, ClothId = e.Tie == RopeTie.Cloth ? e.ClothId.ToString("N") : null, Corner = e.Corner };
+        internal static AtlasRopeEndDto Pack(RopeEnd e) => new() { Tie = (int)e.Tie, BodyId = e.Tie == RopeTie.Body ? e.BodyId.ToString("N") : null, EntityId = e.EntityId, X = e.At.X, Y = e.At.Y, Z = e.At.Z, Cell = e.Cell == null ? null : new[] { e.Cell.X, e.Cell.Y, e.Cell.Z }, Facing = e.Facing, ClothId = e.Tie == RopeTie.Cloth ? e.ClothId.ToString("N") : null, Corner = e.Corner, HookRopeId = e.Tie == RopeTie.Hook ? e.HookRopeId.ToString("N") : null, HookEndB = e.HookEndB };
         internal static RopeEnd Unpack(AtlasRopeEndDto d) { var e = Read(d); e.Facing = d?.Facing ?? 0; return e; }
         static RopeEnd Read(AtlasRopeEndDto d)
         {
             if (d == null) return RopeEnd.Loose();
             var at = new Vec3d(d.X, d.Y, d.Z); var cell = d.Cell is { Length: 3 } c ? new BlockPos(c[0], c[1], c[2], 0) : null;
-            return (RopeTie)d.Tie switch { RopeTie.World => RopeEnd.ToWorld(at, cell), RopeTie.Body when Guid.TryParse(d.BodyId, out var id) => RopeEnd.ToBody(id, at, cell), RopeTie.Hand => RopeEnd.InHand(d.EntityId), RopeTie.Cloth when Guid.TryParse(d.ClothId, out var cid) => RopeEnd.ToCloth(cid, d.Corner), _ => RopeEnd.Loose() };
+            return (RopeTie)d.Tie switch { RopeTie.World => RopeEnd.ToWorld(at, cell), RopeTie.Body when Guid.TryParse(d.BodyId, out var id) => RopeEnd.ToBody(id, at, cell), RopeTie.Hand => RopeEnd.InHand(d.EntityId), RopeTie.Cloth when Guid.TryParse(d.ClothId, out var cid) => RopeEnd.ToCloth(cid, d.Corner), RopeTie.Hook when Guid.TryParse(d.HookRopeId, out var hid) => RopeEnd.ToHook(hid, d.HookEndB), _ => RopeEnd.Loose() };
         }
 
         public AtlasRopeShapeDto Shape()

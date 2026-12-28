@@ -196,6 +196,65 @@ namespace AtlasCore.Physics
             body.Drag = Rope.Of(turn.Out(force));
             body.AddAmbientForce(body.Drag);
             body.AccumulatedTorque.Add(Rope.Of(turn.Out(torque)));
+            BluffSway(body, dt);
+        }
+
+        /// <summary>
+        /// Den Hartog / bluff-body aeroelastic galloping for airborne large, light underslung crates above critical airspeed
+        /// (UK CAA CAP 426: light bluff loads become laterally unstable past a critical drag-to-weight ratio, and calm down once slowed by 10%).
+        /// Uses van der Pol negative lateral damping along the pendulum's own natural frequency, strictly zero below threshold
+        /// and strictly zero for ships, balloons, curved hulls, heavy compact blocks, or grounded/waterborne bodies.
+        /// </summary>
+        static void BluffSway(SubGridBody body, double dt)
+        {
+            if (!body.Slung || body.Grounded || body.SubmergedBlocks > 0 || body.IsAnchored || body.Bags.Count > 0 || body.Map.Hull != null || body.Tags.ContainsKey("horizonshulls.bow"))
+            {
+                body.SwayFlow = default;
+                return;
+            }
+            if (body.BlockCount < 2 || body.BlockCount > 128 || body.Mass <= 0) return;
+            var rel = Rope.Of(body.LinearVelocity) - Rope.Of(body.Wind);
+            var hRel = new V3(rel.X, 0, rel.Z);
+            // Low-pass steady airflow vector so the lateral axis stays orthogonal to the mean wind/flight path as the crate swings.
+            if (body.SwayFlow.Dot(body.SwayFlow) < 1e-4) body.SwayFlow = hRel;
+            else body.SwayFlow += (hRel - body.SwayFlow) * System.Math.Min(1.0, dt * 0.45);
+            double uFlow = body.SwayFlow.Length;
+            if (uFlow < 2.0) return;
+
+            double sx = System.Math.Max(0.5, body.LocalMax.X - body.LocalMin.X);
+            double sy = System.Math.Max(0.5, body.LocalMax.Y - body.LocalMin.Y);
+            double sz = System.Math.Max(0.5, body.LocalMax.Z - body.LocalMin.Z);
+            double width = System.Math.Max(sx, sz);
+            double area = width * sy;
+            double q = 0.5 * body.AirDensity * uFlow * uFlow;
+            double dRef = q * 0.55 * area;
+            double weight = body.Mass * G;
+            const double ratioCrit = 0.165;
+            double ratio = dRef / System.Math.Max(1.0, weight);
+            double invU = 1.0 / uFlow;
+            double latX = -body.SwayFlow.Z * invU, latZ = body.SwayFlow.X * invU;
+            double vLat = rel.X * latX + rel.Z * latZ;
+
+            if (ratio <= ratioCrit)
+            {
+                // Below critical airspeed: real crossflow aerodynamic damping -(D_x / U) * v_lat that decoupled face-normal drag misses.
+                double fDamp = System.Math.Clamp(-0.55 * body.AirDensity * 0.55 * area * uFlow * vLat, -0.35 * weight, 0.35 * weight);
+                if (System.Math.Abs(fDamp) > 1e-4) body.AddAmbientForce(new Vec3d(latX * fDamp, 0, latZ * fDamp));
+                return;
+            }
+
+            double excess = System.Math.Clamp((ratio - ratioCrit) / 0.005, 0.0, 1.0);
+            double vLim = System.Math.Min(4.5, 0.30 * uFlow);
+            double drive = vLat / System.Math.Max(0.4, vLim);
+            double gain = 0.60 * excess * q * area;
+
+            body.SwayPhase += 2.0 * System.Math.PI * 0.16 * dt;
+            if (body.SwayPhase > 1e6) body.SwayPhase -= 1e6;
+
+            double fLat = System.Math.Clamp(gain * (drive * (1.0 - drive * drive) * 2.4 + 0.10 * System.Math.Sin(body.SwayPhase)), -0.45 * weight, 0.45 * weight);
+            body.AddAmbientForce(new Vec3d(latX * fLat, 0, latZ * fLat));
+            double tYaw = System.Math.Clamp(0.08 * fLat * width, -0.25 * weight * width, 0.25 * weight * width);
+            body.AccumulatedTorque.Add(0, tYaw, 0);
         }
 
         /// <summary>The same sums for something that is all in the air, several panels at once.</summary>
