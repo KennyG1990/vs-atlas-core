@@ -13,10 +13,13 @@ namespace AtlasCore.Physics
     internal static class GroundContacts
     {
         const double Friction = 0.5;
+        const double RollFriction = 0.03;
+        const double BrakeFriction = 0.55;
+        const double LateralTireGrip = 0.70;
         /// <summary>A tree digs its twigs into the ground, and stays on a slope where a smooth hull would slide.</summary>
         const double Twigs = 0.65;
         internal static System.Action<string> Trace;
-        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; }
+        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; public byte RollAxis; }
 
         /// <summary>A body as the sums need it: how it moves, and how it gives way when it is pushed.</summary>
         sealed class Moving
@@ -51,9 +54,10 @@ namespace AtlasCore.Physics
                 if (near != null) foreach (var o in near) if (o.Map.Near(o.Turn.In(at + mid - Rope.Of(o.Position)) + Rope.Of(o.LocalCenterOfMass), o.Turn.RoomIn(room + new V3(far + .7, far + .7, far + .7)))) (by ??= new()).Add(o);
                 if (!ground && by == null) continue;
                 int footStep = body.Simple && map.Feet.Length > 32 ? System.Math.Max(1, map.Feet.Length / 32) : 1;
+                var footRoll = map.FootRoll;
                 for (int i = chunk.Feet; i < chunk.FeetEnd && !over; i += footStep)
                 {
-                    var f = map.Feet[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r;
+                    var f = map.Feet[i]; byte fRoll = footRoll != null ? footRoll[i] : (byte)0; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r;
                     // Look a little inwards, so that a hull lying along a wall does not stand on the wall.
                     double qx = p.X - System.Math.Sign(r.X) * .1, qz = p.Z - System.Math.Sign(r.Z) * .1;
                     if (ground)
@@ -71,7 +75,7 @@ namespace AtlasCore.Physics
                                         top = System.Math.Max(top, y + x.Y2);
                             if (top == was) break;
                         }
-                        if (top - p.Y > -.02 && top - p.Y < 1.35) (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y });
+                        if (top - p.Y > -.02 && top - p.Y < 1.35) (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, RollAxis = fRoll });
                     }
                     if (by == null) continue;
                     foreach (var o in by)
@@ -84,7 +88,7 @@ namespace AtlasCore.Physics
                         {
                             double d = cy + x.Y2 - l.Y;
                             if (l.X - cx < x.X1 || l.X - cx > x.X2 || l.Z - cz < x.Z1 || l.Z - cz > x.Z2 || d < -.02 || d > .6) continue;
-                            (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = o.Turn.Out(0, 1, 0), Depth = d, On = o });
+                            (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = o.Turn.Out(0, 1, 0), Depth = d, On = o, RollAxis = fRoll });
                         }
                     }
                 }
@@ -169,6 +173,9 @@ namespace AtlasCore.Physics
                 if (others[i] is { Fixed: false } o) { h.Kn += o.Gives(h.Ro, h.N); h.Kt += o.Gives(h.Ro, side); }
             }
             double rough = body.Grip > 0 ? body.Grip : brushes ? Twigs : Friction;
+            bool hasRoll = map.FootRoll != null && !over;
+            V3 rollX = hasRoll ? turn.Out(1, 0, 0) : default, rollZ = hasRoll ? turn.Out(0, 0, 1) : default;
+            double muRoll = hasRoll && (body.IsAnchored || body.GetSignal("brake") > 0.5) ? BrakeFriction : RollFriction;
             int rounds = body.Simple && body.Grip <= 0 ? 4 : 10;
             for (int round = 0; round < rounds; round++)
                 for (int i = 0; i < c.Length; i++)
@@ -182,8 +189,33 @@ namespace AtlasCore.Physics
                     h.Push = push;
                     slip = me.At(h.R); if (o != null) slip -= o.At(h.Ro); var t = slip - h.N * slip.Dot(h.N);
                     var rub = h.Rub - t * (1 / h.Kt);
-                    double len = rub.Length, most = rough * h.Push;
-                    if (len > most) rub = most <= 0 ? default : rub * (most / len);
+                    if (hasRoll && h.RollAxis != 0 && body.Grip <= 0)
+                    {
+                        var rawAxis = h.RollAxis == 1 ? rollX : rollZ;
+                        var dir = rawAxis - h.N * rawAxis.Dot(h.N);
+                        double dLen = dir.Length;
+                        if (dLen > 0.1)
+                        {
+                            dir *= 1.0 / dLen;
+                            double along = rub.Dot(dir);
+                            var lat = rub - dir * along;
+                            double maxAlong = muRoll * h.Push;
+                            if (System.Math.Abs(along) > maxAlong) along = maxAlong <= 0 ? 0 : System.Math.Sign(along) * maxAlong;
+                            double latLen = lat.Length, maxLat = LateralTireGrip * h.Push;
+                            if (latLen > maxLat) lat = maxLat <= 0 ? default : lat * (maxLat / latLen);
+                            rub = dir * along + lat;
+                        }
+                        else
+                        {
+                            double len = rub.Length, most = rough * h.Push;
+                            if (len > most) rub = most <= 0 ? default : rub * (most / len);
+                        }
+                    }
+                    else
+                    {
+                        double len = rub.Length, most = rough * h.Push;
+                        if (len > most) rub = most <= 0 ? default : rub * (most / len);
+                    }
                     j = rub - h.Rub; me.Kick(h.R, j); if (o is { Fixed: false }) o.Kick(h.Ro, j * -1);
                     h.Rub = rub;
                 }

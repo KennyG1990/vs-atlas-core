@@ -59,6 +59,17 @@ namespace AtlasCore.Physics
         /// <summary>By how much its own wake turns the air down before it, in radians, for the lift it has.</summary>
         public double Downwash(double lift) => lift / (Math.PI * .85 * Math.Max(.3, Slender));
 
+        const double DefaultFlapTau = 0.6408200069873501; // exact (Acos(0.44) + 2*Sqrt(0.2016)) / PI for E = 0.28
+
+        /// <summary>Glauert plain-flap effectiveness tau(E) for trailing-edge chord fraction E in (0, 1].</summary>
+        public static double FlapEffectiveness(double flapFrac)
+        {
+            if (!double.IsFinite(flapFrac) || flapFrac == 0.28) return DefaultFlapTau;
+            double e = Math.Clamp(flapFrac, 0.05, 1.0);
+            if (e >= 0.999) return 1.0;
+            return (Math.Acos(1.0 - 2.0 * e) + 2.0 * Math.Sqrt(e * (1.0 - e))) / Math.PI;
+        }
+
         /// <summary>
         /// What the air does to a strip, in newtons ahead and up, and how much it lifts for its size. The hull has to leave its blocks out of its own drag, or they would count twice.
         /// </summary>
@@ -66,13 +77,113 @@ namespace AtlasCore.Physics
         /// <param name="up">And up.</param>
         /// <param name="wash">See Downwash.</param>
         public static (double Ahead, double Up, double Lift) Push(in Strip s, double ahead, double up, double wash, double density)
+            => PushPrepared(in s, ahead, up, wash, density, 0, 0, 0);
+
+        /// <summary>
+        /// What the air or water does to a strip with a hinged trailing-edge control surface deflected by <paramref name="deflect"/> radians
+        /// (positive = trailing edge deflected opposite to lift direction, increasing positive lift).
+        /// </summary>
+        public static (double Ahead, double Up, double Lift) Push(in Strip s, double ahead, double up, double wash, double density, double deflect, double flapFrac = 0.28)
         {
-            double fast = ahead * ahead + up * up; if (fast < .01) return (0, 0, 0); bool back = ahead < 0; var shape = back ? s.Back : s.Fore; double u = Math.Abs(ahead), flow = Math.Atan2(up, u), angle = shape.Pitch - flow; var (cl, cd) = shape.At(angle - wash);
+            if (deflect == 0 || !double.IsFinite(deflect))
+                return PushPrepared(in s, ahead, up, wash, density, 0, 0, 0);
+            PrepareDeflection(deflect, flapFrac, out double angleShift, out double clShift, out double extraCd);
+            return PushPrepared(in s, ahead, up, wash, density, angleShift, clShift, extraCd);
+        }
+
+        /// <summary>Precomputes per-wing Glauert deflection constants once per wing rather than per strip.</summary>
+        public static void PrepareDeflection(double deflect, double flapFrac, out double angleShift, out double clShift, out double extraCd)
+        {
+            if (deflect == 0 || !double.IsFinite(deflect)) { angleShift = clShift = extraCd = 0; return; }
+            double d = Math.Clamp(deflect, -0.5236, 0.5236);
+            angleShift = FlapEffectiveness(flapFrac) * d;
+            clShift = 0.45 * Math.Sin(d);
+            double ad = Math.Abs(d);
+            extraCd = 0.018 * d * d + (ad > 0.22 ? 0.09 * (ad - 0.22) * (ad - 0.22) : 0);
+        }
+
+        /// <summary>Fast inner strip evaluator using constants precomputed once per wing via <see cref="PrepareDeflection"/>.</summary>
+        public static (double Ahead, double Up, double Lift) PushPrepared(in Strip s, double ahead, double up, double wash, double density, double angleShift, double clShift, double extraCd)
+        {
+            double fast = ahead * ahead + up * up; if (fast < .01) return (0, 0, 0);
+            bool back = ahead < 0; var shape = back ? s.Back : s.Fore;
+            double u = Math.Abs(ahead), flow = Math.Atan2(up, u), angle = shape.Pitch - flow;
+            double aShift = back ? -angleShift : angleShift;
+            double cShift = back ? -clShift : clShift;
+            var (cl, cd) = shape.At(angle - wash + aShift, cShift);
+            cd += extraCd;
             // The air comes a little from above, so the lift leans back by as much: that is the drag that lift costs.
-            double v = Math.Sqrt(fast), more = cd + cl * wash, q = .5 * density * v * s.Area; double x = q * (-cl * up - more * u), y = q * (cl * u - more * up); return (back ? -x : x, y, cl);
+            double v = Math.Sqrt(fast), more = Math.Max(0.002, cd + cl * wash), q = .5 * density * v * s.Area;
+            double x = q * (-cl * up - more * u), y = q * (cl * u - more * up);
+            return (back ? -x : x, y, cl);
+        }
+
+        /// <summary>Compact per-wing aerodynamic state for allocation-free mutual interference (tailplane downwash &amp; biplane shading).</summary>
+        public readonly record struct WingNode(
+            double X, double Y, double Z,
+            double AheadX, double AheadY, double AheadZ,
+            double UpX, double UpY, double UpZ,
+            double OutX, double OutY, double OutZ,
+            double Span, double Area, double MeanCl);
+
+        /// <summary>
+        /// Computes mutual aerodynamic downwash/interference (radians) between all wings, tailplanes, biplanes, or parallel fins on the same craft.
+        /// Downstream surfaces feel horseshoe-vortex wake downwash decaying with vertical offset; vertically stacked biplanes feel Prandtl's mutual interference factor.
+        /// Coplanar left/right wing halves are never double-counted.
+        /// </summary>
+        public static void ComputeMutualWash(ReadOnlySpan<WingNode> nodes, Span<double> extraWash)
+        {
+            int n = Math.Min(nodes.Length, extraWash.Length);
+            for (int i = 0; i < n; i++) extraWash[i] = 0;
+            if (n < 2) return;
+            for (int i = 0; i < n; i++)
+            {
+                ref readonly var a = ref nodes[i];
+                if (!double.IsFinite(a.MeanCl) || Math.Abs(a.MeanCl) < 1e-4 || a.Span < 0.25 || a.Area < 0.05) continue;
+                double arA = Math.Max(0.3, 2.0 * a.Span * a.Span / a.Area);
+                double eps0 = a.MeanCl / (Math.PI * 0.85 * arA);
+                double chordA = Math.Max(0.5, a.Area / a.Span);
+                double halfA = 0.5 * a.Span;
+                double wakeH = Math.Max(1.2, 0.28 * a.Span);
+                for (int j = 0; j < n; j++)
+                {
+                    if (i == j) continue;
+                    ref readonly var b = ref nodes[j];
+                    if (b.Span < 0.25) continue;
+                    double align = a.UpX * b.UpX + a.UpY * b.UpY + a.UpZ * b.UpZ;
+                    if (align <= 0.25) continue;
+                    double rx = b.X - a.X, ry = b.Y - a.Y, rz = b.Z - a.Z;
+                    double dx = -(rx * a.AheadX + ry * a.AheadY + rz * a.AheadZ); // positive when b is aft of a
+                    double dy = Math.Abs(rx * a.UpX + ry * a.UpY + rz * a.UpZ);
+                    double dz = Math.Abs(rx * a.OutX + ry * a.OutY + rz * a.OutZ);
+                    double halfB = 0.5 * b.Span;
+                    double overlapLen = Math.Clamp(halfA + halfB - dz, 0, Math.Min(a.Span, b.Span));
+                    if (overlapLen <= 0.05) continue;
+                    double overlap = overlapLen / Math.Max(0.25, b.Span);
+                    if (dx > 0.5)
+                    {
+                        // Downstream horseshoe-vortex wake (e.g. main wing -> horizontal tailplane or tandem wing).
+                        double trefftz = 1.0 + dx / Math.Sqrt(dx * dx + 0.16 * a.Span * a.Span);
+                        double vert = Math.Exp(-(dy * dy) / (wakeH * wakeH));
+                        double rangeDecay = 1.0 / (1.0 + 0.015 * Math.Max(0, dx - 2.0 * a.Span));
+                        extraWash[j] += eps0 * 0.65 * trefftz * vert * rangeDecay * overlap * align;
+                    }
+                    else if (Math.Abs(dx) <= 1.2 * chordA && dy > 0.25)
+                    {
+                        // Vertically stacked biplane / multiplane mutual interference (Prandtl sigma factor).
+                        double gapRatio = dy / Math.Max(1.0, 2.0 * Math.Max(a.Span, b.Span));
+                        double sigma = Math.Clamp((1.0 - 0.66 * gapRatio) / (1.055 + 3.7 * gapRatio), 0.0, 0.65);
+                        extraWash[j] += eps0 * sigma * overlap * align;
+                    }
+                }
+            }
+            for (int i = 0; i < n; i++) extraWash[i] = Math.Clamp(extraWash[i], -0.35, 0.35);
         }
 
         /// <summary>What it carries, in newtons, flying level at this speed with its strips as they are set, or with the nose of the ship raised by so much more, in radians.</summary>
-        public (double Lift, double Drag) Level(double speed, double density, double nose = 0) { double c = Math.Cos(nose), n = Math.Sin(nose), ahead = speed * c, sinks = -speed * n, lift = 0, wash = 0; for (int i = 0; i < 30; i++) { double cl = 0; foreach (var s in Strips) cl += Push(s, ahead, sinks, wash, density).Lift * s.Area; lift = cl / Math.Max(1e-6, Area); wash += .5 * (Downwash(lift) - wash); } double up = 0, on = 0; foreach (var s in Strips) { var (a, u, _) = Push(s, ahead, sinks, wash, density); up += u * c - a * n; on += a * c + u * n; } return (up, -on); }
+        public (double Lift, double Drag) Level(double speed, double density, double nose = 0) => Level(speed, density, nose, 0, 0.28);
+
+        /// <summary>Level lift and drag (newtons) with optional trailing-edge control surface deflection (radians).</summary>
+        public (double Lift, double Drag) Level(double speed, double density, double nose, double deflect, double flapFrac = 0.28) { double c = Math.Cos(nose), n = Math.Sin(nose), ahead = speed * c, sinks = -speed * n, lift = 0, wash = 0; for (int i = 0; i < 30; i++) { double cl = 0; foreach (var s in Strips) cl += Push(s, ahead, sinks, wash, density, deflect, flapFrac).Lift * s.Area; lift = cl / Math.Max(1e-6, Area); wash += .5 * (Downwash(lift) - wash); } double up = 0, on = 0; foreach (var s in Strips) { var (a, u, _) = Push(s, ahead, sinks, wash, density, deflect, flapFrac); up += u * c - a * n; on += a * c + u * n; } return (up, -on); }
     }
 }
