@@ -53,11 +53,22 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>Lift and drag at an angle to the chord line, in radians. Past the stall it is a board in the wind.</summary>
-        public (double Lift, double Drag) At(double angle)
+        public (double Lift, double Drag) At(double angle) => At(angle, 0);
+
+        /// <summary>Lift and drag at an angle to the chord line (radians), with optional stall-ceiling shift from a deflected trailing-edge surface.</summary>
+        public (double Lift, double Drag) At(double angle, double clShift)
         {
-            angle = Math.IEEERemainder(angle, 2 * Math.PI); double lift = Slope * (angle - Zero), board = 2 * Math.Sin(angle) * Math.Cos(angle), flat = Smooth + 1.95 * Math.Sin(angle) * Math.Sin(angle), over = Math.Max(lift - Most, Least - lift);
-            double drag = Smooth + .0062 * lift * lift; if (over <= 0) return (lift, drag);
-            double much = Math.Min(1, over / .9); much = much * much * (3 - 2 * much); double top = lift > 0 ? Most : Least; return (top + (board - top) * much, Smooth + .0062 * top * top + (Math.Max(flat, .02) - .0062 * top * top - Smooth) * Math.Max(much, Math.Min(1, over / 1.4)));
+            if (angle < -Math.PI || angle > Math.PI) angle = Math.IEEERemainder(angle, 2 * Math.PI);
+            double lift = Slope * (angle - Zero);
+            double most = Most + (clShift > 0 ? clShift : 0), least = Least + (clShift < 0 ? clShift : 0);
+            double over = Math.Max(lift - most, least - lift);
+            double drag = Smooth + .0062 * lift * lift;
+            if (over <= 0) return (lift, drag);
+            var (sinA, cosA) = Math.SinCos(angle);
+            double board = 2 * sinA * cosA, flat = Smooth + 1.95 * sinA * sinA;
+            double much = Math.Min(1, over / .9); much = much * much * (3 - 2 * much); double top = lift > 0 ? most : least;
+            double topDrag = Smooth + .0062 * top * top;
+            return (top + (board - top) * much, topDrag + (Math.Max(flat, .02) - topDrag) * Math.Max(much, Math.Min(1, over / 1.4)));
         }
     }
 }
