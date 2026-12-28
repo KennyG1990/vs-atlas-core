@@ -56,7 +56,7 @@ namespace AtlasCore.Physics
     /// <summary>A hull that a rope may lie against. Its boxes are given in its own directions, counted from its middle, and what the rope presses on them the ship feels.</summary>
     internal sealed class RopeHull
     {
-        public object Key; public RopeWeight On; public double Reach;
+        public object Key; public RopeWeight On; public double Reach; public bool Grounded;
         public V3 Middle, X, Y, Z;       // where its middle is when the step begins (or its axle), and which way its own directions look
         public Action<V3, V3, List<RopeWall>> Solids;
         public V3 Into(V3 v) { v -= On.Turned.Cross(v); return new V3(v.Dot(X), v.Dot(Y), v.Dot(Z)); }
@@ -103,7 +103,10 @@ namespace AtlasCore.Physics
         public int Pieces => P.Length - 1;
         public double Piece => Length / Pieces;
 
-        public static int PiecesFor(double length, bool straight) => straight ? 1 : System.Math.Clamp((int)System.Math.Ceiling(length / .8), 2, 48);
+        public static int PiecesFor(double length, bool straight, bool coarse = false) =>
+            straight ? 1 : coarse
+                ? System.Math.Clamp((int)System.Math.Ceiling(length / 1.8), 2, 20)
+                : System.Math.Clamp((int)System.Math.Ceiling(length / .8), 2, 48);
 
         public void Lay(V3[] points)
         {
@@ -116,10 +119,10 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>Another length, paid out or hauled in at the end nearest to the hands. The rope keeps its shape as far as it can.</summary>
-        public void Resize(double length)
+        public void Resize(double length, bool coarse = false)
         {
             length = System.Math.Max(.5, length);
-            int n = PiecesFor(length, Straight);
+            int n = PiecesFor(length, Straight, coarse);
             double old = Length; Length = length; Asleep = false; Rest = 0;
             if (n == Pieces) return;
             var (p, v, load) = (P, V, Load);
@@ -190,7 +193,9 @@ namespace AtlasCore.Physics
                 const double room = .3;
                 double gone = System.Math.Max((P[i] - seen[i]).Length + V[i].Length * dt, (P[i + 1] - seen[i + 1]).Length + V[i + 1].Length * dt);
                 if (walls[i] != null && gone < room && (age[i] -= dt) > 0) continue;
-                (walls[i] ??= new List<RopeWall>()).Clear(); age[i] = .5 + i % 7 * .05;
+                (walls[i] ??= new List<RopeWall>()).Clear();
+                bool calm = V[i].Dot(V[i]) < .04 && V[i + 1].Dot(V[i + 1]) < .04;
+                age[i] = (calm ? 1.2 : .5) + i % 7 * .05;
                 V3 a = P[i], b = P[i + 1]; if ((a - b).Length > Torn) continue;             // asking for every block along the way would take for ever
                 double far = room + .1 + System.Math.Max(V[i].Length, V[i + 1].Length) * dt;
                 solids(new V3(System.Math.Min(a.X, b.X) - far, System.Math.Min(a.Y, b.Y) - far, System.Math.Min(a.Z, b.Z) - far), new V3(System.Math.Max(a.X, b.X) + far, System.Math.Max(a.Y, b.Y) + far, System.Math.Max(a.Z, b.Z) + far), walls[i]);
@@ -637,11 +642,18 @@ namespace AtlasCore.Physics
                 if (!P[i].Sound || !V[i].Sound) { P[i] = A?.From ?? B?.From ?? (i > 0 ? P[i - 1] : new V3()); V[i] = new V3(); System.Array.Clear(push); System.Array.Clear(Load); }
                 fast = System.Math.Max(fast, V[i].Length); Extra[i] = 0;
             }
-            // At rest is what has not got anywhere for a while. Small tremors do not count.
-            bool moved = fast > .5 || still.Length != P.Length;
+            // At rest is what has not got anywhere for a while. Small tremors do not count. Never sleep while a drum is actively turning or winding.
+            bool drumActive = Turns && (System.Math.Abs(Drum.V) > .01 || Drum.Pull > 0);
+            bool moved = fast > .5 || still.Length != P.Length || drumActive;
             for (int i = 0; i <= Pieces && !moved; i++) moved = (P[i] - still[i]).Length > .06;
-            if (moved) { still = (V3[])P.Clone(); Rest = 0; } else Rest += dt;
-            Asleep = Rest > 1.5;
+            if (moved)
+            {
+                if (still.Length != P.Length) still = new V3[P.Length];
+                System.Array.Copy(P, still, P.Length);
+                Rest = 0;
+            }
+            else Rest += dt;
+            Asleep = Rest > .75;
         }
 
         /// <summary>A break at a piece: this rope keeps the first part, the other one comes back. Either may be too short to be worth keeping.</summary>

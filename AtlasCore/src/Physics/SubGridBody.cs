@@ -42,6 +42,10 @@ namespace AtlasCore.Physics
         internal Carved Carved;
         /// <summary>Leaves: they give way to everything, catch the wind, and weigh next to nothing.</summary>
         internal bool Leafy;
+        /// <summary>Hull bottom shaping profile for ship planking blocks (Curved, Vee, Flat, or None).</summary>
+        public HullProfile Hull;
+        /// <summary>Custom ground friction / fluke grip coefficient (e.g. 4.0 for an iron anchor). 0 uses default.</summary>
+        internal double Grip;
         /// <summary>What an entity bumps into.</summary>
         public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
     }
@@ -71,6 +75,8 @@ namespace AtlasCore.Physics
         public QuaternionD PrevRotationQuat { get; internal set; } = QuaternionD.Identity;
         public AtlasQuatD Rotation => RotationQuat.ToApi();
 
+        /// <summary>Accumulated skipped step time (seconds) for distant high-flying ships stepped at 20 Hz instead of 40 Hz.</summary>
+        internal double SkippedDt;
         public Vec3d LinearVelocity { get; set; } = new();
         public Vec3d AngularVelocity { get; set; } = new();
         public double Mass { get; private set; } = 1000.0;
@@ -94,7 +100,8 @@ namespace AtlasCore.Physics
         public double BoundingRadius { get; private set; } = 1.5;
 
         public bool IsSleeping { get; internal set; }
-        public bool IsAnchored { get; set; }
+        bool isAnchored;
+        public bool IsAnchored { get => isAnchored; set { isAnchored = value; if (value) SkippedDt = 0.0; } }
         public double LowMotionTimer { get; internal set; }
         Vec3d stayedAt, stayedTo, stayedUp; double stayed;
         /// <summary>For a second and a half it has been in the same place but for a hand's breadth, whatever its speed says: it only trembles between the points that it rests on.</summary>
@@ -122,6 +129,8 @@ namespace AtlasCore.Physics
         public double SubmergedBlocks { get; internal set; }
         /// <summary>It rested on solid ground or on another body at the end of the last step.</summary>
         internal bool Grounded { get; set; }
+        /// <summary>It rested specifically on world terrain (not only on another moving body) at the end of the last step.</summary>
+        internal bool GroundedOnWorld { get; set; }
         public bool OnGround => Grounded;
         /// <summary>The line in the world it turns about, if it hangs on one. Then it can do nothing else.</summary>
         internal Axle Axle { get; set; }
@@ -131,7 +140,7 @@ namespace AtlasCore.Physics
 
         HullMap map; long mapVersion = -1; System.Threading.Tasks.Task<HullMap> making; long makingVersion;
         /// <summary>A ship with more blocks than this has its map drawn beside the game.</summary>
-        const int Large = 1500;
+        internal const int Large = 1500;
         /// <summary>
         /// What its shape means for air and water. Drawn anew only when a block changes. For a large ship that takes a while, so it is done beside the game,
         /// and for the tick or two until it is ready the ship flies by the map from before that block: its weight counts at once.
@@ -143,40 +152,85 @@ namespace AtlasCore.Physics
                 lock (gate)
                 {
                     if (map != null && mapVersion == MeshVersion) return map;
-                    if (map == null && making != null) { try { making.Wait(); } catch { } if (making.IsCompletedSuccessfully) (map, mapVersion) = (making.Result, makingVersion); making = null; if (mapVersion == MeshVersion && savedCelsius == null) return map; }
-                    if (map != null && savedCelsius == null && voxels.Count > Large)
+                    if (map == null && making != null) { try { making.Wait(); } catch { } if (making.IsCompletedSuccessfully) { ApplySavedLocked(making.Result); (map, mapVersion) = (making.Result, makingVersion); } making = null; if (mapVersion == MeshVersion && savedCelsius == null && savedBasinWater == null) return map; }
+                    bool simple = Simple;
+                    if (map != null && savedCelsius == null && savedBasinWater == null && voxels.Count > Large)
                     {
-                        if (making == null) { var cells = ShapeLocked(); makingVersion = MeshVersion; making = System.Threading.Tasks.Task.Run(() => HullMap.Build(cells)); return map; }
+                        if (making == null) { var cells = ShapeLocked(); makingVersion = MeshVersion; making = System.Threading.Tasks.Task.Run(() => HullMap.Build(cells, simple)); return map; }
                         if (!making.IsCompleted) return map;
-                        var made = making.IsCompletedSuccessfully ? making.Result : HullMap.Build(ShapeLocked());
+                        var made = making.IsCompletedSuccessfully ? making.Result : HullMap.Build(ShapeLocked(), simple);
                         if (!making.IsCompletedSuccessfully) makingVersion = MeshVersion;
                         making = null; made.Inherit(map); (map, mapVersion) = (made, makingVersion);
                         return map;
                     }
-                    var next = HullMap.Build(ShapeLocked()); next.Inherit(map); map = next;
-                    if (savedCelsius != null) for (int i = 0; i < System.Math.Min(savedCelsius.Length, map.Bags.Count); i++) map.Bags[i].Celsius = savedCelsius[i];
-                    savedCelsius = null;
+                    var next = HullMap.Build(ShapeLocked(), simple); next.Inherit(map); ApplySavedLocked(next); map = next;
                     mapVersion = MeshVersion;
                     return map;
                 }
             }
         }
+        /// <summary>
+        /// Non-blocking client/render-thread lookup for <see cref="Map"/>. When the body is large and its map is not ready yet,
+        /// kicks off background <see cref="HullMap.Build"/> and returns false without stalling the frame.
+        /// </summary>
+        public bool TryGetMap(out HullMap ready)
+        {
+            lock (gate)
+            {
+                if (map != null && mapVersion == MeshVersion) { ready = map; return true; }
+                if (making != null)
+                {
+                    if (!making.IsCompleted) { ready = map; return false; }
+                    if (making.IsCompletedSuccessfully)
+                    {
+                        var made = making.Result;
+                        if (map != null) made.Inherit(map);
+                        ApplySavedLocked(made);
+                        (map, mapVersion) = (made, makingVersion);
+                    }
+                    making = null;
+                    if (map != null && mapVersion == MeshVersion) { ready = map; return true; }
+                }
+                bool simple = Simple;
+                if (voxels.Count > 400)
+                {
+                    var cells = ShapeLocked();
+                    makingVersion = MeshVersion;
+                    making = System.Threading.Tasks.Task.Run(() => HullMap.Build(cells, simple));
+                    ready = map;
+                    return false;
+                }
+                var next = HullMap.Build(ShapeLocked(), simple);
+                if (map != null) next.Inherit(map);
+                ApplySavedLocked(next);
+                map = next;
+                mapVersion = MeshVersion;
+                ready = map;
+                return true;
+            }
+        }
+        void ApplySavedLocked(HullMap m)
+        {
+            if (savedCelsius != null) { for (int i = 0; i < System.Math.Min(savedCelsius.Length, m.Bags.Count); i++) m.Bags[i].Celsius = savedCelsius[i]; savedCelsius = null; }
+            if (savedBasinWater != null) { for (int i = 0; i < System.Math.Min(savedBasinWater.Length, m.Basins.Count); i++) m.Basins[i].Water = savedBasinWater[i]; savedBasinWater = null; }
+        }
         /// <summary>Its map has been needed before: there may be heat in its bags or water in its hull.</summary>
         internal bool Drawn { get { lock (gate) return map != null; } }
         /// <summary>Has its first map drawn beside the game, while the rest of the launch goes on.</summary>
-        internal void Draw() { lock (gate) { if (map != null || making != null) return; var cells = ShapeLocked(); makingVersion = MeshVersion; making = System.Threading.Tasks.Task.Run(() => HullMap.Build(cells)); } }
+        internal void Draw() { lock (gate) { if (map != null || making != null) return; var cells = ShapeLocked(); bool simple = Simple; makingVersion = MeshVersion; making = System.Threading.Tasks.Task.Run(() => HullMap.Build(cells, simple)); } }
         HullMap.Cell[] ShapeLocked()
         {
             var all = new HullMap.Cell[voxels.Count]; int k = 0;
-            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy);
+            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy, c.Hull);
             return all;
         }
         HashSet<(int X, int Y, int Z)> ownWind = new();
         public void SetOwnWind(IReadOnlyCollection<(int X, int Y, int Z)> cells) { lock (gate) { if (ownWind.SetEquals(cells)) return; ownWind = new(cells); MeshVersion++; } }
         /// <summary>The way it lies, as nine numbers.</summary>
         internal M3 Turn => new(RotationQuat);
-        double[] savedCelsius;
+        double[] savedCelsius, savedBasinWater;
         internal double[] BagCelsius { get => Map.Bags.ConvertAll(b => b.Celsius).ToArray(); set => savedCelsius = value; }
+        internal double[] BasinWater { get => Map.Basins.ConvertAll(b => b.Water).ToArray(); set => savedBasinWater = value; }
         public IReadOnlyList<IGasBag> Bags => Map.Bags;
         public double AirDensity { get; internal set; } = Air.Density(15, 0);
         public double OutsideCelsius { get; internal set; } = 15;
@@ -241,6 +295,15 @@ namespace AtlasCore.Physics
         public IReadOnlyDictionary<string, string> Tags => tags;
         /// <summary>The leaves of trees do not hold it up: it goes through them.</summary>
         internal bool Brushes { get; private set; }
+        /// <summary>Rubble / collapsing building piece: skips boat-basin hull flood-fills and settles quickly at rest.</summary>
+        internal bool Simple { get; private set; }
+        /// <summary>Loose small weight (iron ring load or anchor): auto-settles back into world blocks once resting quietly.</summary>
+        internal bool Loose { get; private set; }
+        /// <summary>Seconds this loose weight has rested quietly on world ground without strong rope pull.</summary>
+        internal double LooseQuiet;
+        double cellGrip, tagGrip;
+        /// <summary>Custom ground friction / fluke grip (&gt; 0 overrides default Friction in GroundContacts). Cell-level atlasGrip only applies to loose weights so stowed anchors never alter a parent ship's hull friction.</summary>
+        internal double Grip => Loose ? System.Math.Max(cellGrip, tagGrip) : tagGrip;
 
         public int BlockCount { get { lock (gate) return voxels.Count; } }
 
@@ -255,7 +318,7 @@ namespace AtlasCore.Physics
 
         internal void AttachWorld(IWorldAccessor worldAccessor)
         {
-            if (worldAccessor == null) return;
+            if (worldAccessor == null || ReferenceEquals(world, worldAccessor)) return;
             world = worldAccessor;
             bool changed = false;
             lock (gate)
@@ -291,8 +354,18 @@ namespace AtlasCore.Physics
             cell.Carved = null; if (!cell.Tight && cell.Boxes.Length > 0 && Carved.Counts(b)) { if (fill > .9995) cell.Tight = true; else cell.Carved = Carved.Of(System.Array.FindAll(cell.Boxes, x => x != null)); }
             cell.CellMassKg = cell.Weighed ?? Weights.Of(b, cell.Boxes);
             cell.Wet = at?["atlasLeaky"].AsBool(false) == true ? System.Math.Min(cell.Fill, cell.CellMassKg / Matter.Density(b)) : cell.Fill;
+            cell.Hull = HullShape.ProfileOf(b);
+            cell.Grip = at?["atlasGrip"].AsDouble(0) ?? 0;
             if (cell.Leafy = b.BlockMaterial == EnumBlockMaterial.Leaves) (cell.Boxes, cell.Wet, cell.Fill) = (System.Array.Empty<Cuboidf>(), .03, whole ? 1 : .15);
             return idChanged;
+        }
+
+        void RefreshTagFlagsLocked()
+        {
+            Brushes = tags.ContainsKey("atlasBrushes");
+            Simple = tags.ContainsKey("atlasSimple");
+            Loose = tags.ContainsKey("atlasLoose");
+            tagGrip = tags.TryGetValue("atlasGrip", out var gs) && double.TryParse(gs, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var gv) && double.IsFinite(gv) && gv > 0 ? gv : 0;
         }
 
         public void SetTag(string key, string value)
@@ -302,7 +375,7 @@ namespace AtlasCore.Physics
             {
                 if (value == null) tags.Remove(key);
                 else tags[key] = value;
-                Brushes = tags.ContainsKey("atlasBrushes");
+                RefreshTagFlagsLocked();
             }
             Version++;
         }
@@ -310,7 +383,7 @@ namespace AtlasCore.Physics
         /// <summary>Client: what the server says its tags are.</summary>
         internal void TakeTags(IEnumerable<KeyValuePair<string, string>> all)
         {
-            lock (gate) { tags.Clear(); foreach (var (k, v) in all) tags[k] = v; Brushes = tags.ContainsKey("atlasBrushes"); }
+            lock (gate) { tags.Clear(); foreach (var (k, v) in all) tags[k] = v; RefreshTagFlagsLocked(); }
         }
 
         public string GetBlockCode(int lx, int ly, int lz)
@@ -329,7 +402,7 @@ namespace AtlasCore.Physics
                     BlockCode = c.BlockCode,
                     ResolvedBlockId = c.ResolvedBlockId,
                     BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
-                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Boxes = c.Boxes
+                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, Boxes = c.Boxes
                 };
                 return true;
             }
@@ -362,7 +435,7 @@ namespace AtlasCore.Physics
                         BlockCode = c.BlockCode,
                         ResolvedBlockId = c.ResolvedBlockId,
                         BlockEntityNbt = Live?.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt?.Clone() as byte[],
-                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Boxes = c.Boxes
+                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, Boxes = c.Boxes
                     });
                 }
                 return list;
@@ -529,7 +602,13 @@ namespace AtlasCore.Physics
                 if (!voxels.TryGetValue((lx, ly, lz), out var cell)) return false;
                 cell.BlockEntityNbt = nbt?.Clone() as byte[];
             }
-            if (Live != null) return Live.SetData(lx, ly, lz, nbt);
+            if (Live != null)
+            {
+                if (!Live.SetData(lx, ly, lz, nbt)) return false;
+                Version++;
+                Wake();
+                return true;
+            }
             NewsAll = true;
             Version++;
             Wake();
@@ -540,7 +619,7 @@ namespace AtlasCore.Physics
         {
             if (voxels.Count == 0)
             {
-                Mass = 500.0; Along = 0;
+                Mass = 500.0; Along = 0; cellGrip = 0;
                 LocalCenterOfMass = WeightAt = new Vec3d(0.5, 0.5, 0.5);
                 InertiaDiag = new Vec3d(500.0, 500.0, 500.0);
                 LocalMin = new Vec3d(0, 0, 0);
@@ -549,7 +628,7 @@ namespace AtlasCore.Physics
                 return;
             }
 
-            double totalM = 0.0;
+            double totalM = 0.0, maxGrip = 0.0;
             double sx = 0.0, sy = 0.0, sz = 0.0;
             int minX = int.MaxValue, minY = int.MaxValue, minZ = int.MaxValue;
             int maxX = int.MinValue, maxY = int.MinValue, maxZ = int.MinValue;
@@ -557,6 +636,7 @@ namespace AtlasCore.Physics
             foreach (var c in voxels.Values)
             {
                 double m = c.CellMassKg;
+                if (c.Grip > maxGrip) maxGrip = c.Grip;
                 totalM += m;
                 sx += (c.X + 0.5) * m;
                 sy += (c.Y + 0.5) * m;
@@ -569,6 +649,7 @@ namespace AtlasCore.Physics
                 if (c.Z + 1 > maxZ) maxZ = c.Z + 1;
             }
 
+            cellGrip = maxGrip;
             Mass = System.Math.Max(totalM, 5.0);
             var com = WeightAt = new Vec3d(sx / totalM, sy / totalM, sz / totalM); Along = 0;
             if (airOf is { Bags.Count: > 0 })
@@ -674,9 +755,34 @@ namespace AtlasCore.Physics
 
         public void Wake()
         {
+            if (IsSleeping) SkippedDt = 0.0;
             IsSleeping = false;
             LowMotionTimer = 0.0;
+            LooseQuiet = 0.0;
             Axle?.Stir();
+        }
+
+        public void SetPose(Vec3d position, AtlasQuatD rotation)
+        {
+            if (position == null || !IsFinite(position)) return;
+            if (!double.IsFinite(rotation.X) || !double.IsFinite(rotation.Y) || !double.IsFinite(rotation.Z) || !double.IsFinite(rotation.W)) return;
+            var q = new QuaternionD(rotation.X, rotation.Y, rotation.Z, rotation.W);
+            double n2 = q.X * q.X + q.Y * q.Y + q.Z * q.Z + q.W * q.W;
+            if (n2 < 1e-12) return;
+            double yawBefore = RotationQuat.ExtractYawRad();
+            Position = position.Clone();
+            RotationQuat = q.Normalized();
+            double dYaw = RotationQuat.ExtractYawRad() - yawBefore;
+            while (dYaw > System.Math.PI) dYaw -= 2.0 * System.Math.PI;
+            while (dYaw < -System.Math.PI) dYaw += 2.0 * System.Math.PI;
+            LastStepDeltaYaw += dYaw;
+            LinearVelocity = new Vec3d();
+            AngularVelocity = new Vec3d();
+            AccumulatedForce.Set(0, 0, 0);
+            AccumulatedTorque.Set(0, 0, 0);
+            LowMotionTimer = 0.0;
+            SkippedDt = 0.0;
+            if (!IsAnchored) IsSleeping = false;
         }
 
         public Vec3d LocalToWorld(Vec3d localPos)

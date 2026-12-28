@@ -78,8 +78,8 @@ namespace AtlasCore.Persistence
                 body.SetTag(t.Key, t.Value);
             if (dto.Signals != null) foreach (var (k, v) in dto.Signals) body.SetSignal(k, v);
             if (dto.BagCelsius != null) body.BagCelsius = dto.BagCelsius;
-            if (dto.BasinWater != null)
-                for (int i = 0; i < System.Math.Min(dto.BasinWater.Length, body.Map.Basins.Count); i++) body.Map.Basins[i].Water = dto.BasinWater[i];
+            if (dto.BasinWater != null) body.BasinWater = dto.BasinWater;
+            if (world?.Side == EnumAppSide.Client && body.BlockCount > 400) body.Draw();
             // The centre of mass is only known once every block is in, and it is what Position stands for.
             if (dto.Corner)
             {

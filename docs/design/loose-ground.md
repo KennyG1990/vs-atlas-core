@@ -34,6 +34,7 @@ The aim is 0.3 ms a tick for all slides together. One slide moves at most 400 bl
 
 ## Decided
 
+- **Dirt counts, and a dirt hut stays up.** Dirt that somebody puts down by hand is stamped firm. It stands straight up to three blocks high, which is a first shelter or a low wall. Built higher it needs a slope or something to hold it, or it slumps. Packed dirt, paths and fields don't slide.
 - **Hills made by the world stay as they are** until somebody digs. Many are steeper than sand should be, and nobody wants a landscape that runs flat while they look at it.
 - **Land claims hold.** Sand slides up to them and stops.
 - **Heavy things sink into soft ground later.** A ship that lands in mud is a nice story, and it needs this first.
@@ -43,5 +44,6 @@ The aim is 0.3 ms a tick for all slides together. One slide moves at most 400 bl
 - [ ] Each material comes to rest at its own slope, within one block over ten.
 - [ ] Not a single block is lost or made, over 10,000 slides.
 - [ ] Digging a tunnel into a dune fills it up behind you.
+- [ ] A dirt hut, three blocks high and one thick, stands through a week of rain. A dirt tower of eight does not.
 - [ ] Ten people digging in a desert cost less than 0.3 ms a tick.
 - [ ] Seen in the running game.

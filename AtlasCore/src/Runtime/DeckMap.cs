@@ -18,12 +18,15 @@ namespace AtlasCore.Runtime
         internal readonly record struct Spot(int X, int Y, int Z, bool Ladder);
         /// <summary>The next place on the way. Door: what has to be opened to get there.</summary>
         internal readonly record struct Leg(V3 At, bool Climb, (int X, int Y, int Z)? Door);
+        /// <summary>A walkable spot on the outer edge of a body facing a direction where there is no deck beside it.</summary>
+        internal readonly record struct EdgeSpot(Spot Spot, V3 At, int Dx, int Dz, (int X, int Y, int Z)? Door);
         readonly record struct Link(Spot To, float Cost, (int, int, int)? Door);
 
         /// <summary>The solid things of a body, cell by cell.</summary>
         internal sealed class Grid
         {
             public readonly int X0, Y0, Z0, Nx, Ny, Nz; readonly Cuboidf[][] cells;
+            public readonly (int X, int Y, int Z)[] Occupied;
             public Grid(Dictionary<(int X, int Y, int Z), Cuboidf[]> boxes)
             {
                 int x1 = 0, y1 = 0, z1 = 0; bool first = true;
@@ -35,7 +38,8 @@ namespace AtlasCore.Runtime
                 // One cell more all round, and three above for whoever stands on top.
                 (X0, Y0, Z0, Nx, Ny, Nz) = (X0 - 2, Y0 - 2, Z0 - 2, x1 - X0 + 5, y1 - Y0 + 7, z1 - Z0 + 5);
                 cells = new Cuboidf[Nx * Ny * Nz][];
-                foreach (var ((x, y, z), b) in boxes) cells[((x - X0) * Nz + z - Z0) * Ny + y - Y0] = b;
+                Occupied = new (int, int, int)[boxes.Count]; int idx = 0;
+                foreach (var ((x, y, z), b) in boxes) { Occupied[idx++] = (x, y, z); cells[((x - X0) * Nz + z - Z0) * Ny + y - Y0] = b; }
             }
             public Cuboidf[] At(int x, int y, int z)
             {
@@ -55,8 +59,13 @@ namespace AtlasCore.Runtime
         readonly Dictionary<int, double> floors = new();
         readonly Dictionary<int, List<Link>> links = new();
         readonly Dictionary<int, bool> edges = new();
+        List<EdgeSpot> perimeter;
         const double Eps = 1e-3;
         static readonly (int, int)[] Sides = { (1, 0), (-1, 0), (0, 1), (0, -1) };
+
+        internal Walker Who => who;
+        internal double Half => half;
+        internal double Foot => foot;
 
         /// <param name="ladderAt">Is there something to climb in this cell?</param>
         /// <param name="doorAt">Does what is in this cell open?</param>
@@ -83,6 +92,7 @@ namespace AtlasCore.Runtime
                     for (int y = Fl(most); y >= Fl(least) - 1; y--)
                     {
                         if (grid.At(x, y, z) is not { } bs) continue;
+                        if (double.IsInfinity(trouble(x, y, z, true))) continue;
                         foreach (var b in bs)
                         {
                             double t = y + b.Y2;
@@ -253,6 +263,91 @@ namespace AtlasCore.Runtime
         }
 
         // ------------------------------------------------------------ the way
+
+        /// <summary>Every walkable spot on the body that opens onto air or another surface along a cardinal side (not blocked by a rail or wall). Cached until the body changes shape.</summary>
+        public IReadOnlyList<EdgeSpot> Perimeter()
+        {
+            if (perimeter != null) return perimeter;
+            var list = new List<EdgeSpot>();
+            var visited = new HashSet<(int, int, int)>();
+            foreach (var (x, y, z) in grid.Occupied)
+            {
+                for (int dy = 0; dy <= 1; dy++)
+                {
+                    int cy = y + dy;
+                    if (!visited.Add((x, cy, z))) continue;
+                    double f = Floor(x, cy, z);
+                    if (double.IsNaN(f)) continue;
+                    var (sx, sz) = Spot2(x, cy, z);
+                    var spot = new Spot(x, cy, z, false);
+                    var at = new V3(sx, f, sz);
+                    foreach (var (dx, dz) in Sides)
+                    {
+                        bool hasNeighbor = false;
+                        // Only treat (x+dx, z+dz) as an interior deck neighbor when that column itself has a supporting box
+                        // whose top lies within step height of f (flared lower hulls or rub-rails deeper down must not hide deck edges for wide animals).
+                        bool colHasSolid = false;
+                        for (int sy = Fl(f + who.Step + Eps); sy >= Fl(f - who.Step - 1 - Eps) && !colHasSolid; sy--)
+                            if (grid.At(x + dx, sy, z + dz) is { Length: > 0 } bs)
+                                foreach (var box in bs)
+                                {
+                                    double bt = sy + box.Y2;
+                                    if (bt >= f - who.Step - Eps && bt <= f + who.Step + Eps) { colHasSolid = true; break; }
+                                }
+                        if (colHasSolid)
+                            for (int ny = Fl(f + who.Step + Eps); ny >= Fl(f - who.Step - Eps); ny--)
+                            {
+                                double nf = Floor(x + dx, ny, z + dz);
+                                if (!double.IsNaN(nf) && System.Math.Abs(nf - f) <= who.Step + Eps) { hasNeighbor = true; break; }
+                            }
+                        if (hasNeighbor) continue;
+                        (int, int, int)? door = null;
+                        if (!Room(sx + dx * .5, sz + dz * .5, f + System.Math.Min(.35, who.Step) * .5, f + who.Height, ref door)) continue;
+                        list.Add(new EdgeSpot(spot, at, dx, dz, door));
+                    }
+                }
+            }
+            return perimeter = list;
+        }
+
+        /// <summary>True when any solid box of this body supports a foot of radius footRadius at local (X, Z) with top height in [minY, maxY].</summary>
+        internal bool HasSupportAt(V3 local, double footRadius, double minY, double maxY)
+        {
+            for (int x = Fl(local.X - footRadius); x <= Fl(local.X + footRadius); x++)
+                for (int z = Fl(local.Z - footRadius); z <= Fl(local.Z + footRadius); z++)
+                    for (int y = Fl(maxY); y >= Fl(minY) - 1; y--)
+                    {
+                        if (grid.At(x, y, z) is not { } bs) continue;
+                        if (double.IsInfinity(trouble(x, y, z, true))) continue;
+                        foreach (var b in bs)
+                        {
+                            double t = y + b.Y2;
+                            if (t > maxY + Eps || t < minY - Eps || x + b.X1 >= local.X + footRadius || x + b.X2 <= local.X - footRadius || z + b.Z1 >= local.Z + footRadius || z + b.Z2 <= local.Z - footRadius) continue;
+                            if (who.OpensDoors && System.Math.Min(b.X2 - b.X1, b.Z2 - b.Z1) < .3 && doorAt(x, y, z)) continue;
+                            return true;
+                        }
+                    }
+            return false;
+        }
+
+        /// <summary>True when there is room for halfRadius from fromY to toY at local (X, Z) without hitting non-door solid boxes.</summary>
+        internal bool HasHeadroomAt(V3 local, double halfRadius, double fromY, double toY, out (int, int, int)? door)
+        {
+            door = null;
+            for (int x = Fl(local.X - halfRadius); x <= Fl(local.X + halfRadius); x++)
+                for (int z = Fl(local.Z - halfRadius); z <= Fl(local.Z + halfRadius); z++)
+                    for (int y = Fl(fromY) - 1; y <= Fl(toY); y++)
+                    {
+                        if (grid.At(x, y, z) is not { } bs) continue;
+                        foreach (var b in bs)
+                        {
+                            if (y + b.Y2 <= fromY + Eps || y + b.Y1 >= toY - Eps || x + b.X1 >= local.X + halfRadius || x + b.X2 <= local.X - halfRadius || z + b.Z1 >= local.Z + halfRadius || z + b.Z2 <= local.Z - halfRadius) continue;
+                            if (!who.OpensDoors || !doorAt(x, y, z)) return false;
+                            door = (x, y, z);
+                        }
+                    }
+            return true;
+        }
 
         /// <summary>The spot somebody is on. Up to reach cells away if there is none right here, for whoever leans over an edge or points at a table.</summary>
         public Spot? Nearest(V3 p, int reach)

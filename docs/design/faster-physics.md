@@ -29,15 +29,31 @@ How:
 | Working out the shape after a block has changed | 17 to 43 ms, beside the game, not in it |
 | Anything that lies still | nothing |
 
+## Done on 2026-12-28 (Ideas #2 and #5)
+
+| | Before | After |
+|---|---|---|
+| Twenty long ropes hanging near a player (38 pieces each) | 2.28 ms | 1.69 ms |
+| Twenty long ropes hanging > 48 blocks away (17 coarse pieces) | 2.28 ms | 0.53 ms |
+| Twenty long ropes lying still | 0.22 ms | 0.03 ms |
+| Balloon on twelve ropes, a tick | 0.35 ms | 0.20 ms |
+| Lone high-flying airship > 128 + R from all players (20 Hz vs 40 Hz) | 0.037 ms | 0.027 ms (27% less, exact cruise & altitude) |
+
+How:
+
+- **Faster calm sleep & lower idle wake cost (Idea #2):** `RopeLine.End` sleeps after 0.75 s calm (was 1.5 s) with a turning/winding drum guard and zero-allocation `still` copy; calm segments cache terrain walls for 1.2 s (was 0.5 s); sleeping ropes re-check terrain every 5–7 s for 0.20 s (`Rest = 0.55`, was 0.50 s); `RopeYard.Step` pools work/hull/group buffers instead of allocating LINQ pipelines at 40 Hz.
+- **Coarser distant ropes with hysteresis (Idea #2):** unloaded free-hanging or loose ropes (no drum/winch, no hull drape, no climbers or hands) switch to `1.8` blocks/piece (cap 20) beyond `48 + length` blocks from all online playing observers and restore `0.8` blocks/piece (cap 48) within `40 + length` blocks; sleeping coarse ropes wake immediately on approach, and client `RopeView` normalizes incoming ropes to canonical fine piece count so coarse-to-fine transitions never truncate length.
+- **20 Hz stepping for lone high-flying distant ships (Idea #5):** unanchored, unridden, unjointed, untethered ships with no queued external force/torque > `128 + BoundingRadius` from all online playing observers, with no nearby bodies and 8 blocks of clear air around their true bounding box (checked against both solid terrain and water), step on alternating physics ticks with exact accumulated `bDt = 0.05 s`, reverting immediately to 40 Hz when any player, body, tether, or terrain approaches.
+
 ## Ideas, best first
 
 | | What | Should save | Risk |
 |---|---|---|---|
 | 1 | No ground check for what flies high | **Done** | |
-| 2 | **Ropes with fewer pieces where nobody is near**, and calm ropes fall asleep sooner | half or more of the rope cost | low |
+| 2 | **Ropes with fewer pieces where nobody is near**, and calm ropes fall asleep sooner | **Done** | |
 | 3 | **Ships on several processor cores.** Ships that are not near each other have nothing to do with each other | with four ships up to three quarters of their time | medium: the game's own data may only be read there |
 | 4 | **Only work out the part of the hull that changed** | 43 ms down to a few, so holes and carving show at once | medium |
-| 5 | **Fewer steps for ships far from any player** | half for each of them | low |
+| 5 | **Fewer steps for ships far from any player** | **Done** | |
 | 6 | Smaller messages, and only to those who can see it | **Done** | |
 
 Before each one: measure without other programs running. After it: the same numbers again, and all checks.
