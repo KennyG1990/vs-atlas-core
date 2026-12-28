@@ -1,12 +1,12 @@
 """Build isolated 1.22.8 prototypes. VINTAGE_STORY can point at a nonstandard game folder."""
-import os, subprocess, sys, zipfile, html
+import os, subprocess, sys, zipfile, html, json
 from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 game = Path(os.environ.get("VINTAGE_STORY") or Path(os.environ['APPDATA'])/'Vintagestory')
 out = root/'run'/'field'
 mods = out/'mods'
 mods.mkdir(parents=True,exist_ok=True)
-def build(name, sources, refs=(), folder=None):
+def build(name, sources, refs=(), folder=None, rig_version=None):
     work=out/name
     work.mkdir(exist_ok=True)
     deps = [game/'VintagestoryAPI.dll',game/'VintagestoryLib.dll',
@@ -27,7 +27,8 @@ def build(name, sources, refs=(), folder=None):
             for p in sorted([folder/'modinfo.json',folder/'modicon.png',*(folder/'assets').rglob('*')]):
                 if p.is_file(): z.write(p,p.relative_to(folder))
         else:
-            z.writestr('modinfo.json','{"type":"code","modid":"fieldchecks","name":"Field checks","version":"0.0.1","side":"server","dependencies":{"game":"1.22.8","atlasphysics":"0.3.0-rc.9","trebuchet":"0.1.0-dev.1"}}')
+            z.writestr('modinfo.json',json.dumps(dict(type="code", modid="fieldchecks", name="Field checks",
+                version="0.0.1", side="server", dependencies={"game":"1.22.8","atlasphysics":"0.3.0-rc.9","trebuchet":rig_version})))
     return dll
 if __name__=='__main__':
     core=root/'AtlasCore'
@@ -36,9 +37,14 @@ if __name__=='__main__':
     if not (rig/'src/Machine.cs').is_file():
         print("Built Atlas Core. Pass the path to the separate vs-trebuchet checkout to also build the field tests.")
         sys.exit()
-    # Use the identical atmosphere and trajectory source without an Atlas DLL dependency.
-    air=out/'FieldAir.cs'
-    air.write_text((core/'src/Physics/Air.cs').read_text(encoding='utf-8-sig').replace('namespace AtlasCore.Physics','namespace Trebuchet.Physics'),encoding='utf-8')
-    t=build('Trebuchet',[air,*(core/'src/Flight').glob('*.cs'),*(rig/'src').rglob('*.cs')],folder=rig)
+    # Reuse the owning source in a separate namespace without an Atlas DLL dependency.
+    shared=[]
+    for name in ("Air","Matter"):
+        src=(core/'src/Physics'/(name+'.cs')).read_text(encoding='utf-8-sig')
+        copy=out/('Field'+name+'.cs')
+        copy.write_text(src.replace('namespace AtlasCore.Physics','namespace Trebuchet.Physics'),encoding='utf-8')
+        shared.append(copy)
+    t=build('Trebuchet',[*shared,*(core/'src/Flight').glob('*.cs'),*(rig/'src').rglob('*.cs')],folder=rig)
     if (root/'tests/field/Field.cs').exists():
-        build('FieldChecks',list((root/'tests/field').glob('*.cs')),[a,t])
+        version=json.loads((rig/'modinfo.json').read_text(encoding='utf-8-sig'))['version']
+        build('FieldChecks',list((root/'tests/field').glob('*.cs')),[a,t],rig_version=version)

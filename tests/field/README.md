@@ -1,6 +1,6 @@
 # Field tests on Vintage Story 1.22.8
 
-Run `python tests/field/build.py` with .NET 10. The Atlas ZIP goes in `run/field/mods/`. To also build the separate Creative test mod and server checks, pass the path to a vs-trebuchet checkout or put the two checkouts side by side. Set `VINTAGE_STORY` if the game is outside its default Windows location.
+Run `python tests/field/build.py` with .NET 10. The standalone trebuchet compiles the same flight, air and material sources under its own namespace. The Atlas ZIP goes in `run/field/mods/`. To also build the separate Creative test mod and server checks, pass the path to a vs-trebuchet checkout or put the two checkouts side by side. Set `VINTAGE_STORY` if the game is outside its default Windows location.
 
 - `python tests/field/host.py full` creates an isolated loopback server, tests the mechanism, terrain, prediction and snow, then reopens the same disposable world.
 - `python tests/field/host.py solo` checks that the Creative mod loads alone.
