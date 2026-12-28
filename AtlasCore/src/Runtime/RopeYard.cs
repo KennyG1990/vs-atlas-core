@@ -22,6 +22,8 @@ namespace AtlasCore.Runtime
         public event Action<IRope, IRope> Broke;
         public event Action<IRope, bool> CameOff;
         public event Action<AtlasRopesPacket> News;
+        internal System.Func<Guid, Guid, double, bool> SpanCut;
+        internal System.Action<Guid, Guid> SpanRopeRemoved;
 
         public RopeYard(ICoreServerAPI sapi, SideRegistry reg) => (this.sapi, this.reg) = (sapi, reg);
 
@@ -47,7 +49,15 @@ namespace AtlasCore.Runtime
             return r;
         }
 
-        public void Remove(Guid id) { if (reg.Ropes.TryRemove(id, out var r)) { gone.Add(id.ToString("N")); Rouse(r); } }
+        public void Remove(Guid id)
+        {
+            if (reg.Ropes.TryRemove(id, out var r))
+            {
+                gone.Add(id.ToString("N"));
+                Rouse(r);
+                if (r.SpanId is { } sid) SpanRopeRemoved?.Invoke(sid, id);
+            }
+        }
 
         public void Tie(Guid id, bool endB, RopeEnd to)
         {
@@ -185,6 +195,7 @@ namespace AtlasCore.Runtime
             var work = new List<Rope>();
             foreach (var r in reg.Ropes.Values)
             {
+                if (r.SpanId != null) continue;          // driven directly by SpanYard in lockstep
                 Check(r, dt);
                 Hands(r, dt);
                 foreach (var g in grips.Values)
@@ -383,6 +394,7 @@ namespace AtlasCore.Runtime
         {
             const double least = .5;
             if (!reg.Ropes.TryGetValue(id, out var r) || !(along >= least) || !(r.Length - along >= least)) return null;
+            if (r.SpanId is { } sid && SpanCut?.Invoke(sid, id, along) == true) return new IRope[] { r, r };
             double spare = r.Full - r.Length;
             return new IRope[] { r, Divide(r, r.Line.Cut(along), along, spare) };
         }
@@ -411,7 +423,7 @@ namespace AtlasCore.Runtime
 
         /// <summary>What the physics knows of the land already. In the air it answers at once that there is nothing.</summary>
         public Land Land;
-        void Solids(V3 lo, V3 hi, List<RopeWall> into)
+        internal void Solids(V3 lo, V3 hi, List<RopeWall> into)
         {
             if (Land != null && !Land.Any(lo, hi)) return;
             var ba = sapi.World.BlockAccessor;

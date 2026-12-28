@@ -111,6 +111,72 @@ namespace AtlasCore.Api
         string Note { get; set; }
     }
 
+    /// <summary>How a walkable cable-and-slat span is rigged.</summary>
+    public enum SpanStyle
+    {
+        /// <summary>Two side cables linked by cross slats (catenary plank, bamboo, or log bridge).</summary>
+        Deck = 0,
+        /// <summary>One lower foot-rope with optional upper handrails (Tibetan 3-rope V-bridge).</summary>
+        VBridge = 1,
+        /// <summary>Deck cables supported from overhead main cables draped over tower saddles by vertical hangers.</summary>
+        Suspension = 2
+    }
+
+    public enum SpanState
+    {
+        Intact = 0,
+        LeftCut = 1,
+        RightCut = 2,
+        HangingFromA = 3,
+        HangingFromB = 4,
+        Collapsed = 5
+    }
+
+    /// <summary>What a walkable cable-and-slat span is made of. Physics follow from these numbers and the RopeWerks coil spec alone.</summary>
+    public sealed class SpanSpec
+    {
+        /// <summary>Mod identifier for style/rendering (e.g. "bridgewerks:catenary").</summary>
+        public string Kind { get; set; } = "";
+        public SpanStyle Style { get; set; } = SpanStyle.Deck;
+        /// <summary>Width between left and right deck cables in blocks (1-3 typical; ~0.4 for VBridge).</summary>
+        public double Width { get; set; } = 1.4;
+        /// <summary>Deck slat mass per linear block when planked (kg/block).</summary>
+        public double SlatKgPerBlock { get; set; } = 18.0;
+        /// <summary>Minimum up-normal Y before walkers slide (0.68 ~47 deg; lower for cleated stepped spans).</summary>
+        public double MaxSlopeCos { get; set; } = 0.68;
+        public bool HasHandrails { get; set; } = true;
+        public double HandrailHeight { get; set; } = 1.05;
+        /// <summary>Main load-bearing cable spec (from RopeWerks ItemCoil.SpecOf).</summary>
+        public RopeSpec Cable { get; set; } = new();
+    }
+
+    /// <summary>A lightweight walkable cable-and-slat span backed by real IRopes. Active ~0.04 ms/tick, asleep 0.00 ms/tick.</summary>
+    public interface ISpan
+    {
+        Guid Id { get; }
+        SpanSpec Spec { get; }
+        SpanState State { get; }
+        RopeEnd ALeft { get; }
+        RopeEnd ARight { get; }
+        RopeEnd BLeft { get; }
+        RopeEnd BRight { get; }
+        /// <summary>Backing IRope IDs in RopeYard so RopeWerks cutting, strain HUD, and hanging-ladder climbing work natively.</summary>
+        Guid LeftRopeId { get; }
+        Guid RightRopeId { get; }
+        double Length { get; }
+        int Stations { get; }
+        double Tension { get; }
+        double Strain { get; }
+        bool[] Planks { get; }
+        IReadOnlyList<Vec3d> LeftPoints { get; }
+        IReadOnlyList<Vec3d> RightPoints { get; }
+        string Note { get; set; }
+        /// <summary>Ray-cast against slats for aiming planks, axe, or repairs.</summary>
+        bool Nearest(Vec3d eye, Vec3d look, double reach, out int slatIndex, out double along, out double away);
+        /// <summary>Exact surface point, normal, and velocity at normalized (u in [0,1], v in [-1,1]). False if missing slat.</summary>
+        bool SampleSurface(double u, double v, out Vec3d pos, out Vec3d normal, out Vec3d vel);
+    }
+
     /// <summary>A drum at end B of a rope, with the spare rope on it. It holds, lets rope run out, or winds it in.</summary>
     public sealed class RopeDrive
     {
@@ -456,6 +522,23 @@ namespace AtlasCore.Api
         event System.Action<ICloth> ClothTore;
         /// <summary>Server only. A corner came off, because what it was tied to is gone.</summary>
         event System.Action<ICloth, int> ClothCameOff;
+
+        /// <summary>Walkable cable-and-slat spans, on both sides. Dynamic length with no arbitrary block cap.</summary>
+        IReadOnlyCollection<ISpan> Spans { get; }
+        ISpan GetSpan(Guid id);
+        /// <summary>Server only. Creates a walkable cable-and-slat span anchored to world blocks or moving SubGridBodies, backed by real IRopes.</summary>
+        ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks = null, IReadOnlyList<Vec3d> towers = null);
+        void RemoveSpan(Guid id);
+        void SetSpanLength(Guid id, double length);
+        void SetSpanPlanks(Guid id, bool[] planks);
+        void SetSpanSlat(Guid id, int index, bool present);
+        void CutSpanCable(Guid id, bool rightSide, double along);
+        /// <summary>Server only. A span cable snapped under overload.</summary>
+        event System.Action<ISpan> SpanBroke;
+        /// <summary>Server only. A span cable was cut (true = right rail).</summary>
+        event System.Action<ISpan, bool> SpanCableCut;
+        /// <summary>Server only. A span anchor came off (0=ALeft, 1=ARight, 2=BLeft, 3=BRight).</summary>
+        event System.Action<ISpan, int> SpanEndCameOff;
 
         void RegisterForceProvider(IForceProvider provider);
         void UnregisterForceProvider(string providerId);

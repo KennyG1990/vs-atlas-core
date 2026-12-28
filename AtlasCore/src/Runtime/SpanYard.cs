@@ -1,0 +1,434 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using AtlasCore.Api;
+using AtlasCore.Net;
+using AtlasCore.Physics;
+using Vintagestory.API.Common;
+using Vintagestory.API.Common.Entities;
+using Vintagestory.API.MathTools;
+using Vintagestory.API.Server;
+
+namespace AtlasCore.Runtime
+{
+    /// <summary>
+    /// Server runtime for walkable cable-and-slat spans. Owns backing IRopes in RopeYard so RopeWerks knife/chisel cutting,
+    /// strain HUD hints, overload snapping, and hanging-ladder climbing work directly with zero drift or solver fighting.
+    /// </summary>
+    internal sealed class SpanYard
+    {
+        readonly ICoreServerAPI sapi;
+        readonly SideRegistry reg;
+        readonly RopeYard ropes;
+        readonly List<string> gone = new();
+
+        public event Action<AtlasSpansPacket> News;
+        public event Action<ISpan> Broke;
+        public event Action<ISpan, bool> CableCut;
+        public event Action<ISpan, int> EndCameOff;
+
+        public SpanYard(ICoreServerAPI sapi, SideRegistry reg, RopeYard ropes) => (this.sapi, this.reg, this.ropes) = (sapi, reg, ropes);
+
+        // ------------------------------------------------------------ Create / Mutate / Remove
+
+        public Span Add(SpanSpec spec, RopeEnd aL, RopeEnd aR, RopeEnd bL, RopeEnd bR, double length, bool[] planks, IReadOnlyList<Vec3d> towers)
+        {
+            if (spec == null || !(length > 0.5)) return null;
+            if (ropes.Knot(aL) is not { } pAL || ropes.Knot(bL) is not { } pBL) return null;
+            bool single = spec.Style == SpanStyle.VBridge;
+            V3 pAR = single ? pAL : ropes.Knot(aR) ?? pAL;
+            V3 pBR = single ? pBL : ropes.Knot(bR) ?? pBL;
+            if (!pAL.Sound || !pAR.Sound || !pBL.Sound || !pBR.Sound) return null;
+
+            double chord = ((pBL - pAL).Length + (pBR - pAR).Length) * 0.5;
+            length = System.Math.Max(length, chord * 1.002 + 0.05);
+
+            V3[] tw = towers is { Count: >= 4 } ? towers.Select(Rope.Of).ToArray() : null;
+            var span = new Span(spec, aL, single ? aL : aR, bL, single ? bL : bR, length, planks, tw);
+            span.Sim.Lay(pAL, pAR, pBL, pBR, planks, tw);
+
+            // Spawn unified backing IRopes so RopeWerks cutting, tension readout, and rope rendering stay synced natively
+            AttachBackingRopes(span);
+            reg.Spans[span.Id] = span;
+            span.Changed = true;
+            return span;
+        }
+
+        void AttachBackingRopes(Span span)
+        {
+            var baseSpec = span.Spec.Cable ?? new RopeSpec();
+            RopeSpec MakeCableSpec() => new()
+            {
+                Kind = baseSpec.Kind,
+                Texture = baseSpec.Texture,
+                Thickness = baseSpec.Thickness,
+                KgPerBlock = baseSpec.KgPerBlock,
+                Breaks = baseSpec.Breaks,
+                Stretch = baseSpec.Stretch,
+                Chain = baseSpec.Chain,
+                Grip = span.Sim.State is 3 or 4 ? RopeGrip.Ladder : RopeGrip.None
+            };
+
+            if (span.LeftRopeId == Guid.Empty || !reg.Ropes.ContainsKey(span.LeftRopeId))
+            {
+                if (ropes.Add(MakeCableSpec(), span.ALeft, span.BLeft, span.Length, span.Length, span.Sim.L.Select(Rope.Of).ToArray()) is { } rl)
+                {
+                    rl.SpanId = span.Id;
+                    span.LeftRopeId = rl.Id;
+                }
+            }
+            if (!span.Sim.SingleCable && (span.RightRopeId == Guid.Empty || !reg.Ropes.ContainsKey(span.RightRopeId)))
+            {
+                if (ropes.Add(MakeCableSpec(), span.ARight, span.BRight, span.Length, span.Length, span.Sim.R.Select(Rope.Of).ToArray()) is { } rr)
+                {
+                    rr.SpanId = span.Id;
+                    span.RightRopeId = rr.Id;
+                }
+            }
+        }
+
+        /// <summary>Re-links backing ropes after deserializing a SaveGame.</summary>
+        public void RebindAfterLoad()
+        {
+            foreach (var span in reg.Spans.Values)
+            {
+                if (span.LeftRopeId != Guid.Empty && reg.Ropes.TryGetValue(span.LeftRopeId, out var rl)) rl.SpanId = span.Id;
+                if (span.RightRopeId != Guid.Empty && reg.Ropes.TryGetValue(span.RightRopeId, out var rr)) rr.SpanId = span.Id;
+                AttachBackingRopes(span);
+                SyncBackingRopes(span);
+            }
+        }
+
+        public void Remove(Guid id)
+        {
+            if (!reg.Spans.TryRemove(id, out var span)) return;
+            gone.Add(id.ToString("N"));
+            if (span.LeftRopeId != Guid.Empty) { UnlinkRope(span.LeftRopeId); ropes.Remove(span.LeftRopeId); }
+            if (span.RightRopeId != Guid.Empty) { UnlinkRope(span.RightRopeId); ropes.Remove(span.RightRopeId); }
+        }
+
+        void UnlinkRope(Guid ropeId)
+        {
+            if (reg.Ropes.TryGetValue(ropeId, out var r)) r.SpanId = null;
+        }
+
+        public void SetLength(Guid id, double length)
+        {
+            if (!reg.Spans.TryGetValue(id, out var span)) return;
+            span.Sim.SetLength(length);
+            if (span.LeftRopeId != Guid.Empty) ropes.SetLength(span.LeftRopeId, span.Length, span.Length);
+            if (span.RightRopeId != Guid.Empty) ropes.SetLength(span.RightRopeId, span.Length, span.Length);
+            SyncBackingRopes(span);
+            span.Changed = true;
+        }
+
+        public void SetPlanks(Guid id, bool[] planks)
+        {
+            if (!reg.Spans.TryGetValue(id, out var span)) return;
+            span.Sim.SetPlanks(planks);
+            span.Changed = true;
+        }
+
+        public void SetSlat(Guid id, int index, bool present)
+        {
+            if (!reg.Spans.TryGetValue(id, out var span)) return;
+            span.Sim.SetSlat(index, present);
+            span.Changed = true;
+        }
+
+        public void CutCable(Guid id, bool rightSide, double along)
+        {
+            if (!reg.Spans.TryGetValue(id, out var span)) return;
+            int seg = System.Math.Clamp((int)(along / System.Math.Max(0.1, span.Sim.SegLen)), 0, span.Sim.N - 1);
+            int wasState = span.Sim.State;
+            if (!span.Sim.SeverCable(rightSide, seg)) return;
+            HandleStateChange(span, wasState, rightSide, fromOverload: false);
+        }
+
+        /// <summary>Called by RopeYard when a player cuts a span's backing IRope with a RopeWerks knife or chisel+hammer.</summary>
+        internal bool OnBackingRopeCut(Guid spanId, Guid ropeId, double along)
+        {
+            if (!reg.Spans.TryGetValue(spanId, out var span)) return false;
+            bool right = ropeId == span.RightRopeId;
+            CutCable(spanId, right, along);
+            return true;
+        }
+
+        /// <summary>Called by RopeYard if a backing rope is forcibly removed externally.</summary>
+        internal void OnBackingRopeRemoved(Guid spanId, Guid ropeId)
+        {
+            if (!reg.Spans.TryGetValue(spanId, out var span)) return;
+            bool right = ropeId == span.RightRopeId;
+            if (right) span.RightRopeId = Guid.Empty; else span.LeftRopeId = Guid.Empty;
+            CutCable(spanId, right, span.Length * 0.5);
+        }
+
+        void HandleStateChange(Span span, int wasState, bool rightSide, bool fromOverload)
+        {
+            span.Changed = true;
+            if (span.Sim.State is 3 or 4 && wasState is not (3 or 4))
+            {
+                // Bridge dropped into hanging ladder mode! Enable native Atlas Core ladder climbing on the hanging spine rope!
+                PromoteToClimbableLadder(span);
+            }
+            SyncBackingRopes(span);
+            if (fromOverload) Broke?.Invoke(span);
+            else CableCut?.Invoke(span, rightSide);
+        }
+
+        void PromoteToClimbableLadder(Span span)
+        {
+            bool hangA = span.Sim.State == 3;
+            if (span.LeftRopeId != Guid.Empty && reg.Ropes.TryGetValue(span.LeftRopeId, out var rl))
+            {
+                rl.Spec.Grip = RopeGrip.Ladder;
+                if (hangA) rl.B = RopeEnd.Loose(); else rl.A = RopeEnd.Loose();
+                rl.Changed = true;
+            }
+            if (span.RightRopeId != Guid.Empty && reg.Ropes.TryGetValue(span.RightRopeId, out var rr))
+            {
+                rr.Spec.Grip = RopeGrip.None;
+                if (hangA) rr.B = RopeEnd.Loose(); else rr.A = RopeEnd.Loose();
+                rr.Changed = true;
+            }
+        }
+
+        // ------------------------------------------------------------ Moving bodies Aboard / Ashore
+
+        public void Aboard(SubGridBody body, IEnumerable<BlockPos> blocks, System.Func<Vec3d, Vec3d> toLocal, System.Func<BlockPos, BlockPos> toCell)
+        {
+            if (reg.Spans.IsEmpty) return;
+            var set = new HashSet<BlockPos>(blocks);
+            foreach (var s in reg.Spans.Values)
+            {
+                for (int k = 0; k < 4; k++)
+                {
+                    var e = s.Ends[k];
+                    if (e.Tie == RopeTie.World && e.Cell != null && set.Contains(e.Cell))
+                    {
+                        s.Ends[k] = RopeEnd.ToBody(body.Id, toLocal(e.At), toCell(e.Cell));
+                        s.Changed = true;
+                        s.Sim.Wake();
+                    }
+                }
+            }
+        }
+
+        public void Ashore(Guid bodyId, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block)
+        {
+            foreach (var s in reg.Spans.Values)
+            {
+                for (int k = 0; k < 4; k++)
+                {
+                    var e = s.Ends[k];
+                    if (e.Tie == RopeTie.Body && e.BodyId == bodyId)
+                    {
+                        s.Ends[k] = RopeEnd.ToWorld(knot(e.At), e.Cell == null ? null : block(e.Cell));
+                        s.Changed = true;
+                        s.Sim.Wake();
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------ Server Simulation Step
+
+        const double Sight = 160;
+
+        public void Step(double dt)
+        {
+            if (reg.Spans.IsEmpty) return;
+            long nowMs = sapi.World.ElapsedMilliseconds;
+
+            // Inject active riders' weights into their spans before stepping
+            foreach (var kv in reg.SpanCarriers.ToArray())
+            {
+                if (nowMs - kv.Value.LastContactMs > 250 || !reg.Spans.TryGetValue(kv.Value.SpanId, out var sp) || sapi.World.GetEntityById(kv.Key) is not { Alive: true } e)
+                {
+                    reg.SpanCarriers.TryRemove(kv.Key, out _);
+                    continue;
+                }
+                double kg = e is EntityHumanoid ? 80.0 : System.Math.Max(5.0, e.Properties?.Weight ?? 25.0);
+                sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, kg);
+            }
+
+            foreach (var span in reg.Spans.Values)
+            {
+                // Periodic anchor integrity check
+                if ((span.CheckIn -= dt) <= 0)
+                {
+                    span.CheckIn = 0.35 + sapi.World.Rand.NextDouble() * 0.1;
+                    CheckAnchors(span);
+                }
+
+                // Update anchor positions & velocities from world / moving SubGridBodies
+                bool anchorMoved = UpdateAnchors(span, dt);
+                if (anchorMoved) span.Sim.Wake();
+
+                if (span.Sim.Asleep) continue;
+                if (Unseen(span, dt) && !anchorMoved) continue;
+
+                var mid = span.Sim.L[span.Sim.N / 2];
+                var wind = ropes.Wind(mid);
+                double density = Air.Density(15, mid.Y - sapi.World.SeaLevel);
+
+                int wasState = span.Sim.State;
+                bool snapped = span.Sim.Step(dt, wind, density, ropes.Solids);
+
+                // Push reaction pulls back onto moving SubGridBody anchors (matches ClothYard safety cap)
+                ApplyBodyPulls(span);
+
+                // Push updated cable geometry & tension into the unified backing IRopes
+                SyncBackingRopes(span);
+
+                if (snapped) HandleStateChange(span, wasState, span.Sim.WorstRight, fromOverload: true);
+            }
+        }
+
+        void CheckAnchors(Span span)
+        {
+            int limit = span.Sim.SingleCable ? 4 : 4;
+            for (int k = 0; k < limit; k++)
+            {
+                if (span.Sim.SingleCable && k is 1 or 3) continue;
+                if (span.Ends[k].Tie == RopeTie.Loose) continue;
+                if (ropes.There(span.Ends[k])) continue;
+                span.Ends[k] = RopeEnd.Loose();
+                int wasState = span.Sim.State;
+                span.Sim.ReleaseAnchor(k);
+                span.Changed = true;
+                if (span.Sim.State is 3 or 4 && wasState is not (3 or 4)) PromoteToClimbableLadder(span);
+                SyncBackingRopes(span);
+                EndCameOff?.Invoke(span, k);
+            }
+        }
+
+        bool UpdateAnchors(Span span, double dt)
+        {
+            bool moved = false;
+            void UpdateOne(int k, bool pinned, ref V3 at, ref V3 vel)
+            {
+                if (!pinned) { vel = default; return; }
+                if (ropes.Knot(span.Ends[k]) is not { } now) return;
+                V3 bodyVel = span.Ends[k].Tie == RopeTie.Body && reg.Bodies.TryGetValue(span.Ends[k].BodyId, out var b)
+                    ? Rope.Of(b.VelocityAt(Rope.Of(now)))
+                    : default;
+                if ((now - at).Length > 0.002 || bodyVel.Length > 0.005) moved = true;
+                at = now;
+                vel = bodyVel;
+            }
+            UpdateOne(0, span.Sim.PinAL, ref span.Sim.AtAL, ref span.Sim.VelAL);
+            UpdateOne(1, span.Sim.PinAR, ref span.Sim.AtAR, ref span.Sim.VelAR);
+            UpdateOne(2, span.Sim.PinBL, ref span.Sim.AtBL, ref span.Sim.VelBL);
+            UpdateOne(3, span.Sim.PinBR, ref span.Sim.AtBR, ref span.Sim.VelBR);
+            return moved;
+        }
+
+        void ApplyBodyPulls(Span span)
+        {
+            for (int k = 0; k < 4; k++)
+            {
+                if (span.Sim.SingleCable && k is 1 or 3) continue;
+                var e = span.Ends[k];
+                if (e.Tie != RopeTie.Body || !reg.Bodies.TryGetValue(e.BodyId, out var b) || b.IsAnchored) continue;
+                var f = span.Sim.Pull[k];
+                if (!f.Sound || f.Length < 1.0) continue;
+                double most = b.Mass * 30;
+                if (f.Length > most) f *= most / f.Length;
+                if (b.IsSleeping && f.Length >= b.Mass * 0.05) b.Wake();
+                if (!b.IsSleeping) b.AddAmbientForce(Rope.Of(f), b.LocalToWorld(e.At));
+            }
+        }
+
+        void SyncBackingRopes(Span span)
+        {
+            SyncOne(span.LeftRopeId, span.Sim.L, span.Sim.VL, span.Sim.LoadL, span.Sim.Tension, span.Sim.Asleep);
+            if (!span.Sim.SingleCable)
+                SyncOne(span.RightRopeId, span.Sim.R, span.Sim.VR, span.Sim.LoadR, span.Sim.Tension, span.Sim.Asleep);
+        }
+
+        void SyncOne(Guid ropeId, V3[] pts, V3[] vels, double[] loads, double tension, bool asleep)
+        {
+            if (ropeId == Guid.Empty || !reg.Ropes.TryGetValue(ropeId, out var r)) return;
+            int n = r.Line.P.Length;
+            if (n != pts.Length)
+            {
+                // Resample span stations onto the backing rope's exact polyline point count
+                for (int i = 0; i < n; i++)
+                {
+                    double f = (double)i / (n - 1) * (pts.Length - 1);
+                    int k = System.Math.Min((int)f, pts.Length - 2);
+                    double t = f - k;
+                    r.Line.P[i] = pts[k] + (pts[k + 1] - pts[k]) * t;
+                    r.Line.V[i] = vels[k] + (vels[k + 1] - vels[k]) * t;
+                }
+            }
+            else
+            {
+                Array.Copy(pts, r.Line.P, n);
+                Array.Copy(vels, r.Line.V, n);
+            }
+            for (int i = 0; i < r.Line.Load.Length; i++)
+                r.Line.Load[i] = loads[System.Math.Min(loads.Length - 1, i * loads.Length / r.Line.Load.Length)];
+            r.Line.Tension = tension;
+            r.Line.Asleep = asleep;
+        }
+
+        bool Unseen(Span s, double dt)
+        {
+            if ((s.LookIn -= dt) <= 0)
+            {
+                s.LookIn = 1.0;
+                var players = sapi.World.AllOnlinePlayers;
+                s.Seen = players.Length == 0;
+                var mid = s.Sim.L[s.Sim.N / 2];
+                double far = Sight + s.Length;
+                foreach (var p in players)
+                    if (p.Entity is { } e)
+                    {
+                        double dx = e.Pos.X - mid.X, dy = e.Pos.Y - mid.Y, dz = e.Pos.Z - mid.Z;
+                        if (dx * dx + dy * dy + dz * dz < far * far) { s.Seen = true; break; }
+                    }
+            }
+            return !s.Seen;
+        }
+
+        // ------------------------------------------------------------ Network Delta Broadcast
+
+        public void Tell(double time)
+        {
+            AtlasSpansPacket pkt = null;
+            if (gone.Count > 0) { pkt = new AtlasSpansPacket { Time = time, Gone = new(gone) }; gone.Clear(); }
+            foreach (var s in reg.Spans.Values)
+            {
+                if (s.Changed)
+                {
+                    s.Changed = false;
+                    ((pkt ??= new() { Time = time }).Spans ??= new()).Add(s.Pack());
+                    MarkSent(s, time);
+                    continue;
+                }
+                bool moved = s.SentL == null || s.SentL.Length != s.Sim.L.Length;
+                if (!moved)
+                {
+                    for (int i = 0; i < s.SentL.Length && !moved; i++)
+                    {
+                        if ((s.SentL[i] - s.Sim.L[i]).Length > 0.005) moved = true;
+                        else if (!s.Sim.SingleCable && s.SentR != null && (s.SentR[i] - s.Sim.R[i]).Length > 0.005) moved = true;
+                    }
+                }
+                if (!moved && time - s.SentAt < (s.Sim.Asleep ? 5.0 : 1.0)) continue;
+                ((pkt ??= new() { Time = time }).Shapes ??= new()).Add(s.Shape());
+                MarkSent(s, time);
+            }
+            if (pkt != null) News?.Invoke(pkt);
+
+            static void MarkSent(Span s, double time)
+            {
+                s.SentL = (V3[])s.Sim.L.Clone();
+                s.SentR = s.Sim.SingleCable ? null : (V3[])s.Sim.R.Clone();
+                s.SentAt = time;
+            }
+        }
+    }
+}

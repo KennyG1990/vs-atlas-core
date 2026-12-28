@@ -24,6 +24,8 @@ namespace AtlasCore.Physics
         public string Note { get => note; set { note = value ?? ""; Changed = true; } }
 
         public RopeLine Line { get; } = new();
+        /// <summary>When non-null, this rope is a structural backing cable driven by the owning walkable Span.</summary>
+        public Guid? SpanId;
         /// <summary>While it sleeps: how much room it takes up, so that whatever moves near it is noticed cheaply.</summary>
         public V3 Middle; public double Reach; public bool Measured;
         /// <summary>Tied differently, cut or paid out: everybody has to hear all about it again.</summary>
