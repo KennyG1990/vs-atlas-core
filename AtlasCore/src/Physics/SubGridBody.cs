@@ -131,6 +131,8 @@ namespace AtlasCore.Physics
         internal bool Grounded { get; set; }
         /// <summary>It rested specifically on world terrain (not only on another moving body) at the end of the last step.</summary>
         internal bool GroundedOnWorld { get; set; }
+        /// <summary>True when at least one non-span rope pulled upward on this body in the last step (gates bluff-body aeroelastic sway).</summary>
+        internal bool Slung { get; set; }
         public bool OnGround => Grounded;
         /// <summary>The line in the world it turns about, if it hangs on one. Then it can do nothing else.</summary>
         internal Axle Axle { get; set; }
@@ -301,6 +303,9 @@ namespace AtlasCore.Physics
         internal bool Loose { get; private set; }
         /// <summary>Seconds this loose weight has rested quietly on world ground without strong rope pull.</summary>
         internal double LooseQuiet;
+        /// <summary>Aerodynamic vortex-shedding phase and low-pass mean airflow for suspended bluff loads.</summary>
+        internal double SwayPhase;
+        internal V3 SwayFlow;
         double cellGrip, tagGrip;
         /// <summary>Custom ground friction / fluke grip (&gt; 0 overrides default Friction in GroundContacts). Cell-level atlasGrip only applies to loose weights so stowed anchors never alter a parent ship's hull friction.</summary>
         internal double Grip => Loose ? System.Math.Max(cellGrip, tagGrip) : tagGrip;
