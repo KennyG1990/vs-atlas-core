@@ -31,7 +31,7 @@ namespace AtlasCore.Physics
         /// <summary>Tied differently, cut or paid out: everybody has to hear all about it again.</summary>
         public bool Changed = true;
         public V3 HandA, HandB; public bool HandKnownA, HandKnownB;
-        public double CheckIn, WakeIn, Over, Torn, LookIn; public bool Seen = true, Coarse;
+        public double CheckIn, WakeIn, Over, Torn, LookIn, OverPullA, OverPullB; public bool Seen = true, Coarse;
         public V3[] Sent; public double SentAt = -9;
         public Dictionary<long, AtlasClimberDto> Climbers { get; } = new();
 
@@ -100,13 +100,13 @@ namespace AtlasCore.Physics
 
         // ------------------------------------------------------------ for the savegame and for other players
 
-        internal static AtlasRopeEndDto Pack(RopeEnd e) => new() { Tie = (int)e.Tie, BodyId = e.Tie == RopeTie.Body ? e.BodyId.ToString("N") : null, EntityId = e.EntityId, X = e.At.X, Y = e.At.Y, Z = e.At.Z, Cell = e.Cell == null ? null : new[] { e.Cell.X, e.Cell.Y, e.Cell.Z }, Facing = e.Facing, ClothId = e.Tie == RopeTie.Cloth ? e.ClothId.ToString("N") : null, Corner = e.Corner, HookRopeId = e.Tie == RopeTie.Hook ? e.HookRopeId.ToString("N") : null, HookEndB = e.HookEndB };
+        internal static AtlasRopeEndDto Pack(RopeEnd e) => new() { Tie = (int)e.Tie, BodyId = e.Tie == RopeTie.Body ? e.BodyId.ToString("N") : null, EntityId = e.EntityId, X = e.At.X, Y = e.At.Y, Z = e.At.Z, Cell = e.Cell == null ? null : new[] { e.Cell.X, e.Cell.Y, e.Cell.Z }, Facing = e.Facing, ClothId = e.Tie == RopeTie.Cloth ? e.ClothId.ToString("N") : null, Corner = e.Corner, HookRopeId = e.Tie == RopeTie.Hook ? e.HookRopeId.ToString("N") : null, HookEndB = e.HookEndB, PullOutNewtons = e.Tie == RopeTie.Entity ? e.PullOutNewtons : 0 };
         internal static RopeEnd Unpack(AtlasRopeEndDto d) { var e = Read(d); e.Facing = d?.Facing ?? 0; return e; }
         static RopeEnd Read(AtlasRopeEndDto d)
         {
             if (d == null) return RopeEnd.Loose();
             var at = new Vec3d(d.X, d.Y, d.Z); var cell = d.Cell is { Length: 3 } c ? new BlockPos(c[0], c[1], c[2], 0) : null;
-            return (RopeTie)d.Tie switch { RopeTie.World => RopeEnd.ToWorld(at, cell), RopeTie.Body when Guid.TryParse(d.BodyId, out var id) => RopeEnd.ToBody(id, at, cell), RopeTie.Hand => RopeEnd.InHand(d.EntityId), RopeTie.Cloth when Guid.TryParse(d.ClothId, out var cid) => RopeEnd.ToCloth(cid, d.Corner), RopeTie.Hook when Guid.TryParse(d.HookRopeId, out var hid) => RopeEnd.ToHook(hid, d.HookEndB), _ => RopeEnd.Loose() };
+            return (RopeTie)d.Tie switch { RopeTie.World => RopeEnd.ToWorld(at, cell), RopeTie.Body when Guid.TryParse(d.BodyId, out var id) => RopeEnd.ToBody(id, at, cell), RopeTie.Hand => RopeEnd.InHand(d.EntityId), RopeTie.Cloth when Guid.TryParse(d.ClothId, out var cid) => RopeEnd.ToCloth(cid, d.Corner), RopeTie.Hook when Guid.TryParse(d.HookRopeId, out var hid) => RopeEnd.ToHook(hid, d.HookEndB), RopeTie.Entity => RopeEnd.ToEntity(d.EntityId, at, d.PullOutNewtons), _ => RopeEnd.Loose() };
         }
 
         public AtlasRopeShapeDto Shape()

@@ -510,73 +510,138 @@ namespace AtlasCore.Runtime
             }
         }
 
-        public static SubGridRaycastHit Raycast(SideRegistry reg, Vec3d rayOrigin, Vec3d rayDir, double maxRange) =>
-            reg == null || reg.Bodies.IsEmpty ? null : Raycast(reg.Bodies.Values, rayOrigin, rayDir, maxRange);
-
-        internal static SubGridRaycastHit Raycast(SubGridBody body, Vec3d rayOrigin, Vec3d rayDir, double maxRange) => Raycast(new[] { body }, rayOrigin, rayDir, maxRange);
-
-        static SubGridRaycastHit Raycast(IEnumerable<SubGridBody> bodies, Vec3d rayOrigin, Vec3d rayDir, double maxRange)
+        public static SubGridRaycastHit Raycast(SideRegistry reg, Vec3d rayOrigin, Vec3d rayDir, double maxRange)
         {
-            if (rayOrigin == null || rayDir == null) return null;
+            if (reg == null || reg.Bodies.IsEmpty || rayOrigin == null || rayDir == null || !SubGridBody.IsFinite(rayOrigin) || !SubGridBody.IsFinite(rayDir) || !(maxRange > 0)) return null;
             var dir = rayDir.Clone().Normalize();
             if (!SubGridBody.IsFinite(dir) || dir.LengthSq() < 0.5) return null;
-
             SubGridRaycastHit best = null;
             double bestDist = maxRange;
-
-            foreach (var body in bodies)
+            foreach (var body in reg.Bodies.Values)
             {
-                if (body.BlockCount == 0) continue;
-                // Coarse bounding sphere filter
-                var toCenter = body.Position - rayOrigin;
-                double proj = toCenter.Dot(dir);
-                double perpSq = toCenter.LengthSq() - proj * proj;
-                double rad = body.BoundingRadius + 1.0;
-                if (proj + rad < 0 || proj - rad > bestDist || perpSq > rad * rad) continue;
-
-                // Fine ray march in local space (step 0.08m gives crisp exact voxel face hits).
-                var locOrig = body.WorldToLocal(rayOrigin);
-                var locDir = body.RotationQuat.UnrotateVector(dir).Normalize();
-                int prevX = (int)System.Math.Floor(locOrig.X);
-                int prevY = (int)System.Math.Floor(locOrig.Y);
-                int prevZ = (int)System.Math.Floor(locOrig.Z);
-
-                const double step = 0.06;
-                for (double t = 0.06; t <= bestDist; t += step)
-                {
-                    double px = locOrig.X + locDir.X * t;
-                    double py = locOrig.Y + locDir.Y * t;
-                    double pz = locOrig.Z + locDir.Z * t;
-                    int lx = (int)System.Math.Floor(px);
-                    int ly = (int)System.Math.Floor(py);
-                    int lz = (int)System.Math.Floor(pz);
-
-                    if (body.TryGetCell(lx, ly, lz, out _))
-                    {
-                        BlockFacing face = BlockFacing.UP;
-                        int dx = prevX - lx, dy = prevY - ly, dz = prevZ - lz;
-                        if (dx > 0) face = BlockFacing.EAST;
-                        else if (dx < 0) face = BlockFacing.WEST;
-                        else if (dy > 0) face = BlockFacing.UP;
-                        else if (dy < 0) face = BlockFacing.DOWN;
-                        else if (dz > 0) face = BlockFacing.SOUTH;
-                        else if (dz < 0) face = BlockFacing.NORTH;
-
-                        bestDist = t;
-                        best = new SubGridRaycastHit
-                        {
-                            Body = body,
-                            LocalPos = new BlockPos(lx, ly, lz, 0),
-                            Face = face,
-                            WorldHitPos = rayOrigin + dir * t,
-                            Distance = t
-                        };
-                        break;
-                    }
-                    prevX = lx; prevY = ly; prevZ = lz;
-                }
+                var hit = RaycastBody(body, rayOrigin, dir, bestDist);
+                if (hit != null) { best = hit; bestDist = hit.Distance; }
             }
             return best;
+        }
+
+        /// <summary>Swept segment hit test against moving SubGridBodies (compensates for PrevPosition -> Position body motion so fast harpoons/projectiles never tunnel).</summary>
+        public static SubGridRaycastHit RaycastSegment(SideRegistry reg, Vec3d from, Vec3d to)
+        {
+            if (reg == null || reg.Bodies.IsEmpty || from == null || to == null || !SubGridBody.IsFinite(from) || !SubGridBody.IsFinite(to)) return null;
+            var seg = to - from;
+            double segLen = seg.Length();
+            SubGridRaycastHit best = null;
+            double bestFrac = double.MaxValue;
+            foreach (var body in reg.Bodies.Values)
+            {
+                if (body.BlockCount == 0) continue;
+                var bodyDelta = body.Position - body.PrevPosition;
+                if (!SubGridBody.IsFinite(bodyDelta) || bodyDelta.LengthSq() > 100.0) bodyDelta = new Vec3d();
+                // At time u in [0,1]: P(u) - B(u) = (from - PrevPosition) + (seg - bodyDelta)*u = ((from + bodyDelta) - Position) + rel*u.
+                var sweptOrigin = from + bodyDelta;
+                var rel = seg - bodyDelta;
+                double relLen = rel.Length();
+                double rad = body.BoundingRadius + 1.0;
+                var toCenter = body.Position - sweptOrigin;
+                if (relLen < 1e-6)
+                {
+                    if (toCenter.LengthSq() > rad * rad) continue;
+                    var loc0 = body.WorldToLocal(sweptOrigin);
+                    int lx0 = (int)System.Math.Floor(loc0.X), ly0 = (int)System.Math.Floor(loc0.Y), lz0 = (int)System.Math.Floor(loc0.Z);
+                    if (body.TryGetCell(lx0, ly0, lz0, out _))
+                        return new SubGridRaycastHit { Body = body, LocalPos = new BlockPos(lx0, ly0, lz0, 0), Face = BlockFacing.UP, WorldHitPos = from.Clone(), Distance = 0 };
+                    continue;
+                }
+                var relDir = rel * (1.0 / relLen);
+                double proj = toCenter.Dot(relDir);
+                double perpSq = toCenter.LengthSq() - proj * proj;
+                double maxRel = bestFrac < double.MaxValue ? bestFrac * relLen : relLen;
+                if (proj + rad < 0 || proj - rad > maxRel || perpSq > rad * rad) continue;
+                if (toCenter.LengthSq() <= rad * rad)
+                {
+                    var loc0 = body.WorldToLocal(sweptOrigin);
+                    int lx0 = (int)System.Math.Floor(loc0.X), ly0 = (int)System.Math.Floor(loc0.Y), lz0 = (int)System.Math.Floor(loc0.Z);
+                    if (body.TryGetCell(lx0, ly0, lz0, out _))
+                        return new SubGridRaycastHit { Body = body, LocalPos = new BlockPos(lx0, ly0, lz0, 0), Face = BlockFacing.UP, WorldHitPos = from.Clone(), Distance = 0 };
+                }
+                var hit = RaycastBody(body, sweptOrigin, relDir, maxRel);
+                if (hit == null) continue;
+                double frac = hit.Distance / relLen;
+                if (frac >= bestFrac) continue;
+                bestFrac = frac;
+                best = new SubGridRaycastHit
+                {
+                    Body = hit.Body,
+                    LocalPos = hit.LocalPos,
+                    Face = hit.Face,
+                    WorldHitPos = from + seg * frac,
+                    Distance = frac * segLen
+                };
+            }
+            return best;
+        }
+
+        internal static SubGridRaycastHit Raycast(SubGridBody body, Vec3d rayOrigin, Vec3d rayDir, double maxRange)
+        {
+            if (body == null || rayOrigin == null || rayDir == null || !SubGridBody.IsFinite(rayOrigin) || !SubGridBody.IsFinite(rayDir) || !(maxRange > 0)) return null;
+            var dir = rayDir.Clone().Normalize();
+            return !SubGridBody.IsFinite(dir) || dir.LengthSq() < 0.5 ? null : RaycastBody(body, rayOrigin, dir, maxRange);
+        }
+
+        static SubGridRaycastHit RaycastBody(SubGridBody body, Vec3d rayOrigin, Vec3d dir, double maxRange)
+        {
+            if (body == null || body.BlockCount == 0 || !(maxRange > 0)) return null;
+            var toCenter = body.Position - rayOrigin;
+            double proj = toCenter.Dot(dir);
+            double perpSq = toCenter.LengthSq() - proj * proj;
+            double rad = body.BoundingRadius + 1.0;
+            if (proj + rad < 0 || proj - rad > maxRange || perpSq > rad * rad) return null;
+
+            // Fine ray march in local space, clamped strictly to the bounding-sphere chord [tStart..tEnd] so 40-100 b harpoon raycasts stay fast.
+            var locOrig = body.WorldToLocal(rayOrigin);
+            var locDir = body.RotationQuat.UnrotateVector(dir).Normalize();
+            const double step = 0.06;
+            double tStart = System.Math.Max(step, proj - rad);
+            double tEnd = System.Math.Min(maxRange, proj + rad);
+            if (tStart > tEnd) tStart = tEnd;
+            int prevX = (int)System.Math.Floor(locOrig.X + locDir.X * System.Math.Max(0, tStart - step));
+            int prevY = (int)System.Math.Floor(locOrig.Y + locDir.Y * System.Math.Max(0, tStart - step));
+            int prevZ = (int)System.Math.Floor(locOrig.Z + locDir.Z * System.Math.Max(0, tStart - step));
+
+            for (double t = tStart; ; t = t < tEnd && t + step > tEnd ? tEnd : t + step)
+            {
+                double px = locOrig.X + locDir.X * t;
+                double py = locOrig.Y + locDir.Y * t;
+                double pz = locOrig.Z + locDir.Z * t;
+                int lx = (int)System.Math.Floor(px);
+                int ly = (int)System.Math.Floor(py);
+                int lz = (int)System.Math.Floor(pz);
+
+                if (body.TryGetCell(lx, ly, lz, out _))
+                {
+                    BlockFacing face = BlockFacing.UP;
+                    int dx = prevX - lx, dy = prevY - ly, dz = prevZ - lz;
+                    if (dx > 0) face = BlockFacing.EAST;
+                    else if (dx < 0) face = BlockFacing.WEST;
+                    else if (dy > 0) face = BlockFacing.UP;
+                    else if (dy < 0) face = BlockFacing.DOWN;
+                    else if (dz > 0) face = BlockFacing.SOUTH;
+                    else if (dz < 0) face = BlockFacing.NORTH;
+
+                    return new SubGridRaycastHit
+                    {
+                        Body = body,
+                        LocalPos = new BlockPos(lx, ly, lz, 0),
+                        Face = face,
+                        WorldHitPos = rayOrigin + dir * t,
+                        Distance = t
+                    };
+                }
+                prevX = lx; prevY = ly; prevZ = lz;
+                if (t >= tEnd) break;
+            }
+            return null;
         }
     }
 }
