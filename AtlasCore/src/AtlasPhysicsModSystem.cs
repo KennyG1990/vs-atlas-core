@@ -25,9 +25,10 @@ namespace AtlasCore
         {
             base.OnHeldInteractStart(slot, byEntity, blockSel, entitySel, firstEvent, ref handling);
             if (!firstEvent || handling == EnumHandHandling.PreventDefault || byEntity?.World == null) return;
+            if (AtlasPhysicsModSystem.Rests(byEntity.Api)) return;
 
             var sys = byEntity.Api?.ModLoader?.GetModSystem<AtlasPhysicsModSystem>();
-            if (sys?.Api == null) return;
+            if (sys?.Api == null || sys.Resting) return;
 
             if (byEntity.World.Side == EnumAppSide.Server)
             {
@@ -77,8 +78,11 @@ namespace AtlasCore
         RopeView ropeView; ClothView clothView;
         bool deltaDirty;
         bool restoredFromSave;
+        bool resting;
 
         public IAtlasPhysicsApi Api => this;
+        public bool Resting => resting;
+        public static bool Rests(ICoreAPI api) => api?.ObjectCache != null && api.ObjectCache.TryGetValue("villagers.off", out var off) && off is string[] mods && Array.IndexOf(mods, "atlasphysics") >= 0;
 
         public override double ExecuteOrder() => 0.05;
 
@@ -87,14 +91,18 @@ namespace AtlasCore
             Weights.Api ??= api;
             coreApi = api;
             api.RegisterItemClass("AtlasCore.DevWrenchItem", typeof(DevWrenchItem));
+            resting = Rests(api);
+            if (resting) return;
             if (api.ObjectCache != null) api.ObjectCache[ObjectCacheApiKey] = (IAtlasPhysicsApi)this;
             CollisionPatches.Install();
         }
 
         public override void StartServerSide(ICoreServerAPI api)
         {
+            if (resting || Rests(api)) { resting = true; api.Logger.Notification("[atlasphysics] resting (switched off by Kin & Craft)."); return; }
             sapi = api;
             AtlasGridRegistry.ResetSide(EnumAppSide.Server);
+            WayFinder.Reset();
             AtlasGridRegistry.ServerBlockAccessor = api.World?.BlockAccessor;
             yard = new BerthYard(api);
             ropes = new RopeYard(api, AtlasGridRegistry.ForSide(EnumAppSide.Server));
@@ -116,6 +124,7 @@ namespace AtlasCore
             api.Event.PlayerNowPlaying += player => SendFullSync(player);
             // Whoever appears or wakes up aboard belongs to the ship at once, also with no player near.
             api.Event.OnEntitySpawn += CollisionPatches.Appears; api.Event.OnEntityLoaded += CollisionPatches.Appears;
+            api.Event.OnEntityDespawn += OnEntityDespawn;
             serverListenerId = api.Event.RegisterGameTickListener(OnServerTick, 50);
 
             RegisterServerCommands(api);
@@ -123,6 +132,7 @@ namespace AtlasCore
 
         public override void StartClientSide(ICoreClientAPI api)
         {
+            if (resting || Rests(api)) { resting = true; return; }
             CollisionPatches.InstallClient(api);
             capi = api;
             AtlasGridRegistry.ResetSide(EnumAppSide.Client);
@@ -163,6 +173,16 @@ namespace AtlasCore
                 .EndSubCommand();
         }
 
+        void OnEntityDespawn(Entity e, EntityDespawnData reason)
+        {
+            if (e == null) return;
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            if (reg == null) return;
+            reg.EntityCarriers.TryRemove(e.EntityId, out _);
+            reg.CrossingOnto.TryRemove(e.EntityId, out _);
+            reg.CrossingOff.TryRemove(e.EntityId, out _);
+        }
+
         public override void Dispose()
         {
             if (sapi != null)
@@ -174,8 +194,9 @@ namespace AtlasCore
                 BerthPatches.ServerAboard = null;
                 // Whoever left the world while on a rope would hang on nothing in the next one.
                 RopeHands.Server.Clear();
+                WayFinder.Reset();
                 sapi.Event.SaveGameLoaded -= OnSaveGameLoaded;
-                sapi.Event.GameWorldSave -= OnGameWorldSave; sapi.Event.OnEntitySpawn -= CollisionPatches.Appears; sapi.Event.OnEntityLoaded -= CollisionPatches.Appears;
+                sapi.Event.GameWorldSave -= OnGameWorldSave; sapi.Event.OnEntitySpawn -= CollisionPatches.Appears; sapi.Event.OnEntityLoaded -= CollisionPatches.Appears; sapi.Event.OnEntityDespawn -= OnEntityDespawn;
                 if (serverListenerId != 0) sapi.Event.UnregisterGameTickListener(serverListenerId);
             }
             if (capi != null)
@@ -196,7 +217,7 @@ namespace AtlasCore
 
             forceProviders.Clear();
             buoyancyFields.Clear();
-            CollisionPatches.Uninstall();
+            if (!resting) CollisionPatches.Uninstall();
             base.Dispose();
         }
 
@@ -212,6 +233,7 @@ namespace AtlasCore
             if (saved != null && saved.Length > 0)
             {
                 AtlasSaveStore.DeserializeInto(saved, reg, sapi.World);
+                cloths?.SpreadAll();
                 sapi.Logger.Notification($"[atlasphysics] restored {reg.Bodies.Count} sub-grid bodies, {reg.Joints.GetAllHandles().Count} joints from SaveGame");
             }
             BroadcastFullSync();
@@ -230,15 +252,23 @@ namespace AtlasCore
 
         /// <summary>Physics runs in fixed steps of a fortieth of a second, however unevenly the server ticks.</summary>
         public const double StepSeconds = 0.025;
+        /// <summary>Optional test hook to supply observer positions on headless servers without connected players.</summary>
+        internal static Func<IEnumerable<Vec3d>> TestObserverPositions;
+        internal long DistantStepsSkipped { get; private set; }
         double owedTime, simTime;
+        ulong stepSeq;
         Land land;
+        readonly Dictionary<Guid, (Vec3d Pos, QuaternionD Rot)> stepFromBuf = new();
+        readonly HashSet<Guid> jointedBuf = new(), tiedBodiesBuf = new(), deferredBuf = new();
+        readonly Dictionary<Guid, double> bodyStepDtBuf = new();
+        readonly List<Vec3d> observerBuf = new();
 
         void OnServerTick(float dt)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null) return;
             owedTime = System.Math.Min(owedTime + System.Math.Clamp(dt, 0, 0.25), 0.25);
-            cloths.Tell(simTime); if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty && !reg.Cloths.Values.Any(c => c.Awake || c.CheckIn <= 0)) { foreach (var c in reg.Cloths.Values) c.CheckIn -= owedTime; simTime += owedTime; owedTime = 0; ropes.Tell(simTime); return; }
+            if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty && !reg.Cloths.Values.Any(c => c.Awake || c.CheckIn <= 0)) { foreach (var c in reg.Cloths.Values) c.CheckIn -= owedTime; simTime += owedTime; owedTime = 0; ropes.Tell(simTime); cloths.Tell(simTime); return; }
             yard.Tick(reg, reg.Bodies.Values.ToList(), dt, id => RemoveBody(id));
             var list = reg.Bodies.Values.ToList();
             foreach (var body in list)
@@ -256,6 +286,7 @@ namespace AtlasCore
             BroadcastPoses(reg);
             ropes.CarryClimbers();
             ropes.Tell(simTime);
+            cloths.Tell(simTime);
             // Blocks and tags changed through the API (a mod furling a sail, say) reach the clients too.
             foreach (var body in list)
             {
@@ -275,10 +306,79 @@ namespace AtlasCore
 
         void Step(SideRegistry reg, List<SubGridBody> list, double simDt)
         {
-            var stepFrom = new Dictionary<Guid, (Vec3d Pos, QuaternionD Rot)>();
+            stepSeq++;
+            stepFromBuf.Clear();
+            jointedBuf.Clear();
+            tiedBodiesBuf.Clear();
+            deferredBuf.Clear();
+            bodyStepDtBuf.Clear();
+            observerBuf.Clear();
+
+            foreach (var js in reg.Joints.SnapshotSpecs())
+            {
+                if (js.Type == JointType.Axle) continue;                      // that one is worked out exactly, and like everything else
+                jointedBuf.Add(js.BodyAId);
+                if (js.BodyBId != Guid.Empty) jointedBuf.Add(js.BodyBId);
+            }
+            if (!reg.Ropes.IsEmpty)
+                foreach (var r in reg.Ropes.Values)
+                {
+                    if (r.A.Tie == RopeTie.Body) tiedBodiesBuf.Add(r.A.BodyId);
+                    if (r.B.Tie == RopeTie.Body) tiedBodiesBuf.Add(r.B.BodyId);
+                }
+            if (!reg.Cloths.IsEmpty)
+                foreach (var c in reg.Cloths.Values)
+                    for (int k = 0; k < 4; k++) if (c.Ends[k].Tie == RopeTie.Body) tiedBodiesBuf.Add(c.Ends[k].BodyId);
+
+            if (TestObserverPositions != null)
+            {
+                foreach (var op in TestObserverPositions()) observerBuf.Add(op);
+            }
+            else
+            {
+                var online = sapi.World.AllOnlinePlayers;
+                for (int i = 0; i < online.Length; i++)
+                    if (online[i] is IServerPlayer { ConnectionState: EnumClientState.Playing, Entity: { } e })
+                        observerBuf.Add(e.Pos.XYZ);
+            }
+            bool canHalfRate = observerBuf.Count > 0 && (stepSeq & 1) == 1;
+
+            bool Wheeled(SubGridBody b) => jointedBuf.Contains(b.Id) || b.Tags.ContainsKey("wheelChassis");
+            bool ShouldDeferDistant(SubGridBody b)
+            {
+                if (!canHalfRate || b.SkippedDt > 0 || b.IsAnchored || b.IsSleeping || b.Axle != null || b.BlockCount == 0 || b.Simple || b.Brushes || b.Grounded || b.SubmergedBlocks > 0) return false;
+                if (b.AccumulatedForce.LengthSq() > 0 || b.AccumulatedTorque.LengthSq() > 0) return false;
+                if (Wheeled(b) || tiedBodiesBuf.Contains(b.Id)) return false;
+                if (ridersOf.TryGetValue(b.Id, out var rds) && rds.Count > 0) return false;
+                double far = 128.0 + b.BoundingRadius, farSq = far * far;
+                for (int i = 0; i < observerBuf.Count; i++)
+                {
+                    var op = observerBuf[i];
+                    double dx = b.Position.X - op.X, dy = b.Position.Y - op.Y, dz = b.Position.Z - op.Z;
+                    if (dx * dx + dy * dy + dz * dz <= farSq) return false;
+                }
+                if (Near(b, list) != null) return false;
+                var map = b.Map; var turn = b.Turn;
+                var mid = Rope.Of(b.Position) + turn.Out(map.Mid - Rope.Of(b.LocalCenterOfMass));
+                var room = turn.Room(map.Half) + new V3(8, 8, 8);
+                if (land.Any(mid - room, mid + room, false) || land.Any(mid - room, mid + room, true)) return false;
+                return true;
+            }
+
             foreach (var body in list)
             {
-                body.TakeAir(); stepFrom[body.Id] = (body.Position.Clone(), body.RotationQuat);
+                if (ShouldDeferDistant(body))
+                {
+                    body.SkippedDt = simDt;
+                    deferredBuf.Add(body.Id);
+                    DistantStepsSkipped++;
+                    continue;
+                }
+                double bDt = simDt + body.SkippedDt;
+                body.SkippedDt = 0.0;
+                bodyStepDtBuf[body.Id] = bDt;
+
+                body.TakeAir(); stepFromBuf[body.Id] = (body.Position.Clone(), body.RotationQuat);
                 body.CarrierBodyId = null;
 
                 if (body.IsAnchored)
@@ -287,30 +387,22 @@ namespace AtlasCore
                     body.AngularVelocity = new Vec3d();
                     body.AccumulatedForce.Set(0, 0, 0);
                     body.AccumulatedTorque.Set(0, 0, 0);
-                    Forces.Weather(body, sapi.World, simDt);
-                    foreach (var bag in body.Map.Bags) { (bag.Outside, bag.AboveSea) = (body.OutsideCelsius, body.Position.Y - sapi.World.SeaLevel); if (!double.IsNaN(bag.Celsius)) bag.Cool(simDt); }
+                    Forces.Weather(body, sapi.World, bDt);
+                    foreach (var bag in body.Map.Bags) { (bag.Outside, bag.AboveSea) = (body.OutsideCelsius, body.Position.Y - sapi.World.SeaLevel); if (double.IsNaN(bag.Celsius)) bag.Celsius = bag.Outside; else bag.Cool(bDt); }
                 }
                 foreach (var fp in forceProviders.Values)
                 {
-                    try { fp.ApplyForces(body, simDt, sapi); }
+                    try { fp.ApplyForces(body, bDt, sapi); }
                     catch (Exception ex) { sapi.Logger.Error($"[atlasphysics] ForceProvider '{fp.ProviderId}' error: {ex}"); }
                 }
                 if (body.IsSleeping || body.IsAnchored) continue;
-                Forces.Apply(body, sapi.World, land, buoyancyFields.Values, simDt);
-                if (body.Axle != null) Tread(body, (at, kg) => body.AddAmbientForce(new Vec3d(0, -kg * Air.Gravity, 0), at));
+                Forces.Apply(body, sapi.World, land, buoyancyFields.Values, bDt);
+                Tread(body, (at, kg) => body.AddAmbientForce(new Vec3d(0, -kg * Air.Gravity, 0), at));
             }
 
-            var jointed = new HashSet<Guid>();
-            foreach (var js in reg.Joints.SnapshotSpecs())
-            {
-                if (js.Type == JointType.Axle) continue;                      // that one is worked out exactly, and like everything else
-                jointed.Add(js.BodyAId);
-                if (js.BodyBId != Guid.Empty) jointed.Add(js.BodyBId);
-            }
-            bool Wheeled(SubGridBody b) => jointed.Contains(b.Id) || b.Tags.ContainsKey("wheelChassis");
             foreach (var body in list)
             {
-                if (body.IsAnchored || body.IsSleeping || !Wheeled(body)) continue;
+                if (body.IsAnchored || body.IsSleeping || deferredBuf.Contains(body.Id) || !Wheeled(body)) continue;
                 var tiltAxis = SubGridBody.Cross(body.RotationQuat.RotateVector(new Vec3d(0, 1, 0)), new Vec3d(0, 1, 0));
                 if (tiltAxis.LengthSq() > 1e-8) body.AccumulatedTorque.Add(tiltAxis * (body.Mass * (body.Tags.ContainsKey("wheelChassis") ? 20.0 : 12.0)));
             }
@@ -320,6 +412,9 @@ namespace AtlasCore
 
             foreach (var body in list)
             {
+                if (deferredBuf.Contains(body.Id)) continue;
+                double bDt = bodyStepDtBuf.TryGetValue(body.Id, out var d) ? d : simDt;
+
                 if (body.IsAnchored) { body.AccumulatedForce.Set(0, 0, 0); body.AccumulatedTorque.Set(0, 0, 0); continue; }
 
                 if (body.IsSleeping)
@@ -328,30 +423,31 @@ namespace AtlasCore
                     body.AccumulatedTorque.Set(0, 0, 0);
                     continue;
                 }
-                if (body.Axle != null) { Turn(body, reg, list, simDt); continue; }
+                if (body.Axle != null) { Turn(body, reg, list, bDt); continue; }
 
-                body.LinearVelocity = body.LinearVelocity + body.AccumulatedForce * (simDt / body.Moves);
-                body.AngularVelocity = body.AngularVelocity + body.Spin(body.AccumulatedTorque) * simDt;
+                body.LinearVelocity = body.LinearVelocity + body.AccumulatedForce * (bDt / body.Moves);
+                body.AngularVelocity = body.AngularVelocity + body.Spin(body.AccumulatedTorque) * bDt;
                 body.AccumulatedForce.Set(0, 0, 0);
                 body.AccumulatedTorque.Set(0, 0, 0);
                 if (Wheeled(body))                                    // springs and hinges are solved softly and need some calming
                 {
-                    double part = simDt / 0.05, spin = System.Math.Pow(body.Tags.ContainsKey("wheelChassis") ? 0.85 : 0.96, part);
+                    double part = bDt / 0.05, spin = System.Math.Pow(body.Tags.ContainsKey("wheelChassis") ? 0.85 : 0.96, part);
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X * System.Math.Pow(0.997, part), body.LinearVelocity.Y * System.Math.Pow(0.988, part), body.LinearVelocity.Z * System.Math.Pow(0.997, part));
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X * spin, body.AngularVelocity.Y * System.Math.Pow(0.98, part), body.AngularVelocity.Z * spin);
                 }
                 var near = Near(body, list);
-                bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, simDt);
+                bool heldWorld = false;
+                bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld);
 
                 ClampSpeeds(body, reg.Config);
 
                 var fromPos = body.Position;
                 var fromRot = body.RotationQuat;
-                body.Position = body.Position + body.LinearVelocity * simDt;
+                body.Position = body.Position + body.LinearVelocity * bDt;
                 double yawBefore = body.RotationQuat.ExtractYawRad();
-                body.RotationQuat = body.RotationQuat.IntegrateAngularVelocity(body.AngularVelocity, simDt);
+                body.RotationQuat = body.RotationQuat.IntegrateAngularVelocity(body.AngularVelocity, bDt);
                 // Wheeled and hitched bodies climb steps on their suspension; everything else is stopped by what it hits.
-                if (!jointed.Contains(body.Id)) BodyContacts.Resolve(body, fromPos, fromRot, sapi.World, land, near);
+                if (!jointedBuf.Contains(body.Id)) BodyContacts.Resolve(body, fromPos, fromRot, sapi.World, land, near);
                 double dYaw = body.RotationQuat.ExtractYawRad() - yawBefore;
                 while (dYaw > System.Math.PI) dYaw -= 2.0 * System.Math.PI;
                 while (dYaw < -System.Math.PI) dYaw += 2.0 * System.Math.PI;
@@ -359,18 +455,20 @@ namespace AtlasCore
 
                 // Terrain & larger-carrier deck support so wheeled carriages never sink through solid rock or moving decks.
                 body.Grounded = Wheeled(body) ? ApplyBodyTerrainFloor(body, sapi.World, reg) : held;
+                body.GroundedOnWorld = !Wheeled(body) && heldWorld;
 
                 bool hanging = !body.Grounded && body.SubmergedBlocks <= 0;    // in the air nothing ever lies still by itself
                 // What lies on its side rests on a dozen corners at once, and the sums never quite settle between them. A tree lies in its own twigs, and they take the rocking out of it.
-                bool settled = false; if (body.Brushes && body.Grounded) { settled = body.Stays(simDt); if (body.LinearVelocity.Length() + body.AngularVelocity.Length() * body.BoundingRadius < 1) { double less = System.Math.Pow(.1, simDt / .5); body.LinearVelocity *= less; body.AngularVelocity *= less; } }
-                if ((settled || body.LinearVelocity.Length() < reg.Config.SleepLinearThreshold && body.AngularVelocity.Length() < reg.Config.SleepAngularThreshold) && body.CarrierBodyId == null && !hanging && !jointed.Contains(body.Id))
+                bool settled = false; if ((body.Brushes || body.Simple) && body.Grounded) { settled = body.Stays(bDt); if (body.LinearVelocity.Length() + body.AngularVelocity.Length() * body.BoundingRadius < 1) { double less = System.Math.Pow(.1, bDt / .5); body.LinearVelocity *= less; body.AngularVelocity *= less; } }
+                if ((settled || body.LinearVelocity.Length() < reg.Config.SleepLinearThreshold && body.AngularVelocity.Length() < reg.Config.SleepAngularThreshold) && body.CarrierBodyId == null && !hanging && !jointedBuf.Contains(body.Id))
                 {
-                    body.LowMotionTimer += simDt;
+                    body.LowMotionTimer += bDt;
                     if (settled || body.LowMotionTimer >= reg.Config.SleepDelaySec)
                     {
                         body.IsSleeping = true;
                         body.LinearVelocity = new Vec3d();
                         body.AngularVelocity = new Vec3d();
+                        trodden[body.Id] = Trodden(body);
                     }
                 }
                 else
@@ -393,17 +491,17 @@ namespace AtlasCore
             // Propagate nested carrier deck displacement (carriage resting on moving ferry deck!) after all bodies finish pose integration.
             foreach (var body in list)
             {
-                if (body.IsAnchored) continue;
-                if (body.CarrierBodyId is { } cid && cid != body.Id && !reg.Joints.AreJointConnected(body.Id, cid) && reg.Bodies.TryGetValue(cid, out var carrier))
+                if (body.IsAnchored || deferredBuf.Contains(body.Id)) continue;
+                if (body.CarrierBodyId is { } cid && cid != body.Id && !reg.Joints.AreJointConnected(body.Id, cid) && reg.Bodies.TryGetValue(cid, out var carrier) && stepFromBuf.TryGetValue(cid, out var carrierFrom) && stepFromBuf.TryGetValue(body.Id, out var bodyFrom))
                 {
-                    var carrierDelta = carrier.Position - stepFrom[cid].Pos;
-                    var bodyDelta = body.Position - stepFrom[body.Id].Pos;
+                    var carrierDelta = carrier.Position - carrierFrom.Pos;
+                    var bodyDelta = body.Position - bodyFrom.Pos;
                     double corrX = (carrierDelta.X - bodyDelta.X) * 0.95;
                     double corrZ = (carrierDelta.Z - bodyDelta.Z) * 0.95;
                     if (System.Math.Abs(corrX) < 5.0 && System.Math.Abs(corrZ) < 5.0)
                         body.Position = new Vec3d(body.Position.X + corrX, body.Position.Y, body.Position.Z + corrZ);
 
-                    double turned = carrier.RotationQuat.ExtractYawRad() - stepFrom[cid].Rot.ExtractYawRad();
+                    double turned = carrier.RotationQuat.ExtractYawRad() - carrierFrom.Rot.ExtractYawRad();
                     if (System.Math.Abs(turned) > 1e-6)
                     {
                         var yawQ = QuaternionD.FromAxisAngle(new Vec3d(0, 1, 0), turned);
@@ -420,6 +518,86 @@ namespace AtlasCore
                         body.LinearVelocity.Z + (carrierVelAtBody.Z - body.LinearVelocity.Z) * 0.95);
                 }
             }
+
+            // #60: Auto-settle small loose weights (<= 9 blocks) back into world blocks once resting quietly on world ground with slack line.
+            AutoSettleLoose(reg, list, simDt);
+        }
+
+        void AutoSettleLoose(SideRegistry reg, List<SubGridBody> list, double dt)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var body = list[i];
+                if (!body.Loose || body.BlockCount <= 0 || body.BlockCount > 9 || body.IsAnchored || body.Axle != null || body.CarrierBodyId != null) continue;
+                if (!reg.Bodies.ContainsKey(body.Id) || jointedBuf.Contains(body.Id)) continue;
+                if (!body.GroundedOnWorld) { body.LooseQuiet = 0; continue; }
+                bool calm = body.IsSleeping || (body.LinearVelocity.LengthSq() < 0.25 * 0.25 && body.AngularVelocity.LengthSq() < 0.30 * 0.30);
+                if (!calm || IsLoosePulled(reg, body)) { body.LooseQuiet = 0; continue; }
+                body.LooseQuiet += dt;
+                if (body.LooseQuiet < 0.8) continue;
+                if (!Settle(body.Id, TurnSettledBlock, up: 1))
+                {
+                    // No free/unclaimed slot right here: back off for 5 s and stay asleep at 0 CPU.
+                    body.LooseQuiet = -4.0;
+                }
+            }
+        }
+
+        bool IsLoosePulled(SideRegistry reg, SubGridBody body)
+        {
+            double px = 0, py = 0, pz = 0;
+            bool any = false;
+            foreach (var r in reg.Ropes.Values)
+            {
+                bool aOn = r.A.Tie == RopeTie.Body && r.A.BodyId == body.Id;
+                bool bOn = r.B.Tie == RopeTie.Body && r.B.BodyId == body.Id;
+                if (aOn == bOn || r.Tension <= 1.0) continue;
+                any = true;
+                var knot = aOn ? r.PointAt(0) : r.PointAt(r.Length);
+                double probeS = aOn ? System.Math.Min(r.Length, 0.75) : System.Math.Max(0, r.Length - 0.75);
+                var next = r.PointAt(probeS);
+                var dir = next - knot;
+                double len = dir.Length();
+                if (len < 1e-4)
+                {
+                    var far = aOn ? r.PointAt(r.Length) : r.PointAt(0);
+                    dir = far - knot;
+                    len = dir.Length();
+                }
+                if (len < 1e-4) continue;
+                double scale = r.Tension / len;
+                px += dir.X * scale;
+                py += dir.Y * scale;
+                pz += dir.Z * scale;
+            }
+            if (!any) return false;
+            double effWeight = System.Math.Max(0.0, body.Mass - body.SubmergedBlocks * 1000.0) * Air.Gravity;
+            double grip = body.Grip > 0 ? body.Grip : 0.5;
+            double fUp = System.Math.Max(0.0, py);
+            double fHoriz = System.Math.Sqrt(px * px + pz * pz);
+            double nForce = System.Math.Max(0.0, effWeight - fUp);
+            double fHold = grip * nForce;
+            // 0.78 / 0.80 margin below RopeWerks' 0.92 / 0.95 breakaway threshold prevents settle/loosen oscillation.
+            return fUp > effWeight * 0.78 || fHoriz > System.Math.Max(120.0, fHold * 0.80);
+        }
+
+        Block TurnSettledBlock(Block b, System.Func<Vec3i, Vec3i> turn)
+        {
+            if (b == null) return null;
+            if (b.Variant != null && b.Variant.TryGetValue("side", out var side) && BlockFacing.FromCode(side) is { } f)
+            {
+                var nf = BlockFacing.FromNormal(turn(f.Normali));
+                if (nf != null && sapi.World.GetBlock(b.CodeWithVariant("side", nf.Code)) is { Id: > 0 } rot) return rot;
+                return b;
+            }
+            var upAxis = turn(new Vec3i(0, 1, 0));
+            if (upAxis.Y == 1)
+            {
+                var eastAxis = turn(new Vec3i(1, 0, 0));
+                int yawTurns = GameMath.Mod((int)System.Math.Round(System.Math.Atan2(eastAxis.Z, eastAxis.X) / (System.Math.PI / 2)), 4);
+                if (yawTurns != 0 && b.GetRotatedBlockCode(yawTurns * 90) is { } code && sapi.World.GetBlock(code) is { Id: > 0 } rot2) return rot2;
+            }
+            return b;
         }
 
         static List<SubGridBody> Near(SubGridBody body, List<SubGridBody> list)
@@ -448,14 +626,43 @@ namespace AtlasCore
             body.IsSleeping = true; body.LinearVelocity = new Vec3d(); body.AngularVelocity = new Vec3d(); trodden[body.Id] = Trodden(body);
         }
 
-        readonly Dictionary<Guid, double> trodden = new(); double dozed;
-        double Trodden(SubGridBody body) { double sum = 0; Tread(body, (at, kg) => sum += SubGridBody.Cross(at - body.Axle.At, new Vec3d(0, -kg * Air.Gravity, 0)).Dot(body.Axle.Along)); return sum; }
+        readonly record struct TreadLoad(double Mass, double Mx, double Mz, double Torque);
+        readonly Dictionary<Guid, TreadLoad> trodden = new(); double dozed;
+        TreadLoad Trodden(SubGridBody body)
+        {
+            if (body.Axle != null)
+            {
+                double torque = 0;
+                Tread(body, (at, kg) => torque += SubGridBody.Cross(at - body.Axle.At, new Vec3d(0, -kg * Air.Gravity, 0)).Dot(body.Axle.Along));
+                return new TreadLoad(0, 0, 0, torque);
+            }
+            if (!ridersOf.TryGetValue(body.Id, out var riders) || riders.Count == 0) return default;
+            var com = body.LocalCenterOfMass;
+            double mass = 0, mx = 0, mz = 0;
+            foreach (var r in riders)
+            {
+                if (sapi.World.GetEntityById(r.EntityId) is not { Alive: true } e) continue;
+                double kg = e is EntityHumanoid ? 80 : System.Math.Max(1, e.Properties?.Weight ?? 1);
+                mass += kg;
+                mx += kg * (r.X - com.X);
+                mz += kg * (r.Z - com.Z);
+            }
+            return new TreadLoad(mass, mx, mz, 0);
+        }
 
         /// <summary>Who stands on it, where, and how heavy they are.</summary>
         void Tread(SubGridBody body, System.Action<Vec3d, double> with)
         {
             if (!ridersOf.TryGetValue(body.Id, out var riders)) return;
-            foreach (var r in riders) if (sapi.World.GetEntityById(r.EntityId) is { } e) with(body.LocalToWorld(new Vec3d(r.X, r.Y, r.Z)), e is EntityHumanoid ? 80 : System.Math.Max(1, e.Properties?.Weight ?? 1));
+            foreach (var r in riders) if (sapi.World.GetEntityById(r.EntityId) is { Alive: true } e) with(body.LocalToWorld(new Vec3d(r.X, r.Y, r.Z)), e is EntityHumanoid ? 80 : System.Math.Max(1, e.Properties?.Weight ?? 1));
+        }
+
+        public IReadOnlyList<(double Kg, Vec3d Local)> RidersOn(Guid bodyId)
+        {
+            if (sapi == null || !ridersOf.TryGetValue(bodyId, out var riders) || riders.Count == 0) return Array.Empty<(double, Vec3d)>();
+            var list = new List<(double, Vec3d)>(riders.Count);
+            foreach (var r in riders) if (sapi.World.GetEntityById(r.EntityId) is { Alive: true } e) list.Add((e is EntityHumanoid ? 80 : System.Math.Max(1, e.Properties?.Weight ?? 1), new Vec3d(r.X, r.Y, r.Z)));
+            return list;
         }
 
         /// <summary>A sleeping deck wakes when somebody steps on it or off it who could move it, and when what it lies on has gone.</summary>
@@ -464,9 +671,20 @@ namespace AtlasCore
             if ((dozed += dt) < .2) return; dozed = 0;
             foreach (var body in list)
             {
-                if (body.Axle is not { } axle || !body.IsSleeping) continue;
-                double now = Trodden(body), more = now - (trodden.TryGetValue(body.Id, out double was) ? was : 0);
-                if (System.Math.Abs(more) > 50 && System.Math.Sign(more) != axle.Stopped || !axle.Held(body, sapi.World, Near(body, list))) body.Wake();
+                if (!body.IsSleeping) continue;
+                var now = Trodden(body);
+                trodden.TryGetValue(body.Id, out var was);
+                if (body.Axle is { } axle)
+                {
+                    double more = now.Torque - was.Torque;
+                    if (!axle.Held(body, sapi.World, Near(body, list)) || System.Math.Abs(more) > 50 && System.Math.Sign(more) != axle.Stopped) body.Wake();
+                }
+                else
+                {
+                    double dm = System.Math.Abs(now.Mass - was.Mass);
+                    double dmx = now.Mx - was.Mx, dmz = now.Mz - was.Mz;
+                    if (dm > 5 || dmx * dmx + dmz * dmz > 15 * 15) { trodden[body.Id] = now; body.Wake(); }
+                }
             }
         }
 
@@ -791,7 +1009,10 @@ namespace AtlasCore
         public ISubGridBody Aboard(Entity entity) => DeckWalk.Aboard(entity);
 
         public IReadOnlyList<Vec3d> FindWayAboard(EntityAgent who, Vec3d goal) =>
-            DeckWalk.Aboard(who) is { } b && goal != null ? DeckWalk.MapOf(b, who).Find(Rope.Of(b.WorldToLocal(who.Pos.XYZ)), Rope.Of(goal))?.ConvertAll(l => new Vec3d(l.At.X, l.At.Y, l.At.Z)) : null;
+            !resting && DeckWalk.Aboard(who) is { } b && goal != null && SubGridBody.IsFinite(goal) ? DeckWalk.MapOf(b, who).Find(Rope.Of(b.WorldToLocal(who.Pos.XYZ)), Rope.Of(goal))?.ConvertAll(l => new Vec3d(l.At.X, l.At.Y, l.At.Z)) : null;
+
+        public IReadOnlyList<Vec3d> FindWay(EntityAgent who, Vec3d worldGoal) =>
+            resting ? null : DeckWalk.FindWay(who, worldGoal);
 
         public double RoomToTurn(BlockPos hub, Vec3d middle, Vec3d axis, double reach) =>
             coreApi != null && AtlasGridRegistry.ForSide(coreApi.Side) is { } reg ? Sweep.Room(reg, coreApi.World.BlockAccessor, hub, middle, axis, reach) : reach;
@@ -903,12 +1124,32 @@ namespace AtlasCore
             body.SyncedVersion = body.Version;
             body.News.Clear();
             body.NewsAll = false;
-            foreach (var (pos, _) in collected) if (ba.GetBlockEntity(pos) is { } open) BerthYard.CloseFor(sapi, open);
+            var own = new HashSet<BlockPos>(collected.Count);
+            foreach (var (pos, _) in collected)
+            {
+                own.Add(pos);
+                if (ba.GetBlockEntity(pos) is { } open) BerthYard.CloseFor(sapi, open);
+            }
             var bulk = sapi.World.GetBlockAccessorBulkUpdate(true, true);
             foreach (var (pos, _) in collected) bulk.SetBlock(0, pos, BlockLayersAccess.Solid);
             bulk.Commit();
-            CloseWaterBehind(ba, collected.Select(c => c.Pos).ToList());
-            foreach (var (pos, _) in collected) ba.TriggerNeighbourBlockUpdate(pos);
+            var border = new List<BlockPos>();
+            bool wet = false;
+            var probe = new BlockPos(0);
+            foreach (var (pos, _) in collected)
+            {
+                bool edge = false;
+                foreach (var face in BlockFacing.ALLFACES)
+                {
+                    probe.Set(pos.X + face.Normali.X, pos.Y + face.Normali.Y, pos.Z + face.Normali.Z);
+                    if (own.Contains(probe)) continue;
+                    if (!wet && face != BlockFacing.DOWN && ba.GetBlock(probe, BlockLayersAccess.Fluid) is { Id: not 0, BlockMaterial: EnumBlockMaterial.Water }) wet = true;
+                    if (!edge && ba.GetBlock(probe, BlockLayersAccess.Solid).Id != 0) edge = true;
+                }
+                if (edge) border.Add(pos);
+            }
+            if (wet) CloseWaterBehind(ba, collected.Select(c => c.Pos).ToList());
+            foreach (var pos in border) ba.TriggerNeighbourBlockUpdate(pos);
             ropes.Changed(body);
             yard.Fill(reg, body);
             return body;
@@ -969,17 +1210,70 @@ namespace AtlasCore
             double mx = com.X - .5, my = com.Y - .5, mz = com.Z - .5; Vec3d m = new(way[0].X * mx + way[1].X * my + way[2].X * mz, way[0].Y * mx + way[1].Y * my + way[2].Y * mz, way[0].Z * mx + way[1].Z * my + way[2].Z * mz);
             int ox = (int)System.Math.Floor(body.Position.X - m.X), oy = (int)System.Math.Floor(body.Position.Y - m.Y + .001), oz = (int)System.Math.Floor(body.Position.Z - m.Z);
             BlockPos To(VoxelCell c, int dx, int dy, int dz) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + dx, oy + t.Y + dy, oz + t.Z + dz, 0); }
-            bool Room(BlockPos p) => ba.GetChunkAtBlockPos(p) != null && Underfoot.GivesWay(ba.GetBlock(p, BlockLayersAccess.Solid)) && !(sapi.World.Claims?.Get(p) is { Length: > 0 });
+            HashSet<string> allowedOwners = null;
+            if (body.Tags.TryGetValue("atlasClaimOwners", out var rawOwners) && !string.IsNullOrWhiteSpace(rawOwners))
+            {
+                allowedOwners = new HashSet<string>(System.StringComparer.Ordinal);
+                foreach (var uid in rawOwners.Split(',')) if (!string.IsNullOrWhiteSpace(uid)) allowedOwners.Add(uid.Trim());
+            }
+            bool ClaimAllowed(BlockPos p)
+            {
+                var claims = sapi.World.Claims?.Get(p);
+                if (claims == null || claims.Length == 0) return true;
+                if (allowedOwners == null || allowedOwners.Count == 0) return false;
+                for (int i = 0; i < claims.Length; i++)
+                {
+                    var cl = claims[i];
+                    bool ok = !string.IsNullOrEmpty(cl.OwnedByPlayerUid) && allowedOwners.Contains(cl.OwnedByPlayerUid);
+                    if (!ok && cl.PermittedPlayerUids != null)
+                    {
+                        foreach (var uid in allowedOwners)
+                            if (cl.PermittedPlayerUids.TryGetValue(uid, out var flags) && flags.HasFlag(EnumBlockAccessFlags.BuildOrBreak)) { ok = true; break; }
+                    }
+                    if (!ok) return false;
+                }
+                return true;
+            }
+            bool Room(BlockPos p) => ba.GetChunkAtBlockPos(p) != null && Underfoot.GivesWay(ba.GetBlock(p, BlockLayersAccess.Solid)) && ClaimAllowed(p);
+            bool Supported(int dx, int dy, int dz)
+            {
+                var set = new HashSet<(int, int, int)>(cells.Count);
+                for (int i = 0; i < cells.Count; i++) { var p = To(cells[i], dx, dy, dz); set.Add((p.X, p.Y, p.Z)); }
+                for (int i = 0; i < cells.Count; i++)
+                {
+                    if (cells[i].Leafy) continue;
+                    var below = To(cells[i], dx, dy, dz).DownCopy();
+                    if (set.Contains((below.X, below.Y, below.Z))) continue;
+                    if (ba.GetChunkAtBlockPos(below) != null && !Underfoot.GivesWay(ba.GetBlock(below, BlockLayersAccess.MostSolid))) return true;
+                }
+                return false;
+            }
             (int X, int Y, int Z)? at = null;
-            for (int dy = 0; dy <= up && at == null; dy++) foreach (var (dx, dz) in new[] { (0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1) })
-                if (cells.All(c => c.Leafy || Room(To(c, dx, dy, dz)))) { at = (dx, dy, dz); break; }
+            if (body.Loose)
+            {
+                // Prefer straight-up (0,0) before horizontal shifts, and require real ground support so loose weights never settle mid-air off a ledge.
+                for (int dy = 0; dy <= up && at == null; dy++)
+                    if (cells.All(c => c.Leafy || Room(To(c, 0, dy, 0))) && Supported(0, dy, 0)) at = (0, dy, 0);
+                for (int dy = 0; dy <= up && at == null; dy++)
+                    foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1) })
+                        if (cells.All(c => c.Leafy || Room(To(c, dx, dy, dz))) && Supported(dx, dy, dz)) { at = (dx, dy, dz); break; }
+            }
+            else
+            {
+                for (int dy = 0; dy <= up && at == null; dy++) foreach (var (dx, dz) in new[] { (0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1) })
+                    if (cells.All(c => c.Leafy || Room(To(c, dx, dy, dz)))) { at = (dx, dy, dz); break; }
+            }
             if (at is not { } o) return false;
+            int yawTurns = way[1].Y == 1 ? GameMath.Mod((int)System.Math.Round(System.Math.Atan2(way[0].Z, way[0].X) / (System.Math.PI / 2)), 4) : 0;
             var put = new List<BlockPos>();
             foreach (var c in cells)
             {
                 var to = To(c, o.X, o.Y, o.Z); if (c.Leafy && !Room(to) || sapi.World.GetBlock(c.ResolvedBlockId) is not { } b) continue;
                 ba.SetBlock((turned?.Invoke(b, v => Turn(v.X, v.Y, v.Z)) ?? b).Id, to); put.Add(to); if (c.BlockEntityNbt == null || ba.GetBlockEntity(to) is not { } be) continue;
-                var tree = new TreeAttribute(); tree.FromBytes(c.BlockEntityNbt); tree.SetInt("posx", to.X); tree.SetInt("posy", to.InternalY); tree.SetInt("posz", to.Z); be.FromTreeAttributes(tree, sapi.World); be.MarkDirty(true);
+                var tree = new TreeAttribute(); tree.FromBytes(c.BlockEntityNbt); tree.SetInt("posx", to.X); tree.SetInt("posy", to.InternalY); tree.SetInt("posz", to.Z);
+                if (yawTurns != 0 && be is IRotatable rotBe)
+                    rotBe.OnTransformed(sapi.World, tree, yawTurns * 90, new Dictionary<int, AssetLocation>(), new Dictionary<int, AssetLocation>(), null);
+                be.FromTreeAttributes(tree, sapi.World); be.MarkDirty(true);
             }
             Vec3d Knot(Vec3d l) { double x = l.X - .5, y = l.Y - .5, z = l.Z - .5; return new Vec3d(ox + o.X + .5 + way[0].X * x + way[1].X * y + way[2].X * z, oy + o.Y + .5 + way[0].Y * x + way[1].Y * y + way[2].Y * z, oz + o.Z + .5 + way[0].Z * x + way[1].Z * y + way[2].Z * z); }
             BlockPos Cell(BlockPos c) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + o.X, oy + t.Y + o.Y, oz + t.Z + o.Z, 0); }
@@ -994,6 +1288,7 @@ namespace AtlasCore
             body.SetBlocks(blocks.Select(b => (b.At.X - o.X, b.At.Y - o.Y, b.At.Z - o.Z, b.Block.Code.ToString(), (byte[])null)));
             body.Position = new Vec3d(o.X + body.LocalCenterOfMass.X, o.Y + body.LocalCenterOfMass.Y, o.Z + body.LocalCenterOfMass.Z);
             body.PrevPosition = body.Position.Clone();
+            if (body.BlockCount > 400) body.Draw();
             return body;
         }
 
@@ -1043,6 +1338,7 @@ namespace AtlasCore
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null || !reg.Bodies.TryRemove(id, out var gone)) return false;
+            trodden.Remove(id);
             yard?.Clear(reg, gone);
             foreach (var j in reg.Joints.GetAllHandles().Where(x => x.BodyAId == id || x.BodyBId == id).ToList())
                 reg.Joints.Remove(j.Id);

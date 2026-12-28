@@ -57,9 +57,12 @@ namespace AtlasCore.Client
         void Take(AtlasRopeDto d, double at)
         {
             if (Rope.Unpack(d) is not { } r) return;
+            // Normalize client rope to canonical fine piece count so a rope unpacked while coarse restores full length on fine updates.
+            int wantN = RopeLine.PiecesFor(r.Length, r.Spec.Straight);
+            if (r.Line.Pieces != wantN) r.Line.Lay(Rope.Along(r.Line.P, wantN));
             if (!tracks.TryGetValue(r.Id, out var t)) tracks[r.Id] = t = new Track();
             // Tied differently or longer now, but still the same rope on screen: it carries on from where it is drawn.
-            if (Reg.Ropes.TryGetValue(r.Id, out var old)) { r.Line.P = old.Line.P.Length == r.Line.P.Length ? old.Line.P : Rope.Along(old.Line.P, r.Length, r.Spec.Straight); if (Held == old) Held = r; }
+            if (Reg.Ropes.TryGetValue(r.Id, out var old)) { r.Line.P = old.Line.P.Length == r.Line.P.Length ? old.Line.P : Rope.Along(old.Line.P, wantN); if (Held == old) Held = r; }
             Reg.Ropes[r.Id] = r;
             Add(t, at, Rope.Points(d.Shape), d.Shape);
         }
@@ -94,6 +97,7 @@ namespace AtlasCore.Client
             RopeTie.World => Rope.Of(e.At),
             RopeTie.Body when Reg.Bodies.TryGetValue(e.BodyId, out var b) => Rope.Of(b.LocalToWorld(e.At)),
             RopeTie.Hand when capi.World.GetEntityById(e.EntityId) is { } who => RopeYard.Hand(who),
+            RopeTie.Cloth when Reg.Cloths.TryGetValue(e.ClothId, out var c) && c.Seen is { } seen => seen.P[Cloth.Corner(seen, System.Math.Clamp(e.Corner, 0, 3))],
             _ => null
         };
 
@@ -108,10 +112,15 @@ namespace AtlasCore.Client
                 {
                     // It runs off a drum: longer with every moment.
                     double q = l.Count > 1 && l[1].Out > 0 ? l[0].Out + (l[1].Out - l[0].Out) * System.Math.Clamp((play - l[0].T) / (l[1].T - l[0].T), 0, 1) : l[0].Out;
-                    r.Line.Length = q; if (RopeLine.PiecesFor(q, false) != r.Line.Pieces) r.Line.Lay(Rope.Along(r.Line.P, q, false));
+                    r.Line.Length = q;
+                }
+                if (!r.Spec.Straight)
+                {
+                    int wantN = RopeLine.PiecesFor(r.Line.Length, false);
+                    if (wantN != r.Line.Pieces) r.Line.Lay(Rope.Along(r.Line.P, wantN));
                 }
                 int n = r.Line.Pieces;
-                V3[] Fit(V3[] p) => p.Length == n + 1 ? p : Rope.Along(p, r.Length, r.Spec.Straight);
+                V3[] Fit(V3[] p) => p.Length == n + 1 ? p : Rope.Along(p, n);
                 V3[] a = Fit(l[0].P), b = l.Count > 1 ? Fit(l[1].P) : a; double s = l.Count > 1 ? System.Math.Clamp((play - l[0].T) / (l[1].T - l[0].T), 0, 1) : 1;
                 var p = r.Line.P;
                 for (int i = 0; i <= n; i++) p[i] = a[i] + (b[i] - a[i]) * s;
@@ -355,7 +364,17 @@ namespace AtlasCore.Client
             foreach (var r in Reg.Ropes.Values)
             {
                 if (!tracks.TryGetValue(r.Id, out var t)) continue;
-                var p = r.Line.P; double near = System.Math.Min((p[0] - Rope.Of(cam)).Length, System.Math.Min((p[^1] - Rope.Of(cam)).Length, (r.Line.PointAt(r.Length / 2) - Rope.Of(cam)).Length));
+                var p = r.Line.P;
+                // ClothView (RenderOrder 0.455) just stepped cloth corners; re-snap cloth-tethered shroud endpoints before building rope meshes so there is zero frame lag.
+                if (!shadow && (r.A.Tie == RopeTie.Cloth || r.B.Tie == RopeTie.Cloth))
+                {
+                    int n = r.Line.Pieces;
+                    V3 da = Knot(r.A) is { } ka ? ka - p[0] : default;
+                    V3 db = Knot(r.B) is { } kb ? kb - p[n] : default;
+                    if (da.Dot(da) > 1e-10 || db.Dot(db) > 1e-10)
+                        for (int i = 0; i <= n; i++) { double q = (double)i / n; p[i] += da * (1 - q) + db * q; }
+                }
+                double near = System.Math.Min((p[0] - Rope.Of(cam)).Length, System.Math.Min((p[^1] - Rope.Of(cam)).Length, (r.Line.PointAt(r.Length / 2) - Rope.Of(cam)).Length));
                 if (near - r.Length > view) continue;
                 if (!shadow) Build(r, t, near);
                 if (t.Mesh == null || t.Mesh.Disposed) continue;

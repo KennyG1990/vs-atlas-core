@@ -28,11 +28,26 @@ namespace AtlasCore.Client
         public int Wide => into?.Width ?? 0;
         public int High => into?.Height ?? 0;
 
-        GridMesher Of(SubGridBody body)
+        const double FrameBudgetMs = 9;
+
+        GridMesher Of(SubGridBody body, System.Diagnostics.Stopwatch frame, ref bool builtAny)
         {
-            if (Drawn?.Invoke(body.Id) is { } there && there.Of == body) return there;
-            if (!own.TryGetValue(body.Id, out var made)) own[body.Id] = made = new GridMesher(capi, body);
-            made.Refresh(.35f); foreach (var p in made.Parts) { made.Renew(p); p.Update?.Invoke(p, body, .05f); }          // nobody else turns its wheels
+            if (Drawn?.Invoke(body.Id) is { } there && there.Of == body)
+            {
+                if (own.Remove(body.Id, out var stale)) stale.Dispose();
+                return there;
+            }
+            if (!own.TryGetValue(body.Id, out var made) || made.Of != body)
+            {
+                made?.Dispose();
+                own[body.Id] = made = new GridMesher(capi, body);
+            }
+            double left = System.Math.Max(0, FrameBudgetMs - frame.Elapsed.TotalMilliseconds);
+            if (!builtAny || left > 0)
+            {
+                if (made.Refresh(.35f, left, builtAny)) builtAny = true;
+            }
+            foreach (var p in made.Parts) { made.Renew(p); p.Update?.Invoke(p, body, .05f); }          // nobody else turns its wheels
             return made;
         }
 
@@ -49,8 +64,8 @@ namespace AtlasCore.Client
         public bool Paint(int wide, int high, IReadOnlyList<(ISubGridBody Body, float[] Place)> what, float[] view, float deep, Vec3f light, bool balloons = true, float bright = 1)
         {
             var r = capi.Render; var prog = r.CurrentActiveShader; if (prog == null || wide < 1 || high < 1) return false;
-            var before = r.CurrentFrameBuffer; bool whole = true; var meshes = new List<(GridMesher Mesher, float[] Place)>();
-            foreach (var (b, place) in what) if (b is SubGridBody body && body.BlockCount > 0) { var m = Of(body); whole &= m.UpToDate; meshes.Add((m, place)); }        // before the picture is begun: drawing a model takes the graphics card's attention
+            var before = r.CurrentFrameBuffer; bool whole = true, builtAny = false; var frame = System.Diagnostics.Stopwatch.StartNew(); var meshes = new List<(GridMesher Mesher, float[] Place)>();
+            foreach (var (b, place) in what) if (b is SubGridBody body && body.BlockCount > 0) { var m = Of(body, frame, ref builtAny); whole &= m.UpToDate; meshes.Add((m, place)); }        // before the picture is begun: drawing a model takes the graphics card's attention
             if (into == null || into.Width != wide || into.Height != high) { Drop(); int depth = GL.GetInteger(GetPName.DepthFunc); into = r.CreateFrameBuffer(Paper(wide, high)); GL.DepthFunc((DepthFunction)depth); }          // making one changes how depths are compared, and every other window of this frame would lose its words
             r.CurrentFrameBuffer = into; r.ClearFrameBuffer(into, new float[] { 0, 0, 0, 0 });
             r.GLDepthMask(true); r.GLEnableDepthTest(); r.GlDisableCullFace(); r.GlToggleBlend(false);
@@ -64,6 +79,7 @@ namespace AtlasCore.Client
             {
                 Mat4f.Mul(at, view, place); prog.UniformMatrix("modelViewMatrix", at); prog.UniformMatrix("modelMatrix", place);
                 foreach (var mesh in m.Meshes) if (mesh is { Disposed: false, Initialized: true }) r.RenderMultiTextureMesh(mesh, "tex2d");
+                foreach (var mesh in m.NoCullMeshes) if (mesh is { Disposed: false, Initialized: true }) r.RenderMultiTextureMesh(mesh, "tex2d");
                 foreach (var p in m.Parts)
                 {
                     if (p.Hidden || p.OpenAir && !balloons || p.Ref is not { Disposed: false, Initialized: true }) continue;

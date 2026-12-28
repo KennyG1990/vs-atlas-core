@@ -84,9 +84,9 @@ namespace AtlasCore.Physics
 
         Section At(int cx, int cy, int cz)
         {
-            var at = (cx, cy, cz); if (last != null && lastAt == at) return last;
+            var at = (cx, cy, cz); if (last != null && lastAt == at && !last.Stale && !last.Stirred) return last;
             if (!sections.TryGetValue(at, out var s)) sections[at] = s = new Section();
-            if (s.Checked != turn)
+            if (s.Checked != turn || s.Stale || s.Stirred)
             {
                 s.Checked = turn; var chunk = cy < 0 ? null : ba.GetChunk(cx, cy, cz);
                 if (chunk == null) { s.Chunk = null; s.Data = null; s.Solid = s.Wet = s.SolidParts = s.WetParts = null; }

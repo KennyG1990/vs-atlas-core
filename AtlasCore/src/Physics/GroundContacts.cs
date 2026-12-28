@@ -22,7 +22,7 @@ namespace AtlasCore.Physics
         sealed class Moving
         {
             public readonly SubGridBody Body; public V3 V, W; public readonly double Give; public readonly bool Fixed; readonly M3 turn; readonly double[] inv; readonly Axle axle; readonly V3 along, arm; readonly double ease;
-            public Moving(SubGridBody b) { Body = b; V = Rope.Of(b.LinearVelocity); W = Rope.Of(b.AngularVelocity); Fixed = b.IsAnchored; Give = 1 / b.Moves; turn = b.Turn; inv = b.InverseInertia;
+            public Moving(SubGridBody b) { Body = b; V = Rope.Of(b.LinearVelocity); W = Rope.Of(b.AngularVelocity); Fixed = b.IsAnchored || b.Axle != null; Give = 1 / b.Moves; turn = b.Turn; inv = b.InverseInertia;
                 if ((axle = b.Axle) != null) (along, arm, ease) = (Rope.Of(axle.Along), Rope.Of(b.Position - axle.At), 1 / axle.Inertia(b)); }
             V3 Spun(V3 t) { t = turn.In(t); return turn.Out(inv[0] * t.X + inv[3] * t.Y + inv[4] * t.Z, inv[3] * t.X + inv[1] * t.Y + inv[5] * t.Z, inv[4] * t.X + inv[5] * t.Y + inv[2] * t.Z); }
             public V3 At(V3 r) => V + W.Cross(r);
@@ -33,8 +33,11 @@ namespace AtlasCore.Physics
             public void Tell() { Body.LinearVelocity = Rope.Of(V); Body.AngularVelocity = Rope.Of(W); }
         }
 
-        public static bool Solve(SubGridBody body, IWorldAccessor world, Land land, List<SubGridBody> near, double dt)
+        public static bool Solve(SubGridBody body, IWorldAccessor world, Land land, List<SubGridBody> near, double dt) => Solve(body, world, land, near, dt, out _);
+
+        public static bool Solve(SubGridBody body, IWorldAccessor world, Land land, List<SubGridBody> near, double dt, out bool onWorld)
         {
+            onWorld = false;
             // Whatever has fallen over lies on its sides: there every corner can stand on something, and what was its underside is one side among others.
             List<Contact> hits = null; var map = body.Map; var turn = body.Turn; bool over = turn.Out(0, 1, 0).Y < .85, brushes = body.Brushes;
             var ba = world.BlockAccessor; var bp = new BlockPos(0); V3 at = Rope.Of(body.Position), com = Rope.Of(body.LocalCenterOfMass), lin = Rope.Of(body.LinearVelocity), ang = Rope.Of(body.AngularVelocity);
@@ -47,7 +50,8 @@ namespace AtlasCore.Physics
                 V3 lo = at + mid - room, hi = at + mid + room; var more = new V3(far, far + 1.1, far); bool ground = land.Any(lo - more, hi + more); List<SubGridBody> by = null;
                 if (near != null) foreach (var o in near) if (o.Map.Near(o.Turn.In(at + mid - Rope.Of(o.Position)) + Rope.Of(o.LocalCenterOfMass), o.Turn.RoomIn(room + new V3(far + .7, far + .7, far + .7)))) (by ??= new()).Add(o);
                 if (!ground && by == null) continue;
-                for (int i = chunk.Feet; i < chunk.FeetEnd && !over; i++)
+                int footStep = body.Simple && map.Feet.Length > 32 ? System.Math.Max(1, map.Feet.Length / 32) : 1;
+                for (int i = chunk.Feet; i < chunk.FeetEnd && !over; i += footStep)
                 {
                     var f = map.Feet[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r;
                     // Look a little inwards, so that a hull lying along a wall does not stand on the wall.
@@ -75,16 +79,17 @@ namespace AtlasCore.Physics
                         var ro = p - Rope.Of(o.Position); if (ro.Dot(ro) > (o.BoundingRadius + 1) * (o.BoundingRadius + 1)) continue;
                         var l = o.Turn.In(new V3(qx, p.Y, qz) - Rope.Of(o.Position)) + Rope.Of(o.LocalCenterOfMass);
                         int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y - .02), cz = (int)System.Math.Floor(l.Z);
+                        if (!o.Map.HasHard(cx, cy, cz) || o.Map.HasHard(cx, cy + 1, cz)) continue;
                         foreach (var x in o.Boxes(cx, cy, cz))
                         {
                             double d = cy + x.Y2 - l.Y;
-                            if (l.X - cx < x.X1 || l.X - cx > x.X2 || l.Z - cz < x.Z1 || l.Z - cz > x.Z2 || d < -.02 || d > .6 || o.HasCell(cx, cy + 1, cz)) continue;
+                            if (l.X - cx < x.X1 || l.X - cx > x.X2 || l.Z - cz < x.Z1 || l.Z - cz > x.Z2 || d < -.02 || d > .6) continue;
                             (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = o.Turn.Out(0, 1, 0), Depth = d, On = o });
                         }
                     }
                 }
                 // A trunk across a stump, a step or the rim of a pit: there it is an edge of the land that goes into the side of the body, and none of the body's own corners goes into the land.
-                if (over && ground) for (int i = chunk.Outer; i < chunk.OuterEnd; i++)
+                if (over && ground && !body.Simple) for (int i = chunk.Outer; i < chunk.OuterEnd; i++)
                 {
                     var c0 = map.Outer[i]; var own = body.Boxes(c0.X, c0.Y, c0.Z); if (own.Length == 0) continue; var m = turn.Out(c0.X + .5 - com.X, c0.Y + .5 - com.Y, c0.Z + .5 - com.Z); var v = lin + ang.Cross(m); var wide = turn.Room(new V3(.5, .5, .5)); m += at;
                     double soon = v.Length * dt + .02; int xa = (int)System.Math.Ceiling(m.X - wide.X - soon), xb = (int)System.Math.Floor(m.X + wide.X + soon), ya = (int)System.Math.Ceiling(m.Y - wide.Y - soon), yb = (int)System.Math.Floor(m.Y + wide.Y + soon), za = (int)System.Math.Ceiling(m.Z - wide.Z - soon), zb = (int)System.Math.Floor(m.Z + wide.Z + soon);
@@ -112,7 +117,8 @@ namespace AtlasCore.Physics
                     }
                 }
                 bool Hard(int x, int y, int z) { if (!land.Solid(x, y, z)) return false; if (!brushes) return true; bp.Set(x, y, z); return ba.GetBlock(bp, BlockLayersAccess.MostSolid).BlockMaterial != EnumBlockMaterial.Leaves; }
-                for (int i = chunk.Rim; i < chunk.RimEnd; i++)
+                int rimStep = body.Simple && map.Rim.Length > 32 ? System.Math.Max(1, map.Rim.Length / 32) : 1;
+                for (int i = chunk.Rim; i < chunk.RimEnd; i += rimStep)
                 {
                     var f = map.Rim[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r; var v = lin + ang.Cross(r);
                     var q = p + v * dt;                                                   // where this corner would be a step from now
@@ -132,7 +138,9 @@ namespace AtlasCore.Physics
                         var ro = p - Rope.Of(o.Position); var off = ro + v * dt; if (off.Dot(off) > (o.BoundingRadius + 1) * (o.BoundingRadius + 1)) continue;
                         var rel = v - Rope.Of(o.LinearVelocity) - Rope.Of(o.AngularVelocity).Cross(ro);
                         var l = o.Turn.In(ro + rel * dt) + Rope.Of(o.LocalCenterOfMass);
-                        int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z); var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
+                        int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z);
+                        if (!o.Map.HasHard(cx, cy, cz)) continue;
+                        var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
                         if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz), over || o.Turn.Out(0, 1, 0).Y < .85, out var n, out double d)) continue;
                         n = o.Turn.Out(n);
                         (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o });
@@ -141,7 +149,17 @@ namespace AtlasCore.Physics
             }
             if (hits == null) return false;
 
-            var c = hits.ToArray(); var me = new Moving(body); var others = new Moving[c.Length];
+            int maxHits = body.Simple ? 24 : 128;
+            Contact[] c;
+            if (hits.Count > maxHits)
+            {
+                // Cap simultaneous flat-surface contacts to a well-distributed representative set so big slabs never melt Gauss-Seidel.
+                c = new Contact[maxHits];
+                double step = (double)hits.Count / maxHits;
+                for (int i = 0; i < maxHits; i++) c[i] = hits[(int)(i * step)];
+            }
+            else c = hits.ToArray();
+            var me = new Moving(body); var others = new Moving[c.Length];
             for (int i = 0; i < c.Length; i++)
             {
                 ref var h = ref c[i];
@@ -150,8 +168,9 @@ namespace AtlasCore.Physics
                 h.Kn = me.Gives(h.R, h.N); h.Kt = me.Gives(h.R, side);
                 if (others[i] is { Fixed: false } o) { h.Kn += o.Gives(h.Ro, h.N); h.Kt += o.Gives(h.Ro, side); }
             }
-            double rough = brushes ? Twigs : Friction;
-            for (int round = 0; round < 10; round++)
+            double rough = body.Grip > 0 ? body.Grip : brushes ? Twigs : Friction;
+            int rounds = body.Simple && body.Grip <= 0 ? 4 : 10;
+            for (int round = 0; round < rounds; round++)
                 for (int i = 0; i < c.Length; i++)
                 {
                     ref var h = ref c[i]; var o = others[i];
@@ -172,7 +191,10 @@ namespace AtlasCore.Physics
             me.Tell(); bool held = false;
             for (int i = 0; i < c.Length; i++)
             {
-                held |= c[i].Push > 0 && c[i].N.Y > .5; if (others[i] is not { Fixed: false } o) continue;
+                bool support = c[i].Push > 0 && c[i].N.Y > .5;
+                held |= support;
+                if (support && c[i].On == null) onWorld = true;
+                if (others[i] is not { Fixed: false } o) continue;
                 o.Tell(); if (c[i].Push > 0 && o.Body.IsSleeping) o.Body.Wake();
             }
             return held;
@@ -182,8 +204,8 @@ namespace AtlasCore.Physics
         interface IRoom { bool Open(int dx, int dy, int dz); }
         readonly struct Beside : IRoom
         {
-            readonly SubGridBody body; readonly int x, y, z; public Beside(SubGridBody body, int x, int y, int z) => (this.body, this.x, this.y, this.z) = (body, x, y, z);
-            public bool Open(int dx, int dy, int dz) => !body.HasCell(x + dx, y + dy, z + dz);
+            readonly HullMap map; readonly int x, y, z; public Beside(SubGridBody body, int x, int y, int z) => (map, this.x, this.y, this.z) = (body.Map, x, y, z);
+            public bool Open(int dx, int dy, int dz) => !map.HasHard(x + dx, y + dy, z + dz);
         }
         readonly struct Around : IRoom
         {

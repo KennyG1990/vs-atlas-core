@@ -105,6 +105,8 @@ namespace AtlasCore.Api
         /// <summary>Server only: the hardest pull in it as a share of what tears it, and what it pulls at a corner in newtons. Nothing where it is not worked out, because it only hangs on land in a light wind.</summary>
         double Strain { get; }
         Vec3d PullAt(int corner);
+        /// <summary>Where corner 0..3 lies right now in world coordinates.</summary>
+        Vec3d CornerAt(int corner);
         /// <summary>Does this line of sight go through it, and how far away?</summary>
         bool Nearest(Vec3d eye, Vec3d look, double reach, out double away);
         /// <summary>Something the mod that owns it wants to remember about it.</summary>
@@ -126,13 +128,15 @@ namespace AtlasCore.Api
         public double Power { get; init; } = 1e9;
     }
 
-    public enum RopeTie { Loose, World, Body, Hand }
+    public enum RopeTie { Loose, World, Body, Hand, Cloth }
 
-    /// <summary>What an end of a rope is tied to: nothing, a block in the world, a block of a body, or somebody's hand.</summary>
+    /// <summary>What an end of a rope is tied to: nothing, a block in the world, a block of a body, somebody's hand, or a corner of a cloth.</summary>
     public sealed class RopeEnd
     {
         public RopeTie Tie { get; private init; }
         public Guid BodyId { get; private init; }
+        public Guid ClothId { get; private init; }
+        public int Corner { get; private init; }
         public long EntityId { get; private init; }
         /// <summary>The knot, in the world or in the body's own space.</summary>
         public Vec3d At { get; private init; } = new();
@@ -145,6 +149,7 @@ namespace AtlasCore.Api
         public static RopeEnd ToWorld(Vec3d at, BlockPos block) => new() { Tie = RopeTie.World, At = at.Clone(), Cell = block?.Copy() };
         public static RopeEnd ToBody(Guid body, Vec3d local, BlockPos cell) => new() { Tie = RopeTie.Body, BodyId = body, At = local.Clone(), Cell = cell?.Copy() };
         public static RopeEnd InHand(long entity) => new() { Tie = RopeTie.Hand, EntityId = entity };
+        public static RopeEnd ToCloth(Guid cloth, int corner) => new() { Tie = RopeTie.Cloth, ClothId = cloth, Corner = System.Math.Clamp(corner, 0, 3) };
     }
 
     public interface IRope
@@ -236,6 +241,8 @@ namespace AtlasCore.Api
         /// <summary>Blocks whose wind somebody else works out, wings for one. The drag of the hull leaves them out. Give all of them each time.</summary>
         void SetOwnWind(IReadOnlyCollection<(int X, int Y, int Z)> cells);
         void Wake();
+        /// <summary>Places the body at an exact world center-of-mass position and orientation with zero velocity (used for berths and mooring clamps).</summary>
+        void SetPose(Vec3d position, AtlasQuatD rotation);
         Vec3d LocalToWorld(Vec3d localPos);
         Vec3d WorldToLocal(Vec3d worldPos);
         /// <summary>Velocity of the point of this body that is at a world position, turning included.</summary>
@@ -356,11 +363,18 @@ namespace AtlasCore.Api
         EntityPos PosInWorld(Entity entity);
         /// <summary>Server only: the body an animal, a person or a thing is standing on, or null.</summary>
         ISubGridBody Aboard(Entity entity);
+        /// <summary>Server only: everyone and everything standing aboard this body right now — their weight in kilograms and local position on the body.</summary>
+        IReadOnlyList<(double Kg, Vec3d Local)> RidersOn(Guid bodyId);
         /// <summary>
         /// Server only: the way from where somebody stands to a place on the same body, both in the body's own space, over decks and stairs, up ladders if they can climb, and through doors if they open them.
         /// Null: there is none. Whoever walks with the game's own path finder needs no call at all: send them to a place in the world, and aboard they take this way.
         /// </summary>
         IReadOnlyList<Vec3d> FindWayAboard(EntityAgent who, Vec3d localGoal);
+        /// <summary>
+        /// Server only: the way from where somebody stands to a place in the world — on land, aboard a body, or across a quay, plank or drawbridge between them (including a bridge that is a body of its own).
+        /// Waypoints are in world coordinates at the time of the call. Null: there is none. Whoever walks with the game's own path finder needs no call at all.
+        /// </summary>
+        IReadOnlyList<Vec3d> FindWay(EntityAgent who, Vec3d worldGoal);
         /// <summary>The other way round: where the block of this cell stands, to ask the game's block accessor about it. Null while the body has no such place yet.</summary>
         BlockPos LivePos(Guid bodyId, int x, int y, int z);
         /// <summary>Part of the land and what grows on it, and never part of anything that somebody built.</summary>

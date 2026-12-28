@@ -133,6 +133,12 @@ namespace AtlasCore.Physics
                 // Asleep since before the server started: what was it that it lay on?
                 felt = true; var spots = Spots(b); int way = -System.Math.Sign(SubGridBody.Cross(b.Position - At, new Vec3d(0, 1, 0)).Dot(Along));
                 foreach (var s in spots) if (Solid(world, near, Spot(s, Angle + way * .03 / System.Math.Max(1, Far(s))), out var on) && !Solid(world, near, Spot(s, Angle), out _)) { leans.Add((s, on)); Stopped = way; }
+                // Resting on a hinge limit stop (e.g. a level-stopped air drawbridge with open sky underneath).
+                if (Stopped == 0)
+                {
+                    if (Angle <= least + 1e-4 && way < 0) Stopped = -1;
+                    else if (Angle >= most - 1e-4 && way > 0) Stopped = 1;
+                }
             }
             if (Stopped == 0 || leans.Count == 0) return true;
             foreach (var (s, _) in leans) if (Solid(world, near, Spot(s, Angle + Stopped * .03 / System.Math.Max(1, Far(s))), out _)) return true;

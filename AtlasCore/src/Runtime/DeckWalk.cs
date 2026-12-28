@@ -27,7 +27,26 @@ namespace AtlasCore.Runtime
             public Action Done, Stuck; public readonly List<(int X, int Y, int Z)> Opened = new();
         }
 
+        sealed class Journey
+        {
+            public WayFinder.Route Route; public int StageIndex;
+            public EntityAgent Who; public Walker Size; public Vec3d FinalGoal; public float Speed, Near, Turn; public int Tolerance;
+            public Action Done, Stuck;
+            public Trip DeckTrip;
+            public bool LandTicking, LandDone, LandStuck, LandStarted;
+            public double SeamBest = double.MaxValue; public float SeamIdle;
+            public long NextSeamCheckMs;
+            public readonly List<(Guid Body, int X, int Y, int Z)> Opened = new();
+            public readonly List<BlockPos> OpenedWorld = new();
+        }
+
         static readonly ConditionalWeakTable<WaypointsTraverser, Trip> trips = new();
+        static readonly ConditionalWeakTable<WaypointsTraverser, Journey> journeys = new();
+        [ThreadStatic] static bool passthrough;
+
+        internal static bool CrossingOnto(Entity e, Guid bodyId) => e?.Api?.Side == EnumAppSide.Server && Reg is { } reg && reg.CrossingOnto.TryGetValue(e.EntityId, out var id) && id == bodyId;
+        internal static bool CrossingOff(Entity e, Guid bodyId) => e?.Api?.Side == EnumAppSide.Server && Reg is { } reg && reg.CrossingOff.TryGetValue(e.EntityId, out var id) && id == bodyId;
+        static void ClearCrossing(Entity e) { if (e == null || Reg is not { } reg) return; reg.CrossingOnto.TryRemove(e.EntityId, out _); reg.CrossingOff.TryRemove(e.EntityId, out _); }
         sealed class Maps { public long Shape; public DeckMap.Grid Grid; public readonly Dictionary<Walker, DeckMap> Of = new(); }
         static readonly ConditionalWeakTable<SubGridBody, Maps> maps = new();
         static AccessTools.FieldRef<PathTraverserBase, EntityAgent> whoOf;
@@ -54,7 +73,11 @@ namespace AtlasCore.Runtime
             BerthPatches.Hook(h, AccessTools.DeclaredMethod(idleR, "LoadNextWanderTarget"), "AiTaskWanderR.LoadNextWanderTarget", typeof(DeckWalk), nameof(InsteadOfWanderR));
             BerthPatches.Hook(h, AccessTools.DeclaredMethod(idle, "ShouldExecute"), "AiTaskWander.ShouldExecute", typeof(DeckWalk), nameof(HomeAboard));
             BerthPatches.Hook(h, AccessTools.DeclaredMethod(idleR, "ShouldExecute"), "AiTaskWanderR.ShouldExecute", typeof(DeckWalk), nameof(HomeAboardR));
-            Hook("OnGameTick", nameof(InsteadOfTick)); Hook("Stop", nameof(BeforeStop)); Hook("Retarget", nameof(InsteadOfRetarget));
+            var tickM = AccessTools.DeclaredMethod(t, "OnGameTick");
+            if (tickM != null)
+                h.Patch(tickM, prefix: new HarmonyMethod(typeof(DeckWalk), nameof(InsteadOfTick)), finalizer: new HarmonyMethod(typeof(DeckWalk), nameof(AfterTick)));
+            else BerthPatches.Missing.Add("WaypointsTraverser.OnGameTick");
+            Hook("Stop", nameof(BeforeStop)); Hook("Retarget", nameof(InsteadOfRetarget));
         }
 
         // ------------------------------------------------------------ who, where, and the map
@@ -64,9 +87,11 @@ namespace AtlasCore.Runtime
         /// <summary>The body somebody stands on.</summary>
         public static SubGridBody Aboard(Entity e) => e?.Api?.Side == EnumAppSide.Server && Reg is { } reg && reg.EntityCarriers.TryGetValue(e.EntityId, out var c) && reg.Bodies.TryGetValue(c.BodyId, out var b) && b.BlockCount > 0 ? b : null;
 
-        static bool Within(SubGridBody b, V3 p, double by) => p.X > b.LocalMin.X - by && p.X < b.LocalMax.X + by && p.Y > b.LocalMin.Y - by && p.Y < b.LocalMax.Y + by + 1 && p.Z > b.LocalMin.Z - by && p.Z < b.LocalMax.Z + by;
+        public static IReadOnlyList<Vec3d> FindWay(EntityAgent who, Vec3d worldGoal) => WayFinder.FindWay(who, worldGoal);
 
-        static Walker Size(EntityAgent e)
+        internal static bool Within(SubGridBody b, V3 p, double by) => p.X > b.LocalMin.X - by && p.X < b.LocalMax.X + by && p.Y > b.LocalMin.Y - by && p.Y < b.LocalMax.Y + by + 1 && p.Z > b.LocalMin.Z - by && p.Z < b.LocalMax.Z + by;
+
+        internal static Walker Size(EntityAgent e)
         {
             var box = e.CollisionBox; double step = e.GetBehavior<EntityBehaviorControlledPhysics>()?.StepHeight ?? .6;
             bool hands = e.Properties.Attributes?["opensDoors"] is { Exists: true } said ? said.AsBool() : e is EntityDressedHumanoid;
@@ -100,10 +125,13 @@ namespace AtlasCore.Runtime
         {
             BEBehaviorDoor door; BEBehaviorTrapDoor hatch; BlockPos gate; IWorldAccessor world;
 
-            public static Door At(IWorldAccessor world, SubGridBody b, (int X, int Y, int Z) c)
+            public static Door At(IWorldAccessor world, SubGridBody b, (int X, int Y, int Z) c) =>
+                b.Berth == 0 ? null : AtPos(world, Berths.Pos(b.Berth, c.X, c.Y, c.Z));
+
+            public static Door AtWorld(IWorldAccessor world, BlockPos pos) => pos == null ? null : AtPos(world, pos);
+
+            static Door AtPos(IWorldAccessor world, BlockPos pos)
             {
-                if (b.Berth == 0) return null;
-                var pos = Berths.Pos(b.Berth, c.X, c.Y, c.Z);
                 if (BlockBehaviorDoor.getDoorAt(world, pos) is { } d)
                     return d.doorBh?.handopenable == true && d.StoryLockedCode == null && d.Blockentity.GetBehavior<BEBehaviorDoorBarLock>() is not { IsLocked: true } && d.Block.Attributes?["breakOnTriggerChance"].AsFloat() is null or 0 ? new Door { door = d, world = world } : null;
                 if (world.BlockAccessor.GetBlockEntity(pos)?.GetBehavior<BEBehaviorTrapDoor>() is { } t) return new Door { hatch = t, world = world };
@@ -165,11 +193,63 @@ namespace AtlasCore.Runtime
         // ------------------------------------------------------------ setting out
 
         /// <summary>True: this has nothing to do with a ship. False: it has been dealt with, and result says how.</summary>
-        static bool Begin(WaypointsTraverser w, Vec3d target, float speed, float near, Action done, Action stuck, Action noWay, int tolerance, ref bool result, double flee = 0)
+        static bool Begin(WaypointsTraverser w, Vec3d target, float speed, float near, Action done, Action stuck, Action noWay, int tolerance, ref bool result, double flee = 0, bool isWalkTowards = false)
         {
-            var e = whoOf(w); var b = Aboard(e);
-            if (b == null || target == null) { trips.Remove(w); return true; }
-            var goal = Rope.Of(b.WorldToLocal(new Vec3d(target.X, target.Y, target.Z)));
+            if (passthrough) return true;
+            var e = whoOf(w);
+            ClearJourney(w);
+            if (e == null || target == null || !SubGridBody.IsFinite(target)) { trips.Remove(w); return true; }
+            var b = Aboard(e);
+            if (flee > 0)
+            {
+                if (b == null) { trips.Remove(w); return true; }
+                return BeginOnDeck(w, e, b, Rope.Of(b.WorldToLocal(new Vec3d(target.X, target.Y, target.Z))), target, speed, near, done, stuck, noWay, tolerance, flee, ref result);
+            }
+            var goalBody = WayFinder.FindGoalBody(e, target, tolerance, out var goalLocal);
+            // Same-body fast path (100% identical to DeckWalk v1).
+            if (b != null && goalBody == b)
+                return BeginOnDeck(w, e, b, goalLocal, target, speed, near, done, stuck, noWay, tolerance, 0, ref result);
+            // Land-to-land fast path: zero overhead on open land or WalkTowards; intercepts only when a steady bridge/body sits near an obstructed segment.
+            if (b == null && goalBody == null)
+            {
+                trips.Remove(w);
+                if (isWalkTowards || !WayFinder.AnyBodyNearSegment(e.Pos.XYZ, target)) return true;
+                if (WayFinder.DirectLandLineClear(e, e.Pos.XYZ, target)) return true;
+                var direct = WayFinder.FindLandPath(e, e.Pos.XYZ, target, tolerance);
+                double directLen = direct != null ? WayFinder.PathLength(direct, e.Pos.XYZ) : double.MaxValue;
+                double straight = System.Math.Sqrt((target.X - e.Pos.X) * (target.X - e.Pos.X) + (target.Z - e.Pos.Z) * (target.Z - e.Pos.Z));
+                if (direct != null && directLen <= straight * 1.4 + 4.0) return true;
+                var bridgeRoute = WayFinder.Plan(e, target, tolerance, null, null, default);
+                if (bridgeRoute == null || (direct != null && bridgeRoute.Cost + 1.0 >= directLen)) return true;
+                taskOf(w) = null;
+                result = BeginJourney(w, e, bridgeRoute, target, speed, near, done, stuck, tolerance);
+                if (!result)
+                {
+                    w.Active = false; pointsOf(w) = new List<Vec3d> { target.Clone() }; Rest(e);
+                    (noWay ?? stuck)?.Invoke();
+                }
+                return false;
+            }
+            // Cross-domain route: Land <-> Ship, Ship <-> Bridge <-> Land, BodyA <-> BodyB.
+            trips.Remove(w); taskOf(w) = null;
+            var route = WayFinder.Plan(e, target, tolerance, b, goalBody, goalLocal);
+            if (route == null || route.Stages.Count == 0)
+            {
+                w.Active = false; pointsOf(w) = new List<Vec3d> { target.Clone() }; Rest(e);
+                (noWay ?? stuck)?.Invoke();
+                return result = false;
+            }
+            result = BeginJourney(w, e, route, target, speed, near, done, stuck, tolerance);
+            if (!result)
+            {
+                w.Active = false; pointsOf(w) = new List<Vec3d> { target.Clone() }; Rest(e);
+                (noWay ?? stuck)?.Invoke();
+            }
+            return false;
+        }
+
+        static bool BeginOnDeck(WaypointsTraverser w, EntityAgent e, SubGridBody b, V3 goal, Vec3d target, float speed, float near, Action done, Action stuck, Action noWay, int tolerance, double flee, ref bool result)
+        {
             var trip = new Trip { Body = b.Id, Who = e, Speed = speed, Near = near, Done = done, Stuck = stuck, Goal = goal, Tolerance = tolerance };
             if (flee > 0) { trip.Way = MapOf(b, e).Flee(Here(b, e), goal, flee); if (trip.Way is { Count: > 0 } way) trip.Goal = way[^1].At; }
             else if (Within(b, goal, 1.5)) trip.Way = MapOf(b, e).Find(Here(b, e), goal, tolerance);
@@ -189,7 +269,7 @@ namespace AtlasCore.Runtime
             return false;
         }
 
-        static V3 Here(SubGridBody b, Entity e) => Rope.Of(b.WorldToLocal(e.Pos.XYZ));
+        internal static V3 Here(SubGridBody b, Entity e) => Rope.Of(b.WorldToLocal(e.Pos.XYZ));
         static float Turn(EntityAgent e)
         {
             var a = e.Properties.Server?.Attributes?.GetTreeAttribute("pathfinder"); double least = a?.GetDecimal("minTurnAnglePerSec", 250) ?? 250, most = a?.GetDecimal("maxTurnAnglePerSec", 450) ?? 450;
@@ -207,7 +287,7 @@ namespace AtlasCore.Runtime
         static bool InsteadOfNavigate(WaypointsTraverser __instance, Vec3d target, float movingSpeed, float targetDistance, Action OnGoalReached, Action OnStuck, Action onNoPath, int mhdistanceTolerance, ref bool __result) =>
             Begin(__instance, target, movingSpeed, targetDistance, OnGoalReached, OnStuck, onNoPath, mhdistanceTolerance, ref __result);
         static bool InsteadOfWalk(WaypointsTraverser __instance, Vec3d target, float movingSpeed, float targetDistance, Action OnGoalReached, Action OnStuck, ref bool __result) =>
-            Begin(__instance, target, movingSpeed, targetDistance, OnGoalReached, OnStuck, null, 0, ref __result);
+            Begin(__instance, target, movingSpeed, targetDistance, OnGoalReached, OnStuck, null, 0, ref __result, 0, isWalkTowards: true);
         static bool InsteadOfFlee(WaypointsTraverser __instance, Vec3d target, float movingSpeed, float fleedistance, Action OnGoalReached, Action OnStuck, Action onNoPath, ref bool __result) =>
             Begin(__instance, target, movingSpeed, 1, OnGoalReached, OnStuck, onNoPath, 0, ref __result, System.Math.Max(1, fleedistance));
         static bool InsteadOfFleeAsync(WaypointsTraverser __instance, Vec3d fleeFromPos, float fleeDistance, float movingSpeed, Action OnGoalReached, Action OnStuck, Action onNoPath, ref bool __result) =>
@@ -218,15 +298,180 @@ namespace AtlasCore.Runtime
             return swoopPath is not { Count: > 0 } || Begin(__instance, swoopPath[^1], movingSpeed, targetDistance, OnGoalReached, OnStuck, null, 0, ref ok);
         }
 
+        static void ClearJourney(WaypointsTraverser w)
+        {
+            if (!journeys.TryGetValue(w, out var j)) return;
+            journeys.Remove(w);
+            ClearCrossing(j.Who);
+            ShutJourneyDoors(j);
+        }
+
+        static void ShutJourneyDoors(Journey j)
+        {
+            if (Reg is { } reg)
+            {
+                foreach (var (bid, x, y, z) in j.Opened)
+                    if (reg.Bodies.TryGetValue(bid, out var b)) ShutDoor(j.Who.World, b, (x, y, z));
+                j.Opened.Clear();
+                if (j.DeckTrip is { } dt && reg.Bodies.TryGetValue(dt.Body, out var db))
+                {
+                    foreach (var d in dt.Opened) ShutDoor(j.Who.World, db, d);
+                    dt.Opened.Clear();
+                }
+            }
+            foreach (var wp in j.OpenedWorld) ShutWorldDoor(j.Who.World, wp);
+            j.OpenedWorld.Clear();
+        }
+
+        static bool BeginJourney(WaypointsTraverser w, EntityAgent e, WayFinder.Route route, Vec3d finalGoal, float speed, float near, Action done, Action stuck, int tolerance)
+        {
+            var j = new Journey
+            {
+                Route = route, StageIndex = 0, Who = e, Size = Size(e), FinalGoal = finalGoal.Clone(),
+                Speed = speed, Near = near, Turn = Turn(e), Tolerance = tolerance, Done = done, Stuck = stuck
+            };
+            journeys.Add(w, j);
+            if (!StartStage(w, j))
+            {
+                ClearJourney(w);
+                return false;
+            }
+            // StartStage configures w's callbacks and TargetDistance per stage kind; only fire OnFoundPath here when vanilla NavigateTo didn't already run it.
+            if (!j.LandStarted) w.OnFoundPath?.Invoke();
+            return true;
+        }
+
+        static bool StartStage(WaypointsTraverser w, Journey j)
+        {
+            ClearCrossing(j.Who);
+            while (j.StageIndex < j.Route.Stages.Count)
+            {
+                var st = j.Route.Stages[j.StageIndex];
+                j.DeckTrip = null; j.LandStarted = false; j.LandDone = false; j.LandStuck = false;
+                j.SeamBest = double.MaxValue; j.SeamIdle = 0; j.NextSeamCheckMs = 0;
+
+                if (st.Kind == WayFinder.StageKind.Land)
+                {
+                    double flat = System.Math.Sqrt((st.WorldTarget.X - j.Who.Pos.X) * (st.WorldTarget.X - j.Who.Pos.X) + (st.WorldTarget.Z - j.Who.Pos.Z) * (st.WorldTarget.Z - j.Who.Pos.Z));
+                    double dy = System.Math.Abs(st.WorldTarget.Y - j.Who.Pos.Y);
+                    if (!st.IsFinal && flat < 0.45 && dy < 0.55) { j.StageIndex++; continue; }
+                    if (st.IsFinal && flat < j.Near && dy < 0.75)
+                    {
+                        (w.OnGoalReached, w.OnStuck, w.TargetDistance, w.Active) = (j.Done, j.Stuck, j.Near, true);
+                        j.LandDone = true;
+                        return true;
+                    }
+                    float stageNear = st.IsFinal ? j.Near : 0.35f;
+                    var kind = j.Size.OpensDoors ? EnumAICreatureType.Humanoid : EnumAICreatureType.LandCreature;
+                    bool ok;
+                    passthrough = true;
+                    try
+                    {
+                        ok = w.NavigateTo(st.WorldTarget, j.Speed, stageNear, () => j.LandDone = true, () => j.LandStuck = true, () => j.LandStuck = true, true, 1500, st.IsFinal ? j.Tolerance : 0, kind);
+                        if (!ok)
+                        {
+                            double roundedY = System.Math.Round(st.WorldTarget.Y);
+                            if (System.Math.Abs(roundedY - st.WorldTarget.Y) > 0.01)
+                            {
+                                j.LandDone = false; j.LandStuck = false;
+                                ok = w.NavigateTo(new Vec3d(st.WorldTarget.X, roundedY, st.WorldTarget.Z), j.Speed, stageNear, () => j.LandDone = true, () => j.LandStuck = true, () => j.LandStuck = true, true, 1500, st.IsFinal ? j.Tolerance : 0, kind);
+                            }
+                        }
+                    }
+                    finally { passthrough = false; }
+                    if (!ok) return false;
+                    j.LandStarted = true;
+                    return true;
+                }
+                if (st.Kind == WayFinder.StageKind.Deck)
+                {
+                    if (Reg?.Bodies.TryGetValue(st.BodyId.Value, out var b) != true) return false;
+                    var me = Here(b, j.Who);
+                    if (!st.IsFinal && (st.LocalTarget - me).Length < 0.32 && System.Math.Abs(st.LocalTarget.Y - me.Y) < 0.45)
+                    { j.StageIndex++; continue; }
+                    var way = MapOf(b, j.Who).Find(me, st.LocalTarget, st.IsFinal ? j.Tolerance : 0);
+                    if (way == null) return false;
+                    var dt = new Trip
+                    {
+                        Body = b.Id, Who = j.Who, Way = way, Speed = j.Speed,
+                        Near = st.IsFinal ? j.Near : 0.30f, Goal = st.LocalTarget,
+                        Tolerance = st.IsFinal ? j.Tolerance : 0,
+                        Rungs = MapOf(b, j.Who).OnRungs(me), Shape = b.ShapeVersion,
+                        Best = new V3(double.MaxValue, 0, 0), Turn = j.Turn
+                    };
+                    if (way.Count > 1 && !dt.Rungs && !way[0].Climb && way[0].Door == null && (way[1].At - me).Length < (way[1].At - way[0].At).Length + .05) dt.Next = 1;
+                    j.DeckTrip = dt;
+                    Say(w, dt, b);
+                    (w.OnGoalReached, w.OnStuck, w.TargetDistance, w.Active) = (j.Done, j.Stuck, j.Near, true);
+                    j.Who.Controls.Forward = j.Who.ServerControls.Forward = true;
+                    return true;
+                }
+                if (st.Kind == WayFinder.StageKind.Seam)
+                {
+                    if (!WayFinder.SeamValid(j.Who, j.Size, st.Seam, true)) return false;
+                    if (Reg is { } reg && j.Who != null)
+                    {
+                        if (st.Seam.ToBody is { } tb) reg.CrossingOnto[j.Who.EntityId] = tb;
+                        else if (st.Seam.FromBody is { } fb) reg.CrossingOff[j.Who.EntityId] = fb;
+                    }
+                    pointsOf(w) = new List<Vec3d> { st.Seam.LiveTo(Reg).Clone() };
+                    (w.OnGoalReached, w.OnStuck, w.TargetDistance, w.Active) = (j.Done, j.Stuck, j.Near, true);
+                    j.Who.Controls.Forward = j.Who.ServerControls.Forward = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static void AdvanceStage(WaypointsTraverser w, Journey j)
+        {
+            j.StageIndex++;
+            if (j.StageIndex >= j.Route.Stages.Count) { EndJourney(w, j, j.Done); return; }
+            if (!StartStage(w, j)) EndJourney(w, j, j.Stuck);
+        }
+
+        static void EndJourney(WaypointsTraverser w, Journey j, Action tell)
+        {
+            j.LandTicking = false;
+            ClearJourney(w);
+            passthrough = true;
+            try { w.Stop(); } finally { passthrough = false; }
+            w.Active = false;
+            Rest(j.Who);
+            tell?.Invoke();
+        }
+
+        static bool UpcomingSeamsValid(Journey j, bool skipCurrentIfCrossed, bool force = false)
+        {
+            long now = j.Who.World.ElapsedMilliseconds;
+            if (!force && now < j.NextSeamCheckMs) return true;
+            j.NextSeamCheckMs = now + 100;
+            for (int i = j.StageIndex; i < j.Route.Stages.Count; i++)
+            {
+                var st = j.Route.Stages[i];
+                if (st.Kind != WayFinder.StageKind.Seam) continue;
+                if (i == j.StageIndex && skipCurrentIfCrossed) continue;
+                if (!WayFinder.SeamValid(j.Who, j.Size, st.Seam, true)) return false;
+            }
+            return true;
+        }
+
         static void BeforeStop(WaypointsTraverser __instance)
         {
+            if (passthrough) return;
+            if (journeys.TryGetValue(__instance, out var j))
+            {
+                if (j.LandTicking) return;
+                ClearJourney(__instance);
+            }
             if (!trips.TryGetValue(__instance, out var t)) return;
             trips.Remove(__instance);
-            if (Reg?.Bodies.TryGetValue(t.Body, out var b) == true) foreach (var d in t.Opened) Shut(t, b, d);
+            if (Reg?.Bodies.TryGetValue(t.Body, out var b) == true) foreach (var d in t.Opened) ShutDoor(t.Who.World, b, d);
         }
 
         static bool InsteadOfRetarget(WaypointsTraverser __instance)
         {
+            if (journeys.TryGetValue(__instance, out _)) { __instance.Active = true; return false; }
             if (!trips.TryGetValue(__instance, out _)) return true;
             __instance.Active = true;
             return false;
@@ -238,6 +483,42 @@ namespace AtlasCore.Runtime
 
         static bool InsteadOfTick(WaypointsTraverser __instance, float dt)
         {
+            if (journeys.TryGetValue(__instance, out var j))
+            {
+                if (!__instance.Active) return false;
+                if (j.StageIndex >= j.Route.Stages.Count) { EndJourney(__instance, j, j.Done); return false; }
+                var st = j.Route.Stages[j.StageIndex];
+                if (st.Kind == WayFinder.StageKind.Land)
+                {
+                    if (!UpcomingSeamsValid(j, false)) { EndJourney(__instance, j, j.Stuck); return false; }
+                    if (!st.IsFinal)
+                    {
+                        double flat = System.Math.Sqrt((st.WorldTarget.X - j.Who.Pos.X) * (st.WorldTarget.X - j.Who.Pos.X) + (st.WorldTarget.Z - j.Who.Pos.Z) * (st.WorldTarget.Z - j.Who.Pos.Z));
+                        double dy = System.Math.Abs(st.WorldTarget.Y - j.Who.Pos.Y);
+                        if (flat < 0.45 && dy < 0.55) { AdvanceStage(__instance, j); return false; }
+                    }
+                    if (j.LandDone) { AdvanceStage(__instance, j); return false; }
+                    if (j.LandStuck) { EndJourney(__instance, j, j.Stuck); return false; }
+                    ShutJourneyDoorsBehind(j);
+                    j.LandTicking = true;
+                    return true;
+                }
+                if (st.Kind == WayFinder.StageKind.Seam)
+                {
+                    StepSeam(__instance, j, st.Seam, dt);
+                    return false;
+                }
+                if (st.Kind == WayFinder.StageKind.Deck)
+                {
+                    if (!UpcomingSeamsValid(j, false)) { EndJourney(__instance, j, j.Stuck); return false; }
+                    if (j.DeckTrip == null || Reg?.Bodies.TryGetValue(j.DeckTrip.Body, out var db) != true)
+                    { EndJourney(__instance, j, j.Stuck); return false; }
+                    ShutJourneyDoorsBehind(j);
+                    GoDeckStage(__instance, j, j.DeckTrip, db, st.IsFinal, dt);
+                    return false;
+                }
+                return false;
+            }
             if (!trips.TryGetValue(__instance, out var t))
             {
                 // Under way when the ground became a ship: the old way still leads over the land. From here on it goes over the deck.
@@ -250,6 +531,175 @@ namespace AtlasCore.Runtime
             if (Reg?.Bodies.TryGetValue(t.Body, out var b) != true) { End(__instance, t.Stuck); return false; }      // she landed, and is land again
             Go(__instance, t, b, dt);
             return false;
+        }
+
+        static Exception AfterTick(WaypointsTraverser __instance, Exception __exception)
+        {
+            if (journeys.TryGetValue(__instance, out var j) && j.LandTicking)
+            {
+                j.LandTicking = false;
+                if (__exception == null)
+                {
+                    if (j.LandDone) AdvanceStage(__instance, j);
+                    else if (j.LandStuck) EndJourney(__instance, j, j.Stuck);
+                }
+            }
+            return __exception;
+        }
+
+        static void StepSeam(WaypointsTraverser w, Journey j, WayFinder.Seam s, float dt)
+        {
+            var e = j.Who; var reg = Reg;
+            if (reg == null || e.Swimming) { EndJourney(w, j, j.Stuck); return; }
+            SubGridBody toBody = null, fromBody = null;
+            if (s.FromBody is { } fid && !reg.Bodies.TryGetValue(fid, out fromBody)) { EndJourney(w, j, j.Stuck); return; }
+            if (s.ToBody is { } tid && !reg.Bodies.TryGetValue(tid, out toBody)) { EndJourney(w, j, j.Stuck); return; }
+            var fromW = s.LiveFrom(reg);
+            var toW = s.LiveTo(reg);
+            var pos = e.Pos.XYZ;
+            double dx = toW.X - pos.X, dz = toW.Z - pos.Z, flat = System.Math.Sqrt(dx * dx + dz * dz), dy = System.Math.Abs(toW.Y - pos.Y);
+            bool onDest = toBody != null ? (Aboard(e) == toBody || (flat < 0.55 && dy < 0.65 && TryBoardNow(reg, toBody, e))) : (Aboard(e) == null && e.OnGround);
+
+            if (onDest && flat < 0.60 && dy < 0.65)
+            {
+                ShutJourneyDoorsBehind(j);
+                AdvanceStage(w, j);
+                return;
+            }
+            if (!UpcomingSeamsValid(j, onDest, force: true)) { EndJourney(w, j, j.Stuck); return; }
+
+            // Open a door/gate at either end of the seam (body or world) if present and within reach.
+            if (fromBody != null && s.FromDoor is { } fd && Door.At(e.World, fromBody, fd) is { Open: false } fDoor)
+            {
+                var dm = fromBody.LocalToWorld(new Vec3d(fd.X + .5, fd.Y + .5, fd.Z + .5));
+                if (dm.DistanceTo(pos) < 1.9) { fDoor.Turn(true); j.Opened.Add((fromBody.Id, fd.X, fd.Y, fd.Z)); Rest(e); e.Controls.Forward = e.ServerControls.Forward = true; return; }
+            }
+            if (toBody != null && s.ToDoor is { } td && Door.At(e.World, toBody, td) is { Open: false } tDoor)
+            {
+                var dm = toBody.LocalToWorld(new Vec3d(td.X + .5, td.Y + .5, td.Z + .5));
+                if (dm.DistanceTo(pos) < 1.9) { tDoor.Turn(true); j.Opened.Add((toBody.Id, td.X, td.Y, td.Z)); Rest(e); e.Controls.Forward = e.ServerControls.Forward = true; return; }
+            }
+            if (TryOpenWorldDoor(e, j, s.FromWorldDoor, pos) || TryOpenWorldDoor(e, j, s.ToWorldDoor, pos)) return;
+
+            // Wide creatures (e.g. 1.20-wide wolf) centered on toW can still straddle the origin edge; steer slightly past toW along the crossing direction to clear the rear hitbox.
+            double steerX = dx, steerZ = dz, steerFlat = flat;
+            if (!onDest && flat < 0.65 && j.Size.Width > 0.95)
+            {
+                double sx = toW.X - fromW.X, sz = toW.Z - fromW.Z, sl = System.Math.Sqrt(sx * sx + sz * sz);
+                if (sl > 0.1)
+                {
+                    double push = System.Math.Min(0.45, j.Size.Width * 0.5 - 0.18);
+                    double tx = toW.X + sx / sl * push, tz = toW.Z + sz / sl * push;
+                    steerX = tx - pos.X; steerZ = tz - pos.Z;
+                    steerFlat = System.Math.Sqrt(steerX * steerX + steerZ * steerZ);
+                }
+            }
+
+            j.SeamIdle += dt;
+            if (steerFlat < j.SeamBest - 0.05) { j.SeamBest = steerFlat; j.SeamIdle = 0; }
+            if (j.SeamIdle > 3.0) { EndJourney(w, j, j.Stuck); return; }
+
+            var walk = e.MountedOn?.Controls ?? e.Controls; if (walk == null) return;
+            float all = GlobalConstants.OverallSpeedMultiplier;
+            float most = j.Turn * dt * all * j.Speed;
+            double off = 0;
+            if (steerFlat > 1e-3)
+            {
+                float want = (float)System.Math.Atan2(steerX, steerZ);
+                off = GameMath.AngleRadDistance(e.Pos.Yaw, want);
+                e.Pos.Yaw = (e.Pos.Yaw + GameMath.Clamp((float)off, -most, most)) % GameMath.TWOPI;
+            }
+            e.Controls.Forward = e.ServerControls.Forward = true;
+            double slow = steerFlat < 0.45 ? System.Math.Max(0.45, steerFlat * 2) : 1;
+            double v = System.Math.Max(0.005, j.Speed * slow) * all / System.Math.Max(1, System.Math.Abs(off) * 3);
+            walk.WalkVector.Set(System.Math.Sin(e.Pos.Yaw) * v, 0, System.Math.Cos(e.Pos.Yaw) * v);
+        }
+
+        static bool TryOpenWorldDoor(EntityAgent e, Journey j, BlockPos wdp, Vec3d pos)
+        {
+            if (wdp == null || Door.AtWorld(e.World, wdp) is not { Open: false } wDoor) return false;
+            var dm = new Vec3d(wdp.X + .5, wdp.Y + .5, wdp.Z + .5);
+            if (dm.DistanceTo(pos) >= 1.9) return false;
+            wDoor.Turn(true); j.OpenedWorld.Add(wdp); Rest(e); e.Controls.Forward = e.ServerControls.Forward = true;
+            return true;
+        }
+
+        static bool TryBoardNow(SideRegistry reg, SubGridBody body, EntityAgent e)
+        {
+            CollisionPatches.Board(reg, body, e);
+            return Aboard(e) == body;
+        }
+
+        static void GoDeckStage(WaypointsTraverser w, Journey j, Trip t, SubGridBody b, bool isFinal, float dt)
+        {
+            var e = t.Who; var me = Here(b, e); t.Again -= dt;
+            if (e.Swimming) { EndJourney(w, j, j.Stuck); return; }
+            var on = Aboard(e);
+            if (on != null && on != b)
+            {
+                Guid? prevBody = j.StageIndex > 0 && j.Route.Stages[j.StageIndex - 1].Kind == WayFinder.StageKind.Seam ? j.Route.Stages[j.StageIndex - 1].Seam.FromBody : null;
+                Guid? nextBody = j.StageIndex + 1 < j.Route.Stages.Count && j.Route.Stages[j.StageIndex + 1].Kind == WayFinder.StageKind.Seam ? j.Route.Stages[j.StageIndex + 1].Seam.ToBody : null;
+                if (on.Id != prevBody && on.Id != nextBody) { EndJourney(w, j, j.Stuck); return; }
+            }
+            if (!Within(b, me, 2)) { EndJourney(w, j, j.Stuck); return; }
+            // Only refresh b's own carrier entry (never refresh prevBody/nextBody, and never re-attach a swimming entity).
+            if (on == b && Reg.EntityCarriers.TryGetValue(e.EntityId, out var c) && c.BodyId == b.Id)
+                c.LastContactMs = e.World.ElapsedMilliseconds;
+            else if (on == null && !e.Swimming)
+                Reg.EntityCarriers[e.EntityId] = new CarrierState { BodyId = b.Id, LastLocalPos = new Vec3d(me.X, me.Y, me.Z), LastContactMs = e.World.ElapsedMilliseconds };
+
+            bool anew = t.Shape != b.ShapeVersion;
+            Say(w, t, b);
+            if (anew && t.Again <= 0 && !Afresh(t, b, me)) { EndJourney(w, j, j.Stuck); return; }
+
+            var end = t.Goal - me;
+            if (System.Math.Abs(end.Y) < (isFinal ? 1 : .55) && System.Math.Sqrt(end.X * end.X + end.Z * end.Z) < t.Near || t.Next >= t.Way.Count)
+            {
+                // Transfer any still-open doors on this body to the journey list so they shut behind the walker even after leaving the deck.
+                foreach (var d in t.Opened) j.Opened.Add((b.Id, d.X, d.Y, d.Z));
+                t.Opened.Clear();
+                AdvanceStage(w, j);
+                return;
+            }
+            if (!StepTripLeg(t, b, me, dt, out bool stageDone))
+            { EndJourney(w, j, j.Stuck); return; }
+            if (stageDone)
+            {
+                foreach (var d in t.Opened) j.Opened.Add((b.Id, d.X, d.Y, d.Z));
+                t.Opened.Clear();
+                AdvanceStage(w, j);
+            }
+        }
+
+        static void ShutJourneyDoorsBehind(Journey j)
+        {
+            if (Reg is { } reg && j.Opened.Count > 0)
+            {
+                for (int i = j.Opened.Count - 1; i >= 0; i--)
+                {
+                    var (bid, x, y, z) = j.Opened[i];
+                    if (!reg.Bodies.TryGetValue(bid, out var b)) { j.Opened.RemoveAt(i); continue; }
+                    var middle = b.LocalToWorld(new Vec3d(x + .5, y + .5, z + .5));
+                    if (middle.DistanceTo(j.Who.Pos.XYZ) < 1.5) continue;
+                    ShutDoor(j.Who.World, b, (x, y, z));
+                    j.Opened.RemoveAt(i);
+                }
+            }
+            for (int i = j.OpenedWorld.Count - 1; i >= 0; i--)
+            {
+                var wp = j.OpenedWorld[i];
+                var middle = new Vec3d(wp.X + .5, wp.Y + .5, wp.Z + .5);
+                if (middle.DistanceTo(j.Who.Pos.XYZ) < 1.5) continue;
+                ShutWorldDoor(j.Who.World, wp);
+                j.OpenedWorld.RemoveAt(i);
+            }
+        }
+
+        static void ShutWorldDoor(IWorldAccessor world, BlockPos wp)
+        {
+            var middle = new Vec3d(wp.X + .5, wp.Y + .5, wp.Z + .5);
+            if (Door.AtWorld(world, wp) is not { Open: true } door || world.GetEntitiesAround(middle, 1, 2, o => o is EntityAgent).Length > 0) return;
+            door.Turn(false);
         }
         static readonly AccessTools.FieldRef<PathTraverserBase, float> speedOf = AccessTools.FieldRefAccess<PathTraverserBase, float>("movingSpeed");
 
@@ -275,7 +725,15 @@ namespace AtlasCore.Runtime
 
             var end = t.Goal - me;
             if (System.Math.Abs(end.Y) < 1 && System.Math.Sqrt(end.X * end.X + end.Z * end.Z) < t.Near || t.Next >= t.Way.Count) { End(w, t.Done); return; }
+            if (!StepTripLeg(t, b, me, dt, out bool done)) { End(w, t.Stuck); return; }
+            if (done) End(w, t.Done);
+        }
 
+        /// <summary>Advances one tick along a DeckMap trip. Returns false if stuck/unreachable; sets done when all legs are finished.</summary>
+        static bool StepTripLeg(Trip t, SubGridBody b, V3 me, float dt, out bool done)
+        {
+            done = false;
+            var e = t.Who;
             var leg = t.Way[t.Next]; bool last = t.Next == t.Way.Count - 1, ladder = leg.Climb, onLadder = ladder || (t.Next > 0 ? t.Way[t.Next - 1].Climb : t.Rungs);      // also when the way was worked out half way up
             var at = last && !ladder && System.Math.Abs(t.Goal.Y - leg.At.Y) < 1 && System.Math.Abs(t.Goal.X - leg.At.X) < .75 && System.Math.Abs(t.Goal.Z - leg.At.Z) < .75 ? new V3(t.Goal.X, leg.At.Y, t.Goal.Z) : leg.At;
             var d = at - me; double flat = System.Math.Sqrt(d.X * d.X + d.Z * d.Z);
@@ -283,23 +741,23 @@ namespace AtlasCore.Runtime
             {
                 t.Next++; t.Idle = 0; t.Tries = 0; t.Best = new V3(double.MaxValue, 0, 0);
                 ShutBehind(t, b, me);
-                if (t.Next >= t.Way.Count) End(w, t.Done);
-                return;
+                if (t.Next >= t.Way.Count) done = true;
+                return true;
             }
 
             if (leg.Door is { } shut && Door.At(e.World, b, shut) is { Open: false } door && d.Length < 1.8)
             {
                 door.Turn(true); t.Opened.Add(shut); t.Again = 0;
                 Rest(e); e.Controls.Forward = e.ServerControls.Forward = true;
-                return;
+                return true;
             }
 
             // Getting nowhere: look again, then give up.
             t.Idle += dt; if (d.Length < t.Best.X - .1) { t.Best = new V3(d.Length, 0, 0); t.Idle = 0; }
-            if (t.Idle > 2.5) { t.Idle = 0; t.Best = new V3(double.MaxValue, 0, 0); if (++t.Tries > 2 || !Afresh(t, b, me)) { End(w, t.Stuck); return; } }
+            if (t.Idle > 2.5) { t.Idle = 0; t.Best = new V3(double.MaxValue, 0, 0); if (++t.Tries > 2 || !Afresh(t, b, me)) return false; }
 
-            var walk = e.MountedOn?.Controls ?? e.Controls; if (walk == null) return;
-            float all = GlobalConstants.OverallSpeedMultiplier, turned = curTurn(t, dt, all);
+            var walk = e.MountedOn?.Controls ?? e.Controls; if (walk == null) return true;
+            float all = GlobalConstants.OverallSpeedMultiplier, turned = t.Turn * dt * all * t.Speed;
             if (onLadder)
             {
                 // Face the rungs, keep to the middle of them, and climb.
@@ -308,13 +766,12 @@ namespace AtlasCore.Runtime
                 // Off at the top only when the feet are high enough.
                 if (!ladder && d.Y > .3) pull = 0;
                 walk.WalkVector.Set(to.X * pull, d.Y > (ladder ? .05 : -.08) ? Rise : d.Y < (ladder ? -.05 : -.3) ? -Rise : 0, to.Z * pull);
-                return;
+                return true;
             }
             double off = Head(e, b, d, turned), slow = flat < .5 && last ? System.Math.Max(.3, flat * 2) : 1;
             double v = System.Math.Max(.004, t.Speed * slow) * all / System.Math.Max(1, System.Math.Abs(off) * 3);
             walk.WalkVector.Set(System.Math.Sin(e.Pos.Yaw) * v, 0, System.Math.Cos(e.Pos.Yaw) * v);
-
-            static float curTurn(Trip t, float dt, float all) => t.Turn * dt * all * t.Speed;
+            return true;
         }
 
         /// <summary>Turns towards a direction given in the ship's measure. Returns how far it still is.</summary>
@@ -352,14 +809,14 @@ namespace AtlasCore.Runtime
             {
                 var d = t.Opened[i];
                 if ((new V3(d.X + .5, me.Y, d.Z + .5) - me).Length < 1.3 && System.Math.Abs(d.Y - me.Y) < 2.5) continue;
-                Shut(t, b, d); t.Opened.RemoveAt(i);
+                ShutDoor(t.Who.World, b, d); t.Opened.RemoveAt(i);
             }
         }
 
         /// <summary>Doors are left as they were found, unless somebody else stands in them.</summary>
-        static void Shut(Trip t, SubGridBody b, (int X, int Y, int Z) d)
+        static void ShutDoor(IWorldAccessor world, SubGridBody b, (int X, int Y, int Z) d)
         {
-            var world = t.Who.World; var middle = b.LocalToWorld(new Vec3d(d.X + .5, d.Y + .5, d.Z + .5));
+            var middle = b.LocalToWorld(new Vec3d(d.X + .5, d.Y + .5, d.Z + .5));
             if (Door.At(world, b, d) is not { Open: true } door || world.GetEntitiesAround(middle, 1, 2, o => o is EntityAgent).Length > 0) return;
             door.Turn(false);
         }
