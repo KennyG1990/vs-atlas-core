@@ -17,7 +17,7 @@ namespace AtlasCore.Client
         sealed class Track
         {
             public readonly List<(double T, V3[] P, float Pull, List<AtlasClimberDto> On, double Out)> Shapes = new();
-            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public double Lit = -9, Full; public float[] Bright; public Vec4f Light; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs, Iron; public int IronRoom, IronRoomI; public Hook HookA, HookB;
+            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public double Lit = -9, Full; public string Note; public float[] Bright; public Vec4f Light; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs, Iron; public int IronRoom, IronRoomI; public Hook HookA, HookB;
             public void Drop() { Mesh?.Dispose(); Rungs?.Dispose(); Iron?.Dispose(); }
         }
 
@@ -98,6 +98,7 @@ namespace AtlasCore.Client
             RopeTie.Body when Reg.Bodies.TryGetValue(e.BodyId, out var b) => Rope.Of(b.LocalToWorld(e.At)),
             RopeTie.Hand when capi.World.GetEntityById(e.EntityId) is { } who => RopeYard.Hand(who),
             RopeTie.Cloth when Reg.Cloths.TryGetValue(e.ClothId, out var c) && c.Seen is { } seen => seen.P[Cloth.Corner(seen, System.Math.Clamp(e.Corner, 0, 3))],
+            RopeTie.Hook when Reg.Ropes.TryGetValue(e.HookRopeId, out var pr) => e.HookEndB ? pr.Line.P[^1] : pr.Line.P[0],
             _ => null
         };
 
@@ -128,6 +129,16 @@ namespace AtlasCore.Client
                 // The ends sit on what they are tied to as it is drawn, and what is wrong with that is shared out along the rope.
                 V3 da = Knot(r.A) is { } ka ? ka - p[0] : new V3(), db = Knot(r.B) is { } kb ? kb - p[n] : new V3();
                 for (int i = 0; i <= n; i++) { double q = (double)i / n; p[i] += da * (1 - q) + db * q; }
+            }
+            // Second pass: snap child sling ropes onto their parent hoist rope's interpolated hook point with zero frame lag.
+            foreach (var r in reg.Ropes.Values)
+            {
+                if (r.A.Tie != RopeTie.Hook && r.B.Tie != RopeTie.Hook) continue;
+                var p = r.Line.P; int n = r.Line.Pieces;
+                V3 da = r.A.Tie == RopeTie.Hook && Knot(r.A) is { } ka ? ka - p[0] : new V3();
+                V3 db = r.B.Tie == RopeTie.Hook && Knot(r.B) is { } kb ? kb - p[n] : new V3();
+                if (da.Dot(da) > 1e-10 || db.Dot(db) > 1e-10)
+                    for (int i = 0; i <= n; i++) { double q = (double)i / n; p[i] += da * (1 - q) + db * q; }
             }
             Climb(dt, moveSelf);
             Creak();
@@ -393,6 +404,7 @@ namespace AtlasCore.Client
                     dark.UniformMatrix("mvpMatrix", Mat4f.Mul(mvp, both, model));
                     render.RenderMesh(t.Mesh);
                     if (rungs) { dark.BindTexture2D("tex2d", Skin(Wood).atlasTextureId, 0); render.RenderMesh(t.Rungs); dark.BindTexture2D("tex2d", Skin(r.Spec.Texture).atlasTextureId, 0); }
+                    if (t.Iron is { Disposed: false }) { dark.BindTexture2D("tex2d", Skin(Iron).atlasTextureId, 0); render.RenderMesh(t.Iron); dark.BindTexture2D("tex2d", Skin(r.Spec.Texture).atlasTextureId, 0); }
                     continue;
                 }
                 // One start for all of them. From rope to rope only the place, the light and the texture change.
@@ -417,14 +429,14 @@ namespace AtlasCore.Client
         void Build(Rope r, Track t, double near)
         {
             var p = r.Line.P; int fine = near < 14 ? 3 : near < 45 ? 2 : 1;
-            bool same = t.Drawn != null && t.Drawn.Length == p.Length && t.Fine == fine && t.Full == r.Full;
+            bool same = t.Drawn != null && t.Drawn.Length == p.Length && t.Fine == fine && t.Full == r.Full && t.Note == r.Note;
             // It is drawn from its own beginning. So a rope on a ship that only flies along stays as it is, and just a change of its shape has it drawn anew. From afar a small one does not show.
             double off = near < 14 ? .001 : near < 45 ? .004 : .012; off *= off; for (int i = 1; same && i < p.Length; i++) { var d = p[i] - p[0] - (t.Drawn[i] - t.Drawn[0]); same = d.Dot(d) < off; }
             double now = capi.ElapsedMilliseconds / 1000.0;
             bool relit = now - t.Lit > .7;
             if (same && !relit) { t.From = p[0]; return; }
             if (relit) { t.Lit = now + (r.Id.GetHashCode() & 15) * .01; Shine(t, p); t.Light = capi.World.BlockAccessor.GetLightRGBs((int)t.LitAt.X, (int)t.LitAt.Y, (int)t.LitAt.Z); }
-            t.Drawn = (V3[])p.Clone(); t.Fine = fine; t.From = p[0]; t.Full = r.Full;
+            t.Drawn = (V3[])p.Clone(); t.Fine = fine; t.From = p[0]; t.Full = r.Full; t.Note = r.Note;
             mesh.Clear();
             if (relit || t.HookA?.Of != r.A || t.HookB?.Of != r.B) (t.HookA, t.HookB) = (HookFor(r.A, t.HookA), HookFor(r.B, t.HookB));
             var skin = Skin(r.Spec.Texture); int sides = fine == 3 ? 6 : fine == 2 ? 4 : 3; double w = r.Spec.Thickness / 2;
@@ -449,6 +461,8 @@ namespace AtlasCore.Client
             // Close by, whatever is tied to something solid hangs in a small iron hook.
             bool ladder = r.Spec.Grip == RopeGrip.Ladder, hooked = fine > 1 && r.Length > .7; var iron = Skin(Iron); bool apart = iron.atlasTextureId != skin.atlasTextureId;
             var (ha, hb) = hooked ? (Hang(t.HookA, r, way, true, w), Hang(t.HookB, r, way, false, w)) : (null, null);
+            bool hookEndA = HasHookTag(r.Note, false), hookEndB = HasHookTag(r.Note, true);
+            bool needIron = apart || t.Iron != null || hookEndA || hookEndB;
             if (!apart) Irons();
             if (ladder) Ladder(r, t, skin, w, sides);
             else if (r.Spec.Chain) Links(t, way, skin, w);
@@ -461,7 +475,7 @@ namespace AtlasCore.Client
                 if (r.Full - r.Length > .7 && r.B.Tie != RopeTie.Hand) Coil(t, skin, p[^1], w, System.Math.Min(6, 1 + (int)((r.Full - r.Length) / 4)), r.B.Tie != RopeTie.Loose);
             }
             if (ladder) Upload(ref t.Rungs, ref t.RungRoom, ref t.RungRoomI); else Upload(ref t.Mesh, ref t.Room, ref t.RoomI);
-            if (apart || t.Iron != null) { mesh.Clear(); if (apart) Irons(); Upload(ref t.Iron, ref t.IronRoom, ref t.IronRoomI); }
+            if (needIron) { mesh.Clear(); if (apart) Irons(); if (hookEndA) HangingHook(t, iron, p[0], p.Length > 1 ? p[1] - p[0] : new V3(0, 1, 0), 0, w); if (hookEndB) HangingHook(t, iron, p[^1], p.Length > 1 ? p[^2] - p[^1] : new V3(0, 1, 0), p.Length - 1, w); Upload(ref t.Iron, ref t.IronRoom, ref t.IronRoomI); }
 
             void Irons()
             {
@@ -565,6 +579,40 @@ namespace AtlasCore.Client
             double round = Loop(w); var flat = h.Along - h.Pull * h.Along.Dot(h.Pull); flat *= 1 / System.Math.Max(1e-6, flat.Length); var side = flat.Cross(h.Pull); var mid = h.Under + h.Pull * round;
             if (t.Fine == 3) { bit.Clear(); for (int i = 0; i <= 8; i++) { double a = System.Math.PI * i / 4; bit.Add((mid + h.Pull * (round * System.Math.Cos(a)) + side * (round * .8 * System.Math.Sin(a)), e)); } Tube(t, bit, skin, w * .7, 4, new V3()); }
             var end = h.Under + h.Pull * (2 * round); bit.Clear(); foreach (var s in new[] { -.02, .03, .08, .11 }) bit.Add((end + h.Pull * s, e)); Tube(t, bit, skin, w * 1.4, 6, new V3());
+        }
+
+        static bool HasHookTag(string note, bool endB)
+        {
+            if (string.IsNullOrEmpty(note)) return false;
+            string tok = endB ? "hookB" : "hookA";
+            int idx = note.IndexOf(tok, StringComparison.Ordinal);
+            if (idx < 0) return false;
+            bool leftOk = idx == 0 || note[idx - 1] == ';';
+            int after = idx + tok.Length;
+            bool rightOk = after == note.Length || note[after] == ';';
+            return leftOk && rightOk;
+        }
+
+        /// <summary>A forged iron cargo J-hook hanging from the free end of a hoist rope.</summary>
+        void HangingHook(Track t, TextureAtlasPosition iron, V3 at, V3 towardRope, double e, double w)
+        {
+            var up = towardRope.Length > 1e-4 ? towardRope * (1.0 / towardRope.Length) : new V3(0, 1, 0);
+            var side = System.Math.Abs(up.Y) < 0.9 ? up.Cross(new V3(0, 1, 0)) : new V3(1, 0, 0);
+            side *= 1.0 / System.Math.Max(1e-6, side.Length);
+            double wire = System.Math.Max(0.022, w * 0.75);
+            double rad = 0.085;
+            // Shank from rope eye down into the curved J-hook bowl so sling legs nest cleanly at `at`.
+            bit.Clear();
+            bit.Add((at + up * 0.14, e));
+            bit.Add((at + up * 0.04, e));
+            int arc = t.Fine == 3 ? 6 : 4;
+            var center = at - up * 0.03 + side * rad;
+            for (int i = 0; i <= arc; i++)
+            {
+                double a = System.Math.PI * (1.0 + (double)i / arc * 1.15);
+                bit.Add((center + side * (rad * System.Math.Cos(a)) + up * (rad * System.Math.Sin(a)), e));
+            }
+            Tube(t, bit, iron, wire, t.Fine == 3 ? 5 : 3, new V3());
         }
 
         void Plate(Track t, TextureAtlasPosition skin, V3 mid, V3 a, V3 b, V3 c, double e)

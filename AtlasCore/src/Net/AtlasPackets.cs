@@ -167,6 +167,8 @@ namespace AtlasCore.Net
         [ProtoMember(8)] public float Facing;
         [ProtoMember(9)] public string ClothId;
         [ProtoMember(10)] public int Corner;
+        [ProtoMember(11)] public string HookRopeId;
+        [ProtoMember(12)] public bool HookEndB;
     }
 
     [ProtoContract]

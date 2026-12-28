@@ -58,6 +58,11 @@ namespace AtlasCore.Runtime
                 gone.Add(id.ToString("N"));
                 Rouse(r);
                 TouchCloth(r.A); TouchCloth(r.B);
+                foreach (var child in reg.Ropes.Values)
+                {
+                    if (child.A.Tie == RopeTie.Hook && child.A.HookRopeId == id) Tie(child.Id, false, RopeEnd.Loose());
+                    if (child.B.Tie == RopeTie.Hook && child.B.HookRopeId == id) Tie(child.Id, true, RopeEnd.Loose());
+                }
                 if (r.SpanId is { } sid) SpanRopeRemoved?.Invoke(sid, id);
             }
         }
@@ -93,6 +98,22 @@ namespace AtlasCore.Runtime
             if (!reg.Ropes.TryGetValue(id, out var r)) return;
             var v = (V3[])r.Line.V.Clone(); var p = (V3[])r.Line.P.Clone(); System.Array.Reverse(p); System.Array.Reverse(v);
             r.Line.Lay(p); r.Line.V = v; (r.A, r.B) = (r.B, r.A); (r.HandKnownA, r.HandKnownB) = (false, false);
+            if (!string.IsNullOrEmpty(r.Note))
+            {
+                var parts = r.Note.Split(';');
+                bool swapped = false;
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    if (parts[i] == "hookA") { parts[i] = "hookB"; swapped = true; }
+                    else if (parts[i] == "hookB") { parts[i] = "hookA"; swapped = true; }
+                }
+                if (swapped) r.Note = string.Join(";", parts);
+            }
+            foreach (var child in reg.Ropes.Values)
+            {
+                if (child.A.Tie == RopeTie.Hook && child.A.HookRopeId == id) Tie(child.Id, false, RopeEnd.ToHook(id, !child.A.HookEndB));
+                if (child.B.Tie == RopeTie.Hook && child.B.HookRopeId == id) Tie(child.Id, true, RopeEnd.ToHook(id, !child.B.HookEndB));
+            }
             foreach (var (_, g, _) in grips.Values) if (g.RopeId == id.ToString("N")) g.Along = (float)(r.Length - g.Along);
             Stir(r);
         }
@@ -127,6 +148,7 @@ namespace AtlasCore.Runtime
             RopeTie.Body when reg.Bodies.TryGetValue(e.BodyId, out var b) => Rope.Of(b.LocalToWorld(e.At)),
             RopeTie.Hand when sapi.World.GetEntityById(e.EntityId) is { } who => Hand(who),
             RopeTie.Cloth when reg.Cloths.TryGetValue(e.ClothId, out var c) => c.Net.P[Cloth.Corner(c.Net, System.Math.Clamp(e.Corner, 0, 3))],
+            RopeTie.Hook when reg.Ropes.TryGetValue(e.HookRopeId, out var pr) => e.HookEndB ? pr.Line.P[^1] : pr.Line.P[0],
             _ => null
         };
 
@@ -225,12 +247,57 @@ namespace AtlasCore.Runtime
         readonly Dictionary<RopeWeight, RopeWeight> rootBuf = new();
         readonly Dictionary<object, int> groupIdx = new();
         readonly List<(List<RopeLine> Lines, HashSet<RopeWeight> SeenW, List<RopeWeight> Weights)> groupPool = new();
+        readonly Dictionary<(Guid Parent, bool EndB), List<Rope>> hookKidsBuf = new();
+        readonly List<List<Rope>> hookListPool = new();
+        readonly List<(RopeWeight W, RopeHold Hold)> hookWeightPool = new();
+        readonly Dictionary<(Guid Parent, bool EndB), (Rope Parent, RopeWeight W, RopeHold Hold, V3 Start)> hookNodesBuf = new();
+        readonly HashSet<Guid> workSetBuf = new();
 
         public void Step(double dt)
         {
+            foreach (var b in reg.Bodies.Values) b.Slung = false;
             if (reg.Ropes.IsEmpty) return;
             weights.Clear();
             workBuf.Clear();
+            workSetBuf.Clear();
+            hookKidsBuf.Clear();
+            hookNodesBuf.Clear();
+            int usedHookLists = 0, usedHookWeights = 0;
+
+            // Collect active hook junctions (child sling ropes clipped to a free end of a parent hoist rope) and mark slung bodies.
+            foreach (var r in reg.Ropes.Values)
+            {
+                if (r.SpanId != null) continue;
+                if (r.A.Tie == RopeTie.Body && r.B.Tie != RopeTie.Loose && reg.Bodies.TryGetValue(r.A.BodyId, out var bA) &&
+                    (r.Line.P[1].Y > r.Line.P[0].Y + 0.01 || r.Line.P[^1].Y > r.Line.P[0].Y + 0.15) &&
+                    (r.Line.Tension > 1.0 || r.B.Tie == RopeTie.Hook)) bA.Slung = true;
+                if (r.B.Tie == RopeTie.Body && r.A.Tie != RopeTie.Loose && reg.Bodies.TryGetValue(r.B.BodyId, out var bB) &&
+                    (r.Line.P[^2].Y > r.Line.P[^1].Y + 0.01 || r.Line.P[0].Y > r.Line.P[^1].Y + 0.15) &&
+                    (r.Line.Tension > 1.0 || r.A.Tie == RopeTie.Hook)) bB.Slung = true;
+                if (r.A.Tie == RopeTie.Hook && r.A.HookRopeId != r.Id && reg.Ropes.TryGetValue(r.A.HookRopeId, out var pA) && (r.A.HookEndB ? pA.B.Tie : pA.A.Tie) == RopeTie.Loose)
+                {
+                    var key = (r.A.HookRopeId, r.A.HookEndB);
+                    if (!hookKidsBuf.TryGetValue(key, out var list))
+                    {
+                        if (usedHookLists == hookListPool.Count) hookListPool.Add(new List<Rope>(4));
+                        list = hookListPool[usedHookLists++]; list.Clear();
+                        hookKidsBuf[key] = list;
+                    }
+                    list.Add(r);
+                }
+                if (r.B.Tie == RopeTie.Hook && r.B.HookRopeId != r.Id && reg.Ropes.TryGetValue(r.B.HookRopeId, out var pB) && (r.B.HookEndB ? pB.B.Tie : pB.A.Tie) == RopeTie.Loose)
+                {
+                    var key = (r.B.HookRopeId, r.B.HookEndB);
+                    if (!hookKidsBuf.TryGetValue(key, out var list))
+                    {
+                        if (usedHookLists == hookListPool.Count) hookListPool.Add(new List<Rope>(4));
+                        list = hookListPool[usedHookLists++]; list.Clear();
+                        hookKidsBuf[key] = list;
+                    }
+                    if (!list.Contains(r)) list.Add(r);
+                }
+            }
+
             foreach (var r in reg.Ropes.Values)
             {
                 if (r.SpanId != null) continue;          // driven directly by SpanYard in lockstep
@@ -256,7 +323,70 @@ namespace AtlasCore.Runtime
                 r.Line.Asleep = r.Measured = false;
                 if (!r.Spec.Straight && r.Line.Drum is { } drum) drum.Most = r.Full;
                 workBuf.Add(r);
+                workSetBuf.Add(r.Id);
             }
+
+            // If any rope in a hook cluster is awake, wake the parent hoist rope and all sibling sling legs together.
+            if (hookKidsBuf.Count > 0)
+            {
+                foreach (var (key, kids) in hookKidsBuf)
+                {
+                    if (!reg.Ropes.TryGetValue(key.Parent, out var parent)) continue;
+                    bool anyAwake = workSetBuf.Contains(parent.Id);
+                    for (int k = 0; k < kids.Count && !anyAwake; k++) anyAwake = workSetBuf.Contains(kids[k].Id);
+                    if (!anyAwake) continue;
+
+                    void Include(Rope x)
+                    {
+                        if (!workSetBuf.Add(x.Id)) return;
+                        x.Line.A = Hold(x.A, x.HandA, x.HandKnownA);
+                        x.Line.B = Hold(x.B, x.HandB, x.HandKnownB);
+                        x.Line.Asleep = x.Measured = false;
+                        if (!x.Spec.Straight && x.Line.Drum is { } dm) dm.Most = x.Full;
+                        workBuf.Add(x);
+                    }
+                    Include(parent);
+                    for (int k = 0; k < kids.Count; k++) Include(kids[k]);
+
+                    int pIdx = key.EndB ? parent.Line.P.Length - 1 : 0;
+                    V3 hPos = parent.Line.P[pIdx];
+                    V3 hVel = parent.Line.V[pIdx];
+                    double peakT = parent.Line.Tension;
+                    for (int k = 0; k < kids.Count; k++) peakT = System.Math.Max(peakT, kids[k].Line.Tension);
+                    // Forged iron lifting hook (25 kg static weight), stabilized dynamically against heavy steel-chain tension.
+                    const double realHookKg = 25.0;
+                    double mEff = System.Math.Max(realHookKg, 0.015 * peakT / Air.Gravity);
+                    if (usedHookWeights == hookWeightPool.Count)
+                    {
+                        var nw = new RopeWeight { IsJunction = true, Moves = true };
+                        hookWeightPool.Add((nw, new RopeHold { On = nw }));
+                    }
+                    var (hw, hHold) = hookWeightPool[usedHookWeights++];
+                    hw.Give = 1.0 / mEff;
+                    hw.Moves = true;
+                    hw.IsJunction = true;
+                    hw.Origin = hPos;
+                    hw.V = hVel;
+                    hw.W = default;
+                    hw.Went = default;
+                    hw.Turned = default;
+                    hw.PushV = new V3(0, -Air.Gravity * (realHookKg / mEff) * dt, 0);
+                    hw.PushW = default;
+                    hHold.On = hw;
+                    hHold.From = hPos;
+                    hHold.Arm = default;
+                    hHold.Speed = default;
+                    if (key.EndB) parent.Line.B = hHold; else parent.Line.A = hHold;
+                    for (int k = 0; k < kids.Count; k++)
+                    {
+                        var kid = kids[k];
+                        if (kid.A.Tie == RopeTie.Hook && kid.A.HookRopeId == key.Parent && kid.A.HookEndB == key.EndB) kid.Line.A = hHold;
+                        if (kid.B.Tie == RopeTie.Hook && kid.B.HookRopeId == key.Parent && kid.B.HookEndB == key.EndB) kid.Line.B = hHold;
+                    }
+                    hookNodesBuf[key] = (parent, hw, hHold, hPos);
+                }
+            }
+
             if (workBuf.Count == 0) return;
             hullsBuf.Clear();
             for (int wi = 0; wi < workBuf.Count; wi++)
@@ -269,7 +399,7 @@ namespace AtlasCore.Runtime
                     if (RopeLine.PiecesFor(r.Length, false, allowCoarse) != r.Line.Pieces) r.Line.Resize(r.Length, allowCoarse);
                 }
             }
-            // Ropes that share a ship are worked out together, all others by themselves.
+            // Ropes that share a ship or lifting hook are worked out together, all others by themselves.
             rootBuf.Clear();
             RopeWeight Top(RopeWeight w) { while (rootBuf.TryGetValue(w, out var up) && up != w) w = up; return w; }
             void Together(RopeWeight a, RopeWeight b) { if (a != null && b != null && Top(a) != Top(b)) rootBuf[Top(a)] = Top(b); }
@@ -304,6 +434,23 @@ namespace AtlasCore.Runtime
                 var g = groupPool[gi];
                 RopeLine.Step(g.Lines, g.Weights, dt, Wind, Solids, Water);
             }
+            foreach (var (key, node) in hookNodesBuf)
+            {
+                if (!node.W.V.Sound || !node.W.Went.Sound) continue;
+                V3 nowPos = node.Start + node.W.Went;
+                int pIdx = key.EndB ? node.Parent.Line.P.Length - 1 : 0;
+                node.Parent.Line.P[pIdx] = nowPos;
+                node.Parent.Line.V[pIdx] = node.W.V;
+                if (hookKidsBuf.TryGetValue(key, out var kids))
+                {
+                    for (int k = 0; k < kids.Count; k++)
+                    {
+                        var kid = kids[k];
+                        if (kid.A.Tie == RopeTie.Hook && kid.A.HookRopeId == key.Parent && kid.A.HookEndB == key.EndB) { kid.Line.P[0] = nowPos; kid.Line.V[0] = node.W.V; }
+                        if (kid.B.Tie == RopeTie.Hook && kid.B.HookRopeId == key.Parent && kid.B.HookEndB == key.EndB) { kid.Line.P[^1] = nowPos; kid.Line.V[^1] = node.W.V; }
+                    }
+                }
+            }
             foreach (var (w, b) in weights.Values)
             {
                 if (!w.Moves) continue;
@@ -323,6 +470,7 @@ namespace AtlasCore.Runtime
                     var w = Weight(b, dt); var p = Rope.Of(b.LocalToWorld(e.At));
                     return new RopeHold { On = w, From = p, Arm = p - Rope.Of(b.Hub) };
                 }
+                if (e.Tie == RopeTie.Hook) return null; // bound via shared hookHold above
                 if (Knot(e) is not { } at) return null;
                 return new RopeHold { From = at, Speed = e.Tie == RopeTie.Hand && known ? hand : new V3() };
             }
@@ -354,16 +502,18 @@ namespace AtlasCore.Runtime
         {
             bool Moved(RopeEnd e, V3 was) => e.Tie != RopeTie.Loose && Knot(e) is { } now && (now - was).Length > .01;
             // What hangs on it only stays up as long as it is reckoned with.
-            bool Hangs(RopeEnd e) => e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b) && !b.IsSleeping;
+            bool Hangs(RopeEnd e) => e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b) && !b.IsSleeping
+                || e.Tie == RopeTie.Hook && reg.Ropes.TryGetValue(e.HookRopeId, out var pr) && !pr.Line.Asleep;
             return Hangs(r.A) || Hangs(r.B) || Moved(r.A, r.Line.P[0]) || Moved(r.B, r.Line.P[^1]) || Met(r);
         }
 
-        /// <summary>Only unloaded free-hanging or loose ropes without a drum or hull drape may switch to coarse pieces at range.</summary>
-        static bool CanCoarsen(Rope r) =>
+        /// <summary>Only unloaded free-hanging or loose ropes without a drum, hook junction, or hull drape may switch to coarse pieces at range.</summary>
+        bool CanCoarsen(Rope r) =>
             !r.Spec.Straight &&
             r.Line.Drum == null &&
             r.Climbers.Count == 0 &&
-            r.A.Tie != RopeTie.Hand && r.B.Tie != RopeTie.Hand &&
+            r.A.Tie is not (RopeTie.Hand or RopeTie.Hook) && r.B.Tie is not (RopeTie.Hand or RopeTie.Hook) &&
+            !hookKidsBuf.ContainsKey((r.Id, false)) && !hookKidsBuf.ContainsKey((r.Id, true)) &&
             (r.A.Tie == RopeTie.Loose || r.B.Tie == RopeTie.Loose) &&
             r.Line.Hulls.Count == 0;
 
@@ -484,6 +634,7 @@ namespace AtlasCore.Runtime
                 case RopeTie.Body: return reg.Bodies.TryGetValue(e.BodyId, out var b) && (e.Cell == null || b.GetBlockCode(e.Cell.X, e.Cell.Y, e.Cell.Z) != null);
                 case RopeTie.Hand: return sapi.World.GetEntityById(e.EntityId) is { Alive: true };
                 case RopeTie.Cloth: return reg.Cloths.ContainsKey(e.ClothId) && e.Corner is >= 0 and <= 3;
+                case RopeTie.Hook: return reg.Ropes.TryGetValue(e.HookRopeId, out var pr) && (e.HookEndB ? pr.B.Tie : pr.A.Tie) == RopeTie.Loose;
                 default: return true;
             }
         }
@@ -530,6 +681,12 @@ namespace AtlasCore.Runtime
             if (second.B.Tie == RopeTie.Cloth && r.Note.StartsWith("chute:")) r.Note = "";
             second.Line.V = other.V; (second.Line.Drum, r.Line.Drum) = (r.Line.Drum, null); if (second.Line.Drum != null) second.Line.Drum.Most = second.Full; r.B = RopeEnd.Loose(); r.Limp(); r.Full = r.Length; r.Over = 0; r.Torn = second.Torn = .5; Stir(r);
             reg.Ropes[second.Id] = second;
+            // Child sling ropes clipped to end B of a cut parent follow end B onto the new lower piece.
+            foreach (var child in reg.Ropes.Values)
+            {
+                if (child.A.Tie == RopeTie.Hook && child.A.HookRopeId == r.Id && child.A.HookEndB) Tie(child.Id, false, RopeEnd.ToHook(second.Id, true));
+                if (child.B.Tie == RopeTie.Hook && child.B.HookRopeId == r.Id && child.B.HookEndB) Tie(child.Id, true, RopeEnd.ToHook(second.Id, true));
+            }
             TouchCloth(r.A); TouchCloth(second.B);
             foreach (var (eid, g) in grips.Where(g => g.Value.Rope == r.Id && g.Value.Grip.Along > cut).ToArray()) { g.Grip.RopeId = second.Id.ToString("N"); g.Grip.Along = (float)System.Math.Max(0, g.Grip.Along - cut); grips[eid] = (second.Id, g.Grip, g.Ms); }
             Broke?.Invoke(r, second);
