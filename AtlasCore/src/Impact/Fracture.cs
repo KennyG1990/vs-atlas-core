@@ -1,0 +1,130 @@
+using System;
+using System.Collections.Generic;
+using AtlasCore.Physics;
+using Vintagestory.API.Common;
+using Vintagestory.API.MathTools;
+using Vintagestory.API.Server;
+using M=System.Math;
+
+namespace AtlasCore.Impact;
+
+public sealed partial class KineticImpacts
+{
+    // These are limits on terrain operations, not multipliers on the available work.
+    const int ChannelLimit=12, QueueLimit=32, ComponentLimit=72;
+    readonly record struct Debris(BlockPos Seed,int Id,string Owner,double Mass,Vec3d Drift);
+    readonly Queue<Debris> queue=new();
+    int changes,probes;
+
+    static bool Structural(Block b)=>b.BlockMaterial is EnumBlockMaterial.Wood or EnumBlockMaterial.Brick or
+        EnumBlockMaterial.Glass or EnumBlockMaterial.Ceramic ||
+        b.BlockMaterial==EnumBlockMaterial.Stone && b.FirstCodePart() is "cobblestone" or "stonebrick" or "ashlar";
+    static bool Timber(Block b)=>b.FirstCodePart()=="log" && b.BlockMaterial==EnumBlockMaterial.Wood;
+    static bool CanFracture(Block b)=>b?.Code?.Domain=="game" && b.Resistance>0 && b.EntityClass==null &&
+        (Structural(b) || b.BlockMaterial is EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or
+            EnumBlockMaterial.Sand or EnumBlockMaterial.Ice or EnumBlockMaterial.Leaves ||
+            b.FirstCodePart() is "rock" or "crackedrock" or "ore");
+
+    // Charge work for each solid cell. Energy parallel to the surface cannot drill into it.
+    // A gap ends the channel. Residual energy does not jump to a second building.
+    double BreakSurface(BlockPos hit,Vec3d v,double kg,Vec3d outward,IServerPlayer owner,bool body)
+    {
+        double closing=-v.Dot(outward);
+        if(!(closing>0))return 0;
+        double work=.5*kg*closing*closing, spent=0;
+        if(!double.IsFinite(work) || work<2000)return 0;
+        var p=hit.Copy();
+        int dx=-(int)outward.X,dy=-(int)outward.Y,dz=-(int)outward.Z;
+        bool detached=false;
+        for(int i=0;i<(body?1:ChannelLimit) && changes<48;i++)
+        {
+            if(!Open(p,owner))break;
+            var block=blocks.GetBlock(p,BlockLayersAccess.Solid);
+            if(block.Id==0)break;
+            var boxes=block.GetCollisionBoxes(blocks,p);
+            if(boxes is not {Length:>0})break;
+            double resistance=Matter.ImpactEnergy(block,Weights.Of(block,boxes));
+            if(!(resistance>0 && work-spent>=resistance))break;
+            if(block.BlockMaterial==EnumBlockMaterial.Snow)
+            {
+                if(snow?.Flow!=null)
+                {
+                    snow.Flow.Disturb(p);
+                    Disturbances++;
+                    spent+=resistance;
+                    changes++;
+                }
+                break;
+            }
+            if(!CanFracture(block))break;
+            changes++;
+            blocks.BreakBlock(p.Copy(),null,0);
+            if(blocks.GetBlock(p,BlockLayersAccess.Solid).Id!=0)break;
+            spent+=resistance;
+            Broken++;
+            snow?.Flow?.Disturb(p);
+            detached|=Structural(block);
+            p.Add(dx,dy,dz);
+        }
+        // Queue at most one free assembly per blow and transfer the unused normal
+        // momentum only once. Live bodies keep their remaining momentum themselves.
+        if(detached && !ExternalBuildings && queue.Count<QueueLimit)
+        {
+            var seed=hit.UpCopy();
+            if(Open(seed,owner) && !(heavy && api.World.Config.GetBool("heavyWorldTrees") && Timber(blocks.GetBlock(seed))))
+            {
+                var above=blocks.GetBlock(seed);
+                if(Structural(above))
+                {
+                    double speed=body?0:M.Sqrt(2*M.Max(0,work-spent)/kg);
+                    queue.Enqueue(new(seed,above.Id,owner?.PlayerUID,kg,outward*(-speed)));
+                }
+            }
+        }
+        return spent;
+    }
+
+    void Process(float dt)
+    {
+        // Rotate the first eligible body if the probe budget was exhausted.
+        skip=eligible>0 && probes>=256?(skip+served)%eligible:0;
+        eligible=served=changes=probes=0;
+        if(queue.TryDequeue(out var job)) Detach(job);
+    }
+    void Detach(Debris job)
+    {
+        if(!Shooter(job.Owner,out var owner) || !Open(job.Seed,owner))return;
+        var first=blocks.GetBlock(job.Seed);
+        if(first.Id!=job.Id)return;
+        bool tree=Timber(first);
+        var component=new List<BlockPos>();
+        var seen=new HashSet<BlockPos>{job.Seed};
+        var todo=new Queue<BlockPos>();
+        todo.Enqueue(job.Seed);
+        while(todo.TryDequeue(out var p))
+        {
+            if(component.Count>=ComponentLimit || !Open(p,owner))return;
+            var b=blocks.GetBlock(p);
+            if(!CanFracture(b))return;
+            component.Add(p);
+            bool leaf=b.BlockMaterial==EnumBlockMaterial.Leaves;
+            foreach(var face in BlockFacing.ALLFACES)
+            {
+                var q=p.AddCopy(face);
+                if(!seen.Add(q))continue;
+                if(q.Y<=0 || q.Y>=blocks.MapSizeY || blocks.GetChunkAtBlockPos(q)==null)return;
+                var other=blocks.GetBlock(q,BlockLayersAccess.Solid);
+                if(other.Id==0 || other.BlockMaterial==EnumBlockMaterial.Snow)continue;
+                if(tree && other.BlockMaterial==EnumBlockMaterial.Leaves){todo.Enqueue(q);continue;}
+                if(leaf) { if(Timber(other))return; seen.Remove(q); continue; }
+                if(Structural(other)) { todo.Enqueue(q);continue; }
+                if(other.GetCollisionBoxes(blocks,q) is {Length:>0})return;
+            }
+        }
+        var fragment=physics.Assemble("impact debris",component,new Dictionary<string,string>{{"atlasLoose","1"},{OwnerTag,job.Owner??""}});
+        if(fragment==null)return;
+        Detached+=component.Count;
+        // Completely inelastic capture at the new centre of mass.
+        fragment.AddImpulse(job.Drift*(job.Mass*fragment.Mass/(job.Mass+fragment.Mass)));
+    }
+}
