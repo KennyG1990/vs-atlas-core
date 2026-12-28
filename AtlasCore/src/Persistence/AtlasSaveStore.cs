@@ -56,7 +56,7 @@ namespace AtlasCore.Persistence
             foreach (var kv in body.Tags)
                 dto.Tags.Add(new AtlasTagDto { Key = kv.Key, Value = kv.Value });
             // A ship that has only just come into being has neither heat in its bag nor water in its hull. Everybody can work out its shape for themselves.
-            if (body.Drawn) { dto.BagCelsius = body.BagCelsius; dto.BasinWater = body.Map.Basins.ConvertAll(b => b.Water).ToArray(); }
+            if (body.Drawn) { dto.BagCelsius = body.BagCelsius; dto.BasinWater = body.Map.Basins.ConvertAll(b => b.Water).ToArray(); dto.BasinAir = body.Map.Basins.ConvertAll(b => b.Air).ToArray(); }
             dto.Signals = body.CopySignals();
             return dto;
         }
@@ -79,6 +79,7 @@ namespace AtlasCore.Persistence
             if (dto.Signals != null) foreach (var (k, v) in dto.Signals) body.SetSignal(k, v);
             if (dto.BagCelsius != null) body.BagCelsius = dto.BagCelsius;
             if (dto.BasinWater != null) body.BasinWater = dto.BasinWater;
+            if (dto.BasinAir != null) body.BasinAir = dto.BasinAir;
             if (world?.Side == EnumAppSide.Client && body.BlockCount > 400) body.Draw();
             // The centre of mass is only known once every block is in, and it is what Position stands for.
             if (dto.Corner)

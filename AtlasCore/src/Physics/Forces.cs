@@ -45,6 +45,12 @@ namespace AtlasCore.Physics
             public double Most, Least;
             /// <summary>Wave-adjusted vertical bounds for broadphase culling this step.</summary>
             public double MostNow, LeastNow;
+            /// <summary>True water surface Y above this body (scanning above High when deeply submerged), or NaN when dry.</summary>
+            public double TrueSurfaceY = double.NaN;
+            /// <summary>True only when the body center column is submerged above the local sea search ceiling hi.</summary>
+            public bool DeepSubmerged;
+            /// <summary>Local search ceiling threshold above which a wet column represents deep submergence.</summary>
+            public double ScanCeil = double.PositiveInfinity;
             public double MaxExposure;
             public bool HasWaves;
             /// <summary>Wave orbital velocity at the ship's center in world space (used by Drag without per-panel matrix transforms).</summary>
@@ -54,7 +60,7 @@ namespace AtlasCore.Physics
             {
                 double r = body.BoundingRadius + 3; var at = body.Position; (Low, High) = (at.Y - r, at.Y + r);
                 (x0, z0) = ((int)System.Math.Floor(at.X - r) - 1, (int)System.Math.Floor(at.Z - r) - 1); wide = (int)System.Math.Ceiling(2 * r) + 3; deep = wide; (Most, Least) = (double.NegativeInfinity, double.PositiveInfinity);
-                HasWaves = false; AllWet = false; UniformSea = false; CenterWaveVel = default;
+                HasWaves = false; AllWet = false; UniformSea = false; CenterWaveVel = default; TrueSurfaceY = double.NaN; DeepSubmerged = false; ScanCeil = double.PositiveInfinity;
                 Dry = !land.Any(new V3(x0, Low - 1, z0), new V3(x0 + wide, High + 1, z0 + deep), true); if (Dry) { MaxExposure = 0; MostNow = Most; LeastNow = Least; return; }
                 if (top.Length < wide * deep) top = new double[wide * deep];
                 int hi = (int)System.Math.Floor(High) + 1, lo = (int)System.Math.Floor(Low) - 1;
@@ -69,6 +75,39 @@ namespace AtlasCore.Physics
                 AllWet = allWet;
                 UniformSea = allWet && (Most - Least) < 1e-6;
                 MostNow = Most; LeastNow = Least;
+                int bcx = (int)System.Math.Floor(at.X), bcz = (int)System.Math.Floor(at.Z);
+                if (!double.IsNegativeInfinity(Most) && land.Wet(bcx, hi, bcz))
+                {
+                    DeepSubmerged = true;
+                    ScanCeil = hi + 0.99;
+                    int maxScan = System.Math.Min(ba.MapSizeY - 1, hi + 192);
+                    int topY = hi;
+                    for (int sy = hi + 1; sy <= maxScan; sy++)
+                    {
+                        p.Set(bcx, sy, bcz);
+                        var fb = ba.GetBlock(p, BlockLayersAccess.Fluid);
+                        if (fb != null && fb.Id != 0 && fb.IsLiquid()) topY = sy;
+                        else break;
+                    }
+                    p.Set(bcx, topY, bcz);
+                    var tf = ba.GetBlock(p, BlockLayersAccess.Fluid);
+                    TrueSurfaceY = topY + (tf != null && tf.LiquidLevel > 0 ? tf.LiquidLevel / 8.0 : 1.0);
+                }
+                else if (!double.IsNegativeInfinity(Most))
+                {
+                    // Sample the water surface under the body's own center footprint (avoids adopting a nearby cliff waterfall 3 blocks away).
+                    double coreSurf = double.NegativeInfinity;
+                    int rad = System.Math.Max(1, (int)System.Math.Ceiling(body.BoundingRadius * 0.5));
+                    int sx0 = System.Math.Max(x0, bcx - rad), sx1 = System.Math.Min(x0 + wide - 1, bcx + rad);
+                    int sz0 = System.Math.Max(z0, bcz - rad), sz1 = System.Math.Min(z0 + deep - 1, bcz + rad);
+                    for (int wz = sz0; wz <= sz1; wz++)
+                        for (int wx = sx0; wx <= sx1; wx++)
+                        {
+                            double t = top[(wz - z0) * wide + (wx - x0)];
+                            if (t > coreSurf) coreSurf = t;
+                        }
+                    TrueSurfaceY = double.IsNegativeInfinity(coreSurf) ? (allWet ? Least : double.NaN) : coreSurf;
+                }
                 if (!wavesActive) { MaxExposure = 0; return; }
                 if (!refreshExposure) return;
 
@@ -407,6 +446,8 @@ namespace AtlasCore.Physics
                 (cache.Where, cache.WindDirX, cache.WindDirZ, cache.WavesLooked) = (body.Position.Clone(), waveFrame.WindDirX, waveFrame.WindDirZ, waveFrame.Active);
             }
             sea.UpdateWaves(in waveFrame, body.Position.X, body.Position.Z, body.BoundingRadius);
+            body.WaterSurfaceY = sea.Dry ? double.NaN : sea.TrueSurfaceY;
+            body.SubmersionDepth = double.IsFinite(body.WaterSurfaceY) ? System.Math.Max(0.0, body.WaterSurfaceY - body.Position.Y) : 0.0;
 
             double under = 0;
             foreach (var bf in fields)
@@ -529,12 +570,18 @@ namespace AtlasCore.Physics
             foreach (var b in map.Basins)
             {
                 double had = b.Water, over = 0;               // how far the sea stands above the lowest point of the rim
+                double deepSurf = sea.DeepSubmerged && double.IsFinite(body.WaterSurfaceY) ? body.WaterSurfaceY : double.NegativeInfinity;
+                double SurfAt(double wx, double wz)
+                {
+                    double col = sea.At(wx, wz);
+                    return sea.DeepSubmerged && col >= sea.ScanCeil && deepSurf > col ? deepSurf : col;
+                }
                 if (b.Rim is { } r && !sea.Dry)
                 {
                     if (!sea.HasWaves)
                     {
                         var p = at + turn.Out(r.X + .5 - com.X, r.Y + b.Rise - com.Y, r.Z + .5 - com.Z);
-                        over = sea.At(p.X, p.Z) - p.Y;
+                        over = SurfAt(p.X, p.Z) - p.Y;
                     }
                     else
                     {
@@ -543,20 +590,21 @@ namespace AtlasCore.Physics
                         {
                             var q = pts[ri];
                             var p = at + turn.Out(q.X - com.X, q.Y - com.Y, q.Z - com.Z);
-                            double o = sea.At(p.X, p.Z) - p.Y;
+                            double o = SurfAt(p.X, p.Z) - p.Y;
                             if (o > over) over = o;
                         }
                     }
                 }
                 if (over > 0) b.Water = System.Math.Min(b.Volume, b.Water + 1.7 * System.Math.Pow(over, 1.5) * dt);      // flow over a weir one block wide
-                else if (!Leak(b)) b.Water = System.Math.Max(0, b.Water - 0.05 * dt);                                // the crew bails
+                else if (!b.IsTank && !Leak(b)) b.Water = System.Math.Max(0, b.Water - 0.05 * dt);                    // the crew bails non-tank hulls
                 bool Leak(Basin b)
                 {
                     if (b.Leaks.Count == 0) return false; bool runs = false; double inside = b.Water > 0 ? b.Level : double.MinValue;
                     foreach (var (hole, area) in b.Leaks)
                     {
                         // What stands above the hole on either side pushes through it, as out of a barrel.
-                        var p = at + turn.Out(hole - com); double head = (sea.Dry ? 0 : System.Math.Max(0, sea.At(p.X, p.Z) - p.Y)) - System.Math.Max(0, inside - hole.Y); if (System.Math.Abs(head) < .002) { runs |= b.Water > 0; continue; }
+                        var p = at + turn.Out(hole - com); double surf = sea.Dry ? double.NegativeInfinity : SurfAt(p.X, p.Z);
+                        double head = (sea.Dry || double.IsNegativeInfinity(surf) ? 0 : System.Math.Max(0, surf - p.Y)) - System.Math.Max(0, inside - hole.Y); if (System.Math.Abs(head) < .002) { runs |= b.Water > 0; continue; }
                         b.Water = System.Math.Clamp(b.Water + System.Math.Sign(head) * .6 * area * System.Math.Sqrt(2 * G * System.Math.Abs(head)) * dt, 0, b.Volume); runs |= head > 0;
                     }
                     return runs;

@@ -79,14 +79,15 @@ namespace AtlasCore.Client
             render.GlEnableCullFace();
         }
 
-        bool Wet(Vec3d p) => capi.World.BlockAccessor.GetBlock(new BlockPos((int)p.X, (int)p.Y, (int)p.Z, 0), BlockLayersAccess.Fluid).IsLiquid();
+        bool Wet(Vec3d p) => capi.World.BlockAccessor.GetBlock(new BlockPos((int)System.Math.Floor(p.X), (int)System.Math.Floor(p.Y), (int)System.Math.Floor(p.Z), 0), BlockLayersAccess.Fluid).IsLiquid();
 
         bool InWater(SubGridBody b)
         {
-            foreach (var s in b.Map.Basins)
+            if (!b.TryGetMap(out var map) || map == null) return false;
+            foreach (var s in map.Basins)
             {
                 var p = b.LocalToWorld(new Vec3d(s.Centre.X, s.Floor + .1, s.Centre.Z));
-                if (Wet(p) || Wet(new Vec3d(p.X, p.Y - 2.0, p.Z))) return true;
+                if (Wet(p) || Wet(b.LocalToWorld(s.Centre)) || Wet(new Vec3d(p.X, p.Y - 2.0, p.Z))) return true;
             }
             return false;
         }

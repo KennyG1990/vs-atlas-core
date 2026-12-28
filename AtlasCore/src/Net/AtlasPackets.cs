@@ -55,6 +55,8 @@ namespace AtlasCore.Net
         [ProtoMember(25)] public byte[] Plain;
         /// <summary>The place given is that of the corner of block 0,0,0. Older saves give the middle of the weight, which moves whenever something about the ship is counted differently.</summary>
         [ProtoMember(26)] public bool Corner;
+        /// <summary>Breathable cabin air fraction [0..1] for each hull basin.</summary>
+        [ProtoMember(27)] public double[] BasinAir;
 
         /// <summary>Puts plain blocks away. A place is told by its distance from the one before.</summary>
         public void Pack(IEnumerable<(int X, int Y, int Z, string Code)> blocks)
@@ -132,6 +134,10 @@ namespace AtlasCore.Net
         /// <summary>Numbers that changed since the last packet: shaft speeds, rudder angles, heat.</summary>
         [ProtoMember(18)] public Dictionary<string, float> Signals;
         [ProtoMember(19)] public List<AtlasRiderDto> Riders;
+        /// <summary>Present only when hull basin flood water changed by >= 0.05 m^3 so client WaterLid &amp; swimming stay live.</summary>
+        [ProtoMember(20)] public float[] BasinWater;
+        /// <summary>Present only when hull basin breathable air changed by >= 0.05 or crossed 0.01 so client breathing stays in sync.</summary>
+        [ProtoMember(21)] public float[] BasinAir;
     }
 
     /// <summary>Someone aboard, and where they are on the deck.</summary>
