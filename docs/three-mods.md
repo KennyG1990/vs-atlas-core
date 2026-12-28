@@ -1,6 +1,6 @@
 # Three mods instead of seven
 
-Claude's own answer, 2026-12-24, to the question Gemini was given: which mods could change the whole game for the better, using our live editor? This remains an open design decision.
+Claude's own answer, 2026-12-24, to the question Gemini was given: which mods could change the whole game for the better, using our live editor?
 
 This answer built on the mods we already had. For one that starts from nothing, see [Fresh ideas](fresh-ideas.md).
 
@@ -19,7 +19,7 @@ Everything built has weight. Ships fly, trees and unsupported buildings fall, sn
 People with their own needs, jobs and homes, who trade with you and with each other. Villages grow when supplied and shrink when not.
 
 - **Why it changes the game:** ore, food and cloth get a purpose after your own chests are full.
-- **State:** A mod by the same author. Residents already work, haul, smith, build houses and bargain. Next: a second village and a caravan between them. An airship is the best way to supply a far one.
+- **State:** Residents already work, haul, smith, build houses and bargain. Next: a second village and a caravan between them. An airship is the best way to supply a far one.
 - **Rival:** [VS Village](https://mods.vintagestory.at/show/mod/2635). Caravans were only found as a forum idea.
 
 ## 3. A world that fights back: storm sieges

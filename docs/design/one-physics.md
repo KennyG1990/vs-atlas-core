@@ -22,7 +22,7 @@ Solid things are few, so each is calculated 20 times a second. Water and snow fi
 ## Order of work
 
 1. **Solid things.** Move wheeled and hitched bodies onto the same contact rules.
-2. **Things that come loose.** A felled tree, a cut bridge or a roof without supports becomes a solid body and falls. This reuses what ships already use, so it is the cheapest big change. Others are already here: [CollapseStory](https://mods.vintagestory.at/show/mod/44900) (beta, updated 2026-12-03) makes buildings fail under load, and [Salty's Falling Trees](https://mods.vintagestory.at/fallingtrees) fells trees. What looks open is a roof or bridge that falls, tips and floats as one piece. Claude therefore proposes water before this step. This remains an open design decision.
+2. **Things that come loose.** A felled tree, a cut bridge or a roof without supports becomes a solid body and falls. This reuses what ships already use, so it is the cheapest big change.
 3. **Snow, then sand.** The game already stores snow in layers and lets it pile up. Add three rules: slide off when too steep, drift with the wind and pile up against walls, and weigh on roofs and decks.
 4. **Water with an amount.** Our own system, planned in [water.md](water.md). Basins fill and drain, dams hold back, floods push things along. This is the biggest and riskiest part.
 5. **Waves.** Drawn on each player's computer, with the same wave height used by the server to lift ships.
@@ -31,7 +31,7 @@ Solid things are few, so each is calculated 20 times a second. Water and snow fi
 
 ## Air
 
-Air is real air: 1.2 kg in a block at sea level, less on a warm day and less higher up. It is the same air for lift, drag, propellers, wind and whatever falls. Two scales are drawn together, because a world is small: one block of height thins the air like 25 metres, and a stiff wind of the game is 15 blocks a second. What things weigh is worked out from [density and volume](../weights.md).
+Air is 250 times as heavy as real air, so that a bag of a size you can build carries a ship. It is the same air for lift, drag, propellers and wind, so everything still fits together. Its density falls with height and heat by the ordinary gas law. Near the top of the world it gets warm, which ends a climb.
 
 ## The Minecraft Physics Mod as a reference
 
@@ -49,7 +49,7 @@ Its [feature list](https://minecraftphysicsmod.com/features) has ocean waves, sn
 - Nothing gets worse with size: time per step for 1, 4 and 20 bodies, and zero for whatever has settled.
 - Everything is the same after saving and reopening.
 
-**By playing**, where there is no right answer: whether it feels heavy, whether the deck is comfortable to walk on, whether steering is fun, whether snow looks right. Validate these properties during play.
+**By playing**, where there is no right answer: whether it feels heavy, whether the deck is comfortable to walk on, whether steering is fun, whether snow looks right.
 
 ## Version 1.23
 
