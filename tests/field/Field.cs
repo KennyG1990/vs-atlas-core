@@ -88,6 +88,11 @@ public sealed class FieldChecks : ModSystem
         var probe=new Avalanche(api.World,.5);
         Check(Avalanche.SpeedSquared(0,1,.375)>0 && Avalanche.SpeedSquared(0,0,.375)<0,"gravity and arrest");
         Check(Avalanche.SpeedSquared(5,0,.375)<25 && Avalanche.SpeedSquared(5,0,.375)>0,"flat runout loses energy");
+        // Check the real transfer journal without making the rendering protocol a public API.
+        var travel=typeof(Avalanche).GetField("Travel",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+        var records=(System.Collections.IList)travel.GetValue(probe);
+        int seen=0;
+        bool traceOK=true;
         probe.Disturb(P(0,8,12));
         double worst=0, total=0;
         int count=0;
@@ -95,14 +100,33 @@ public sealed class FieldChecks : ModSystem
         {
             long t=Stopwatch.GetTimestamp(); probe.Tick(1f/30);
             var ms=Stopwatch.GetElapsedTime(t).TotalMilliseconds; worst=Math.Max(worst,ms); total+=ms;
+            if (records.Count>64) traceOK=false;
+            foreach(var step in records)
+            {
+                var type=step.GetType();
+                int ReadInt(string key)=>(int)type.GetField(key).GetValue(step);
+                double Progress(double u)=>(double)type.GetMethod("Progress").Invoke(step,new object[]{u});
+                bool VisibleAt(double x)=>(bool)type.GetMethod("Near").Invoke(step,new object[]{x,(double)o.Y,(double)o.Z});
+                traceOK &= (bool)type.GetProperty("Valid").GetValue(step) && VisibleAt(o.X) && !VisibleAt(o.X+150)
+                    && Progress(0)==0 && Progress(1)==1 && Progress(.25)<Progress(.75);
+                if(seen++==0)
+                    traceOK &= ReadInt("X")==o.X && ReadInt("Y")==o.Y+8 && ReadInt("Z")==o.Z+12
+                        && ReadInt("Dx")==1 && ReadInt("Dy")==-1 && ReadInt("Dz")==0
+                        && ReadInt("Amount")==3 && ReadInt("Depth")==3 && ReadInt("Bed")==3;
+            }
         }
         Log($"snow transfers={probe.Transfers}, ticks={count}, mean={total/Math.Max(count,1):F4} ms, max={worst:F4} ms, units={CountSnow()}");
         Check(probe.Pending==0 && probe.Transfers>=7 && Units(0,8,12)==0 && CountSnow()==21,"cascade and conservation");
+        Check(traceOK && seen==probe.Transfers,"one bounded visual step per transfer with physical timing and distance culling");
+        probe.Tick(1f/30);
+        Check(records.Count==0,"idle tick clears the visual batch");
         Check(Enumerable.Range(8,15).Any(x=>Units(x,1,12)>0),"deposited beyond slope");
         for(int x=0;x<3;x++) for(int z=20;z<=22;z++) ba.SetBlock(plank,P(x,0,z));
         ba.SetBlock(Snow(3),P(1,1,21));
         probe.Disturb(P(1,1,21));
+        int stillTransfers=probe.Transfers;
         for(int i=0;i<40;i++) probe.Tick(.033f);
+        Check(stillTransfers==probe.Transfers && records.Count==0,"stable slope emits no motion");
         Check(Units(1,1,21)==3,"stable snow stays put");
         var claimAt=P(20,5,22);
         var claim=new LandClaim {OwnedByPlayerUid="field-test", Areas=new List<Cuboidi>{new Cuboidi(claimAt.X-1,claimAt.Y-1,claimAt.Z-1,claimAt.X+1,claimAt.Y+1,claimAt.Z+1)}};
