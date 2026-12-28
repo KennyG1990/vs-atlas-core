@@ -1024,11 +1024,13 @@ namespace AtlasCore
 
         readonly Dictionary<Guid, (Vec3d At, QuaternionD Rot, double Time)> lastSent = new();
         readonly Dictionary<Guid, Dictionary<string, float>> sentSignals = new();
+        readonly Dictionary<Guid, float[]> sentBasinWater = new();
+        readonly Dictionary<Guid, float[]> sentBasinAir = new();
 
         void BroadcastPoses(SideRegistry reg)
         {
             if (serverNet == null) return;
-            foreach (var gone in lastSent.Keys.Where(k => !reg.Bodies.ContainsKey(k)).ToList()) { lastSent.Remove(gone); sentSignals.Remove(gone); foreach (var m in sees.Values) m.Remove(gone); }
+            foreach (var gone in lastSent.Keys.Where(k => !reg.Bodies.ContainsKey(k)).ToList()) { lastSent.Remove(gone); sentSignals.Remove(gone); sentBasinWater.Remove(gone); sentBasinAir.Remove(gone); foreach (var m in sees.Values) m.Remove(gone); }
             var all = new List<(SubGridBody Body, AtlasPoseDto News)>(); bool any = false;
             foreach (var b in reg.Bodies.Values)
             {
@@ -1037,11 +1039,45 @@ namespace AtlasCore
                 Dictionary<string, float> news = null;
                 foreach (var (k, v) in b.CopySignals())
                     if (!known.TryGetValue(k, out float was) || System.Math.Abs(v - was) > 0.0005f) { (news ??= new())[k] = v; known[k] = v; }
+                float[] basinWater = null, basinAir = null;
+                if (b.Drawn)
+                {
+                    var basins = b.Map.Basins;
+                    int nb = basins.Count;
+                    sentBasinWater.TryGetValue(b.Id, out var prevW);
+                    bool waterDiff = (prevW?.Length ?? 0) != nb && nb > 0;
+                    if (!waterDiff && nb > 0)
+                        for (int bi = 0; bi < nb; bi++)
+                            if (System.Math.Abs((float)basins[bi].Water - prevW[bi]) >= 0.05f) { waterDiff = true; break; }
+                    if (waterDiff)
+                    {
+                        basinWater = new float[nb];
+                        for (int bi = 0; bi < nb; bi++) basinWater[bi] = (float)basins[bi].Water;
+                        sentBasinWater[b.Id] = basinWater;
+                    }
+                    else if (nb == 0 && prevW != null) sentBasinWater.Remove(b.Id);
+
+                    sentBasinAir.TryGetValue(b.Id, out var prevA);
+                    bool airDiff = (prevA?.Length ?? 0) != nb && nb > 0;
+                    if (!airDiff && nb > 0)
+                        for (int bi = 0; bi < nb; bi++)
+                        {
+                            float cur = (float)basins[bi].Air, old = prevA[bi];
+                            if (System.Math.Abs(cur - old) >= 0.05f || (cur <= 0.01f) != (old <= 0.01f)) { airDiff = true; break; }
+                        }
+                    if (airDiff)
+                    {
+                        basinAir = new float[nb];
+                        for (int bi = 0; bi < nb; bi++) basinAir[bi] = (float)basins[bi].Air;
+                        sentBasinAir[b.Id] = basinAir;
+                    }
+                    else if (nb == 0 && prevA != null) sentBasinAir.Remove(b.Id);
+                }
                 ridersOf.TryGetValue(b.Id, out var riders);
                 // A body that lies still needs no message, except now and then for whoever has just come near.
                 bool still = lastSent.TryGetValue(b.Id, out var last) && last.At.SquareDistanceTo(at) < 1e-12 && System.Math.Abs(last.Rot.X * b.RotationQuat.X + last.Rot.Y * b.RotationQuat.Y + last.Rot.Z * b.RotationQuat.Z + last.Rot.W * b.RotationQuat.W) > 1 - 1e-13;
-                if (still && news == null && riders == null && simTime - last.Time < 1.0) { all.Add((b, null)); continue; }
-                lastSent[b.Id] = (at, b.RotationQuat, simTime); all.Add((b, Pose(b, at, news, riders))); any = true;
+                if (still && news == null && basinWater == null && basinAir == null && riders == null && simTime - last.Time < 1.0) { all.Add((b, null)); continue; }
+                lastSent[b.Id] = (at, b.RotationQuat, simTime); all.Add((b, Pose(b, at, news, riders, basinWater, basinAir))); any = true;
             }
             // Every player hears about what they can see, as often as it moves, and about everything else once in a while. Those who see the same get the same message, made once.
             var groups = new List<(List<AtlasPoseDto> Poses, List<IServerPlayer> For)>(); bool round = simTime - toldFar > 2; if (round) toldFar = simTime; if (!any && !round && all.Count == 0) return;
@@ -1051,7 +1087,23 @@ namespace AtlasCore
                 foreach (var (b, news) in all)
                 {
                     var say = news; if (!InSight(p, me, b.Position, b.BoundingRadius)) { seen.Remove(b.Id); if (!round) continue; say = Pose(b, b.LocalToWorld(new Vec3d()), null, null); }
-                    else if (seen.Add(b.Id)) { ridersOf.TryGetValue(b.Id, out var riders); say = Pose(b, b.LocalToWorld(new Vec3d()), b.CopySignals().ToDictionary(q => q.Key, q => (float)q.Value), riders); }
+                    else if (seen.Add(b.Id))
+                    {
+                        ridersOf.TryGetValue(b.Id, out var riders);
+                        float[] initW = null, initA = null;
+                        if (b.Drawn && b.Map.Basins.Count > 0)
+                        {
+                            int nb = b.Map.Basins.Count;
+                            initW = new float[nb];
+                            initA = new float[nb];
+                            for (int bi = 0; bi < nb; bi++)
+                            {
+                                initW[bi] = (float)b.Map.Basins[bi].Water;
+                                initA[bi] = (float)b.Map.Basins[bi].Air;
+                            }
+                        }
+                        say = Pose(b, b.LocalToWorld(new Vec3d()), b.CopySignals().ToDictionary(q => q.Key, q => (float)q.Value), riders, initW, initA);
+                    }
                     if (say != null) (poses ??= new()).Add(say);
                 }
                 if (poses == null) continue; var same = groups.FirstOrDefault(g => g.Poses.Count == poses.Count && g.Poses.SequenceEqual(poses)); if (same.For != null) same.For.Add(p); else groups.Add((poses, new() { p }));
@@ -1068,10 +1120,10 @@ namespace AtlasCore
         /// <summary>Whether something this large there is near enough for a player to see, with room to spare for the way it goes until the next look.</summary>
         static bool InSight(IServerPlayer p, Entity me, Vec3d at, double size) { double far = System.Math.Max(128, p.WorldData?.LastApprovedViewDistance ?? 256) + size + 64, dx = me.Pos.X - at.X, dz = me.Pos.Z - at.Z; return dx * dx + dz * dz < far * far; }
 
-        static AtlasPoseDto Pose(SubGridBody b, Vec3d at, Dictionary<string, float> signals, List<AtlasRiderDto> riders)
+        static AtlasPoseDto Pose(SubGridBody b, Vec3d at, Dictionary<string, float> signals, List<AtlasRiderDto> riders, float[] basinWater = null, float[] basinAir = null)
         {
             var v = b.VelocityAt(at); var q = b.RotationQuat; var w = b.AngularVelocity;
-            return new AtlasPoseDto { Id = b.Id.ToByteArray(), Px = at.X, Py = at.Y, Pz = at.Z, Rx = (float)q.X, Ry = (float)q.Y, Rz = (float)q.Z, Rw = (float)q.W, Vx = (float)v.X, Vy = (float)v.Y, Vz = (float)v.Z, Ax = (float)w.X, Ay = (float)w.Y, Az = (float)w.Z, Anchored = b.IsAnchored, Sleeping = b.IsSleeping, Signals = signals, Riders = riders };
+            return new AtlasPoseDto { Id = b.Id.ToByteArray(), Px = at.X, Py = at.Y, Pz = at.Z, Rx = (float)q.X, Ry = (float)q.Y, Rz = (float)q.Z, Rw = (float)q.W, Vx = (float)v.X, Vy = (float)v.Y, Vz = (float)v.Z, Ax = (float)w.X, Ay = (float)w.Y, Az = (float)w.Z, Anchored = b.IsAnchored, Sleeping = b.IsSleeping, Signals = signals, Riders = riders, BasinWater = basinWater, BasinAir = basinAir };
         }
 
         /// <summary>New ropes and lost ones concern everybody. How one hangs right now only those who can see it.</summary>
@@ -1632,28 +1684,62 @@ namespace AtlasCore
             return path.StartsWith("rock-") || path.StartsWith("ore-") || path.StartsWith("looseboulders") || path.StartsWith("loosestones");
         }
 
-        /// <summary>A hull taken out of water would leave a hole in it. Still water beside the hole closes over it.</summary>
+        /// <summary>A hull taken out of water would leave a hole in it. Still water beside the hole closes over it, including submerged dry cabin spaces inside a launched hull.</summary>
         static void CloseWaterBehind(IBlockAccessor ba, List<BlockPos> holes)
         {
-            bool again = true;
+            if (holes == null || holes.Count == 0) return;
             var open = new HashSet<BlockPos>(holes);
-            while (again && open.Count > 0)
+            int maxWaterY = int.MinValue;
+            void Flood()
             {
-                again = false;
-                foreach (var p in open.ToList())
+                bool again = true;
+                while (again && open.Count > 0)
                 {
-                    foreach (var face in BlockFacing.ALLFACES)
+                    again = false;
+                    foreach (var p in open.ToList())
                     {
-                        if (face == BlockFacing.DOWN) continue;
-                        var fluid = ba.GetBlock(p.AddCopy(face), BlockLayersAccess.Fluid);
-                        if (fluid == null || fluid.Id == 0 || !fluid.IsLiquid() || fluid.LiquidLevel != 7 || fluid.BlockMaterial != EnumBlockMaterial.Water) continue;
-                        ba.SetBlock(fluid.Id, p, BlockLayersAccess.Fluid);
-                        open.Remove(p);
-                        again = true;
-                        break;
+                        foreach (var face in BlockFacing.ALLFACES)
+                        {
+                            if (face == BlockFacing.DOWN) continue;
+                            var fluid = ba.GetBlock(p.AddCopy(face), BlockLayersAccess.Fluid);
+                            if (fluid == null || fluid.Id == 0 || !fluid.IsLiquid() || fluid.LiquidLevel != 7 || fluid.BlockMaterial != EnumBlockMaterial.Water) continue;
+                            ba.SetBlock(fluid.Id, p, BlockLayersAccess.Fluid);
+                            if (p.Y > maxWaterY) maxWaterY = p.Y;
+                            open.Remove(p);
+                            again = true;
+                            break;
+                        }
                     }
                 }
             }
+
+            Flood();
+            if (maxWaterY == int.MinValue) return;
+
+            // Also close dry hollow cavities (e.g. submerged submarine cabins and ballast bays) bracketed strictly inside the lifted hull below maxWaterY.
+            var byRow = new Dictionary<(int Y, int Z), (int MinX, int MaxX)>();
+            var byCol = new Dictionary<(int Y, int X), (int MinZ, int MaxZ)>();
+            foreach (var h in holes)
+            {
+                if (h.Y > maxWaterY) continue;
+                var rk = (h.Y, h.Z);
+                byRow[rk] = byRow.TryGetValue(rk, out var rx) ? (System.Math.Min(rx.MinX, h.X), System.Math.Max(rx.MaxX, h.X)) : (h.X, h.X);
+                var ck = (h.Y, h.X);
+                byCol[ck] = byCol.TryGetValue(ck, out var rz) ? (System.Math.Min(rz.MinZ, h.Z), System.Math.Max(rz.MaxZ, h.Z)) : (h.Z, h.Z);
+            }
+            int added = 0;
+            foreach (var ((y, z), (x0, x1)) in byRow)
+            {
+                for (int x = x0 + 1; x < x1 && added < 16384; x++)
+                {
+                    if (!byCol.TryGetValue((y, x), out var rz) || z <= rz.MinZ || z >= rz.MaxZ) continue;
+                    var p = new BlockPos(x, y, z, 0);
+                    if (ba.GetBlock(p, BlockLayersAccess.Solid).Id != 0) continue;
+                    if (ba.GetBlock(p, BlockLayersAccess.Fluid).Id != 0) continue;
+                    if (open.Add(p)) added++;
+                }
+            }
+            if (added > 0) Flood();
         }
 
         public bool RemoveBody(Guid id)

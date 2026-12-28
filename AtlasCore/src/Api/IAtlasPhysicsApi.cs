@@ -340,8 +340,14 @@ namespace AtlasCore.Api
         bool IsSleeping { get; }
         /// <summary>How many of its blocks' worth of space is under water right now.</summary>
         double SubmergedBlocks { get; }
+        /// <summary>World Y of the water surface directly above this body, or NaN when dry.</summary>
+        double WaterSurfaceY { get; }
+        /// <summary>Hydrostatic submersion depth of the body center below the water surface in blocks (0 when dry or above surface).</summary>
+        double SubmersionDepth { get; }
         /// <summary>The cloth bags aboard that can hold hot air.</summary>
         IReadOnlyList<IGasBag> Bags { get; }
+        /// <summary>Enclosed or open-top dry hull cavities (cabins, holds, and sealed ballast compartments).</summary>
+        IReadOnlyList<IHullCavity> Cavities { get; }
         /// <summary>How hard the air around it pushes, in kg per block (1.2 at sea level), how warm it is and where it is going.</summary>
         double AirDensity { get; }
         double OutsideCelsius { get; }
@@ -405,6 +411,31 @@ namespace AtlasCore.Api
         double LossPerDegree { get; }
         void AddHeat(double joules);
         void Vent(double share);
+    }
+
+    /// <summary>A dry hull cavity (open hold, sealed cabin, or sealed ballast compartment) with hydrostatic water volume, cabin air, and structural crush depth.</summary>
+    public interface IHullCavity
+    {
+        /// <summary>True when enclosed on all six sides by watertight hull blocks (no open rim).</summary>
+        bool Sealed { get; }
+        /// <summary>When true, this sealed cavity acts as an intentional ballast tank and will not be automatically bailed dry.</summary>
+        bool IsTank { get; set; }
+        double Volume { get; }
+        /// <summary>Cubic metres of water currently inside this cavity.</summary>
+        double Water { get; set; }
+        /// <summary>Remaining breathable cabin air fraction in [0..1] (1 = fresh air, 0 = depleted).</summary>
+        double Air { get; set; }
+        /// <summary>Hydrostatic depth (blocks below water surface) at which the weakest enclosing hull block gives way (Infinity if unsealed).</summary>
+        double CrushDepth { get; }
+        /// <summary>Local coordinates of the weakest enclosing hull block for this sealed cavity.</summary>
+        (int X, int Y, int Z) WeakestCell { get; }
+        Vec3d LocalCentre { get; }
+        int Floor { get; }
+        /// <summary>Exclusive top local Y of this cavity (max cell Y + 1).</summary>
+        int Ceiling { get; }
+        double Level { get; }
+        bool Contains(int x, int y, int z);
+        bool Borders(int x, int y, int z);
     }
 
     /// <summary>The blocks around a block, whether it stands in the world or sails on a body.</summary>

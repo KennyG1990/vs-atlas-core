@@ -48,6 +48,8 @@ namespace AtlasCore.Physics
         internal double Grip;
         /// <summary>Anisotropic rolling gear axis for ground contacts: 0 = normal block, 1 = rolls along local X, 2 = rolls along local Z.</summary>
         internal byte RollAxis;
+        /// <summary>Hydrostatic crush depth limit for this block (metres of water below surface).</summary>
+        internal double CrushDepth = double.PositiveInfinity;
         /// <summary>What an entity bumps into.</summary>
         public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
     }
@@ -129,6 +131,8 @@ namespace AtlasCore.Physics
         internal bool NewsAll { get; set; }
 
         public double SubmergedBlocks { get; internal set; }
+        public double WaterSurfaceY { get; internal set; } = double.NaN;
+        public double SubmersionDepth { get; internal set; }
         /// <summary>It rested on solid ground or on another body at the end of the last step.</summary>
         internal bool Grounded { get; set; }
         /// <summary>It rested specifically on world terrain (not only on another moving body) at the end of the last step.</summary>
@@ -156,9 +160,9 @@ namespace AtlasCore.Physics
                 lock (gate)
                 {
                     if (map != null && mapVersion == MeshVersion) return map;
-                    if (map == null && making != null) { try { making.Wait(); } catch { } if (making.IsCompletedSuccessfully) { ApplySavedLocked(making.Result); (map, mapVersion) = (making.Result, makingVersion); } making = null; if (mapVersion == MeshVersion && savedCelsius == null && savedBasinWater == null) return map; }
+                    if (map == null && making != null) { try { making.Wait(); } catch { } if (making.IsCompletedSuccessfully) { ApplySavedLocked(making.Result); (map, mapVersion) = (making.Result, makingVersion); } making = null; if (mapVersion == MeshVersion && savedCelsius == null && savedBasinWater == null && savedBasinAir == null) return map; }
                     bool simple = Simple;
-                    if (map != null && savedCelsius == null && savedBasinWater == null && voxels.Count > Large)
+                    if (map != null && savedCelsius == null && savedBasinWater == null && savedBasinAir == null && voxels.Count > Large)
                     {
                         if (making == null) { var cells = ShapeLocked(); makingVersion = MeshVersion; making = System.Threading.Tasks.Task.Run(() => HullMap.Build(cells, simple)); return map; }
                         if (!making.IsCompleted) return map;
@@ -216,7 +220,8 @@ namespace AtlasCore.Physics
         void ApplySavedLocked(HullMap m)
         {
             if (savedCelsius != null) { for (int i = 0; i < System.Math.Min(savedCelsius.Length, m.Bags.Count); i++) m.Bags[i].Celsius = savedCelsius[i]; savedCelsius = null; }
-            if (savedBasinWater != null) { for (int i = 0; i < System.Math.Min(savedBasinWater.Length, m.Basins.Count); i++) m.Basins[i].Water = savedBasinWater[i]; savedBasinWater = null; }
+            if (savedBasinWater != null) { for (int i = 0; i < System.Math.Min(savedBasinWater.Length, m.Basins.Count); i++) m.Basins[i].Water = System.Math.Clamp(savedBasinWater[i], 0, m.Basins[i].Volume); savedBasinWater = null; }
+            if (savedBasinAir != null) { for (int i = 0; i < System.Math.Min(savedBasinAir.Length, m.Basins.Count); i++) m.Basins[i].Air = savedBasinAir[i]; savedBasinAir = null; }
         }
         /// <summary>Its map has been needed before: there may be heat in its bags or water in its hull.</summary>
         internal bool Drawn { get { lock (gate) return map != null; } }
@@ -225,17 +230,19 @@ namespace AtlasCore.Physics
         HullMap.Cell[] ShapeLocked()
         {
             var all = new HullMap.Cell[voxels.Count]; int k = 0;
-            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy, c.Hull, c.RollAxis);
+            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy, c.Hull, c.RollAxis, c.CrushDepth);
             return all;
         }
         HashSet<(int X, int Y, int Z)> ownWind = new();
         public void SetOwnWind(IReadOnlyCollection<(int X, int Y, int Z)> cells) { lock (gate) { if (ownWind.SetEquals(cells)) return; ownWind = new(cells); MeshVersion++; } }
         /// <summary>The way it lies, as nine numbers.</summary>
         internal M3 Turn => new(RotationQuat);
-        double[] savedCelsius, savedBasinWater;
+        double[] savedCelsius, savedBasinWater, savedBasinAir;
         internal double[] BagCelsius { get => Map.Bags.ConvertAll(b => b.Celsius).ToArray(); set => savedCelsius = value; }
         internal double[] BasinWater { get => Map.Basins.ConvertAll(b => b.Water).ToArray(); set => savedBasinWater = value; }
+        internal double[] BasinAir { get => Map.Basins.ConvertAll(b => b.Air).ToArray(); set => savedBasinAir = value; }
         public IReadOnlyList<IGasBag> Bags => Map.Bags;
+        public IReadOnlyList<IHullCavity> Cavities => Map.Basins;
         public double AirDensity { get; internal set; } = Air.Density(15, 0);
         public double OutsideCelsius { get; internal set; } = 15;
         internal double ClimateCelsius = double.NaN, FeltCelsius;    // what the game says it is outside, and what the body feels of it
@@ -357,12 +364,14 @@ namespace AtlasCore.Physics
             }
             cell.Fill = System.Math.Clamp(fill, 0.001, 1.0);
             cell.Cloth = at?["atlasCloth"].AsBool(false) == true;
-            cell.Tight = cell.Cloth || whole && b.BlockMaterial != EnumBlockMaterial.Leaves && at?["atlasLeaky"].AsBool(false) != true;
+            bool watertight = at?["atlasWatertight"].AsBool(false) == true && cell.Boxes.Length > 0;
+            cell.Tight = cell.Cloth || watertight || whole && b.BlockMaterial != EnumBlockMaterial.Leaves && at?["atlasLeaky"].AsBool(false) != true;
             cell.Carved = null; if (!cell.Tight && cell.Boxes.Length > 0 && Carved.Counts(b)) { if (fill > .9995) cell.Tight = true; else cell.Carved = Carved.Of(System.Array.FindAll(cell.Boxes, x => x != null)); }
             cell.CellMassKg = cell.Weighed ?? Weights.Of(b, cell.Boxes);
             cell.Wet = at?["atlasLeaky"].AsBool(false) == true ? System.Math.Min(cell.Fill, cell.CellMassKg / Matter.Density(b)) : cell.Fill;
             cell.Hull = HullShape.ProfileOf(b);
             cell.Grip = at?["atlasGrip"].AsDouble(0) ?? 0;
+            cell.CrushDepth = Matter.CrushDepth(b);
             cell.RollAxis = 0;
             if (at?["atlasRoll"].AsBool(false) == true)
             {
@@ -421,7 +430,7 @@ namespace AtlasCore.Physics
                     BlockCode = c.BlockCode,
                     ResolvedBlockId = c.ResolvedBlockId,
                     BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
-                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, RollAxis = c.RollAxis, Boxes = c.Boxes
+                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, RollAxis = c.RollAxis, CrushDepth = c.CrushDepth, Boxes = c.Boxes
                 };
                 return true;
             }
@@ -454,7 +463,7 @@ namespace AtlasCore.Physics
                         BlockCode = c.BlockCode,
                         ResolvedBlockId = c.ResolvedBlockId,
                         BlockEntityNbt = Live?.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt?.Clone() as byte[],
-                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, RollAxis = c.RollAxis, Boxes = c.Boxes
+                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, RollAxis = c.RollAxis, CrushDepth = c.CrushDepth, Boxes = c.Boxes
                     });
                 }
                 return list;

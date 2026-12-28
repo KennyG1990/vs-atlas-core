@@ -77,6 +77,36 @@ namespace AtlasCore.Client
                     t.Poses.Add(new Pose { T = pkt.Time, At = new Vec3d(p.Px, p.Py, p.Pz), Rot = new QuaternionD(p.Rx, p.Ry, p.Rz, p.Rw).Normalized(), V = new Vec3d(p.Vx, p.Vy, p.Vz), W = new Vec3d(p.Ax, p.Ay, p.Az) });
                 body.IsAnchored = p.Anchored;
                 body.IsSleeping = p.Sleeping;
+                if (p.BasinWater != null)
+                {
+                    if (body.TryGetMap(out var map) && map != null)
+                    {
+                        int nb = System.Math.Min(p.BasinWater.Length, map.Basins.Count);
+                        for (int bi = 0; bi < nb; bi++)
+                            map.Basins[bi].Water = System.Math.Clamp(p.BasinWater[bi], 0, map.Basins[bi].Volume);
+                    }
+                    else
+                    {
+                        var arr = new double[p.BasinWater.Length];
+                        for (int bi = 0; bi < arr.Length; bi++) arr[bi] = p.BasinWater[bi];
+                        body.BasinWater = arr;
+                    }
+                }
+                if (p.BasinAir != null)
+                {
+                    if (body.TryGetMap(out var map) && map != null)
+                    {
+                        int nb = System.Math.Min(p.BasinAir.Length, map.Basins.Count);
+                        for (int bi = 0; bi < nb; bi++)
+                            map.Basins[bi].Air = System.Math.Clamp(p.BasinAir[bi], 0, 1);
+                    }
+                    else
+                    {
+                        var arr = new double[p.BasinAir.Length];
+                        for (int bi = 0; bi < arr.Length; bi++) arr[bi] = System.Math.Clamp(p.BasinAir[bi], 0, 1);
+                        body.BasinAir = arr;
+                    }
+                }
                 if (p.Signals != null)
                     foreach (var (k, v) in p.Signals)
                         t.Signals[k] = ((float)body.GetSignal(k), v, double.IsNaN(play) ? pkt.Time : play, pkt.Time);
