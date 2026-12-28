@@ -27,7 +27,16 @@ namespace AtlasCore.Runtime
             public Action Done, Stuck; public readonly List<(int X, int Y, int Z)> Opened = new();
         }
 
+        sealed class SpanTrip
+        {
+            public Guid SpanId; public EntityAgent Who; public bool Forward, ReachedFarEnd;
+            public double NextU, BestDist = double.MaxValue;
+            public Vec3d Goal; public float Speed, Near, Turn, Idle;
+            public Action Done, Stuck;
+        }
+
         static readonly ConditionalWeakTable<WaypointsTraverser, Trip> trips = new();
+        static readonly ConditionalWeakTable<WaypointsTraverser, SpanTrip> spanTrips = new();
         sealed class Maps { public long Shape; public DeckMap.Grid Grid; public readonly Dictionary<Walker, DeckMap> Of = new(); }
         static readonly ConditionalWeakTable<SubGridBody, Maps> maps = new();
         static AccessTools.FieldRef<PathTraverserBase, EntityAgent> whoOf;
@@ -164,11 +173,18 @@ namespace AtlasCore.Runtime
 
         // ------------------------------------------------------------ setting out
 
-        /// <summary>True: this has nothing to do with a ship. False: it has been dealt with, and result says how.</summary>
+        /// <summary>True: this has nothing to do with a ship or rope bridge. False: it has been dealt with, and result says how.</summary>
         static bool Begin(WaypointsTraverser w, Vec3d target, float speed, float near, Action done, Action stuck, Action noWay, int tolerance, ref bool result, double flee = 0)
         {
             var e = whoOf(w); var b = Aboard(e);
-            if (b == null || target == null) { trips.Remove(w); return true; }
+            if (b == null || target == null)
+            {
+                trips.Remove(w);
+                if (target != null && flee <= 0 && TryBeginSpan(w, e, target, speed, near, done, stuck, ref result)) return false;
+                spanTrips.Remove(w);
+                return true;
+            }
+            spanTrips.Remove(w);
             var goal = Rope.Of(b.WorldToLocal(new Vec3d(target.X, target.Y, target.Z)));
             var trip = new Trip { Body = b.Id, Who = e, Speed = speed, Near = near, Done = done, Stuck = stuck, Goal = goal, Tolerance = tolerance };
             if (flee > 0) { trip.Way = MapOf(b, e).Flee(Here(b, e), goal, flee); if (trip.Way is { Count: > 0 } way) trip.Goal = way[^1].At; }
@@ -220,6 +236,7 @@ namespace AtlasCore.Runtime
 
         static void BeforeStop(WaypointsTraverser __instance)
         {
+            spanTrips.Remove(__instance);
             if (!trips.TryGetValue(__instance, out var t)) return;
             trips.Remove(__instance);
             if (Reg?.Bodies.TryGetValue(t.Body, out var b) == true) foreach (var d in t.Opened) Shut(t, b, d);
@@ -227,6 +244,7 @@ namespace AtlasCore.Runtime
 
         static bool InsteadOfRetarget(WaypointsTraverser __instance)
         {
+            if (spanTrips.TryGetValue(__instance, out _)) { __instance.Active = true; return false; }
             if (!trips.TryGetValue(__instance, out _)) return true;
             __instance.Active = true;
             return false;
@@ -238,6 +256,12 @@ namespace AtlasCore.Runtime
 
         static bool InsteadOfTick(WaypointsTraverser __instance, float dt)
         {
+            if (spanTrips.TryGetValue(__instance, out var st))
+            {
+                if (!__instance.Active) return false;
+                GoSpan(__instance, st, dt);
+                return false;
+            }
             if (!trips.TryGetValue(__instance, out var t))
             {
                 // Under way when the ground became a ship: the old way still leads over the land. From here on it goes over the deck.
@@ -362,6 +386,134 @@ namespace AtlasCore.Runtime
             var world = t.Who.World; var middle = b.LocalToWorld(new Vec3d(d.X + .5, d.Y + .5, d.Z + .5));
             if (Door.At(world, b, d) is not { Open: true } door || world.GetEntitiesAround(middle, 1, 2, o => o is EntityAgent).Length > 0) return;
             door.Turn(false);
+        }
+
+        // ------------------------------------------------------------ crossing flexible cable-and-slat spans (ISpan)
+
+        static bool CompleteDeck(Span s)
+        {
+            if (s == null || s.Sim.State != 0 || s.Spec.Style == Api.SpanStyle.VBridge) return false;
+            var p = s.Planks;
+            for (int i = 0; i < p.Length; i++) if (!p[i]) return false;
+            return p.Length > 0;
+        }
+
+        static bool TryBeginSpan(WaypointsTraverser w, EntityAgent e, Vec3d target, float speed, float near, Action done, Action stuck, ref bool result)
+        {
+            if (e?.Api?.Side != EnumAppSide.Server || Reg == null || Reg.Spans.IsEmpty) return false;
+            var me = Rope.Of(e.Pos.XYZ);
+            var goal = Rope.Of(target);
+
+            Span chosen = null;
+            bool forward = true;
+            double startU = 0;
+
+            // Already standing on a span: guide along its live deck toward the end closest to target
+            if (Reg.SpanCarriers.TryGetValue(e.EntityId, out var carrier) && Reg.Spans.TryGetValue(carrier.SpanId, out var cur) && CompleteDeck(cur))
+            {
+                var eA = (cur.Sim.L[0] + cur.Sim.R[0]) * 0.5;
+                var eB = (cur.Sim.L[^1] + cur.Sim.R[^1]) * 0.5;
+                chosen = cur;
+                forward = (goal - eB).Length <= (goal - eA).Length;
+                startU = System.Math.Clamp(carrier.U, 0, 1);
+            }
+            else
+            {
+                double bestScore = double.MaxValue;
+                foreach (var s in Reg.Spans.Values)
+                {
+                    if (!CompleteDeck(s)) continue;
+                    var eA = (s.Sim.L[0] + s.Sim.R[0]) * 0.5;
+                    var eB = (s.Sim.L[^1] + s.Sim.R[^1]) * 0.5;
+                    double dMeA = (me - eA).Length, dMeB = (me - eB).Length;
+                    double dGoalA = (goal - eA).Length, dGoalB = (goal - eB).Length;
+
+                    if (dMeA < 4.5 && dGoalB + 2.0 < dGoalA && dGoalB < 28.0 && dMeA + dGoalB < bestScore)
+                    {
+                        bestScore = dMeA + dGoalB; chosen = s; forward = true; startU = 0.0;
+                    }
+                    else if (dMeB < 4.5 && dGoalA + 2.0 < dGoalB && dGoalA < 28.0 && dMeB + dGoalA < bestScore)
+                    {
+                        bestScore = dMeB + dGoalA; chosen = s; forward = false; startU = 1.0;
+                    }
+                }
+            }
+
+            if (chosen == null) return false;
+            double stepU = System.Math.Min(0.25, 1.5 / System.Math.Max(2.0, chosen.Length));
+            var st = new SpanTrip
+            {
+                SpanId = chosen.Id, Who = e, Forward = forward,
+                NextU = System.Math.Clamp(startU + (forward ? stepU : -stepU), 0, 1),
+                Goal = target.Clone(), Speed = speed, Near = near, Turn = Turn(e), Done = done, Stuck = stuck
+            };
+            spanTrips.Remove(w);
+            taskOf(w) = null;
+            pointsOf(w) = new List<Vec3d> { target.Clone() };
+            spanTrips.Add(w, st);
+            (w.OnGoalReached, w.OnStuck, w.TargetDistance, w.Active) = (done, stuck, near, true);
+            e.Controls.Forward = e.ServerControls.Forward = true;
+            w.OnFoundPath?.Invoke();
+            result = true;
+            return true;
+        }
+
+        static void GoSpan(WaypointsTraverser w, SpanTrip t, float dt)
+        {
+            var e = t.Who;
+            if (Reg?.Spans.TryGetValue(t.SpanId, out var span) != true || !CompleteDeck(span))
+            {
+                End(w, t.Stuck);
+                return;
+            }
+
+            var me = e.Pos.XYZ;
+            Vec3d wp;
+            if (!t.ReachedFarEnd)
+            {
+                if (!span.Sim.SampleSurface(t.NextU, 0, out var surf, out _, out _)) { End(w, t.Stuck); return; }
+                wp = Rope.Of(surf);
+                double dxW = wp.X - me.X, dzW = wp.Z - me.Z;
+                if (dxW * dxW + dzW * dzW < 0.72 * 0.72)
+                {
+                    double stepU = System.Math.Min(0.25, 1.5 / System.Math.Max(2.0, span.Length));
+                    if (t.Forward)
+                    {
+                        if (t.NextU >= 0.999) t.ReachedFarEnd = true;
+                        else t.NextU = System.Math.Min(1.0, t.NextU + stepU);
+                    }
+                    else
+                    {
+                        if (t.NextU <= 0.001) t.ReachedFarEnd = true;
+                        else t.NextU = System.Math.Max(0.0, t.NextU - stepU);
+                    }
+                    t.Idle = 0; t.BestDist = double.MaxValue;
+                }
+                if (t.ReachedFarEnd) wp = t.Goal;
+            }
+            else wp = t.Goal;
+
+            double dx = wp.X - me.X, dy = wp.Y - me.Y, dz = wp.Z - me.Z;
+            double flat = System.Math.Sqrt(dx * dx + dz * dz);
+            if (t.ReachedFarEnd && flat < System.Math.Max(0.45, t.Near) && System.Math.Abs(dy) < 1.8)
+            {
+                End(w, t.Done);
+                return;
+            }
+
+            t.Idle += dt;
+            if (flat < t.BestDist - 0.1) { t.BestDist = flat; t.Idle = 0; }
+            if (t.Idle > 4.0) { End(w, t.Stuck); return; }
+
+            var walk = e.MountedOn?.Controls ?? e.Controls;
+            if (walk == null) return;
+            float all = GlobalConstants.OverallSpeedMultiplier;
+            float most = t.Turn * dt * all * t.Speed;
+            float off = flat > 1e-3 ? GameMath.AngleRadDistance(e.Pos.Yaw, (float)System.Math.Atan2(dx, dz)) : 0;
+            e.Pos.Yaw = (e.Pos.Yaw + GameMath.Clamp(off, -most, most)) % GameMath.TWOPI;
+            double slow = t.ReachedFarEnd && flat < 0.6 ? System.Math.Max(0.35, flat * 1.6) : 1.0;
+            double v = System.Math.Max(0.004, t.Speed * slow) * all / System.Math.Max(1.0, System.Math.Abs(off) * 2.5);
+            walk.WalkVector.Set(System.Math.Sin(e.Pos.Yaw) * v, 0, System.Math.Cos(e.Pos.Yaw) * v);
         }
     }
 }

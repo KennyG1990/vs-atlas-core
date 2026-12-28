@@ -109,6 +109,7 @@ namespace AtlasCore
             spans.News += pkt => { Traffic?.Invoke(pkt, sapi.World.AllOnlinePlayers.Length); serverNet?.BroadcastPacket(pkt); };
             ropes.SpanCut = (sid, rid, along) => spans.OnBackingRopeCut(sid, rid, along);
             ropes.SpanRopeRemoved = (sid, rid) => spans.OnBackingRopeRemoved(sid, rid);
+            ropes.SpanSetLength = (sid, len) => spans.OnBackingRopeLength(sid, len);
             BerthPatches.ServerAboard = id => players.TryGetValue(id, out var r) ? (r.Body, r.Local) : null;
             foreach (string what in BerthPatches.Missing) api.Logger.Error($"[atlasphysics] {what} is not where it was in this version of the game. Something aboard moving ships will not work.");
 
@@ -1573,10 +1574,26 @@ namespace AtlasCore
                     return TextCommandResult.Error($"[atlas] VERIFY_FAIL cut->ladder state={sp.State}");
                 RemoveSpan(sp.Id);
 
+                // 4c. Moving ship-to-quay ISpan (RopeEnd.ToBody follows moving barge + transmits pull)
+                barge.IsAnchored = false;
+                barge.Wake();
+                var quayAt = barge.Position.AddCopy(10.0, 1.0, 0.0);
+                var shipSpan = AddSpan(spanSpec,
+                    RopeEnd.ToBody(barge.Id, new Vec3d(0, 1.0, -0.7), null), RopeEnd.ToBody(barge.Id, new Vec3d(0, 1.0, 0.7), null),
+                    RopeEnd.ToWorld(quayAt.AddCopy(0, 0, -0.7), null), RopeEnd.ToWorld(quayAt.AddCopy(0, 0, 0.7), null), 11.2);
+                if (shipSpan == null) return TextCommandResult.Error("[atlas] VERIFY_FAIL shipSpan null");
+                double beforeX = shipSpan.LeftPoints[0].X;
+                barge.LinearVelocity = new Vec3d(-1.5, 0, 0);
+                for (int i = 0; i < 6; i++) OnServerTick(0.05f);
+                double afterX = shipSpan.LeftPoints[0].X;
+                if (System.Math.Abs(afterX - beforeX) < 0.08 || !SubGridBody.IsFinite(shipSpan.LeftPoints[shipSpan.LeftPoints.Count / 2]))
+                    return TextCommandResult.Error($"[atlas] VERIFY_FAIL shipSpan did not follow hull beforeX={beforeX:F2} afterX={afterX:F2}");
+                RemoveSpan(shipSpan.Id);
+
                 // Clean temporary selftest bodies
                 foreach (var id in new[] { plat.Id, ch.Id, bg.Id, barge.Id }) RemoveBody(id);
 
-                string pass = $"[atlas] ATLAS_SELFTEST_PASS bodies_tested=4 joints=6/6 weld_cycle=rejected chest_nbt=6 span=ok persist=ok";
+                string pass = $"[atlas] ATLAS_SELFTEST_PASS bodies_tested=4 joints=6/6 weld_cycle=rejected chest_nbt=6 span=ok ship_span=ok persist=ok";
                 sapi.Logger.Notification(pass);
                 return TextCommandResult.Success(pass);
             }

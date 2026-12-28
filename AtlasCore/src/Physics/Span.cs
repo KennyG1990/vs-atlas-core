@@ -124,12 +124,18 @@ namespace AtlasCore.Physics
             if (DecodeSteps(s.Lx, s.Ly, s.Lz, s.StepsL) is { } lPts && lPts.Length == Sim.L.Length)
             {
                 for (int i = 0; i < lPts.Length; i++) { Sim.VL[i] = default; Sim.L[i] = lPts[i]; }
+                Sim.AtAL = Sim.L[0]; Sim.AtBL = Sim.L[^1];
             }
             if (!Sim.SingleCable && DecodeSteps(s.Rx, s.Ry, s.Rz, s.StepsR) is { } rPts && rPts.Length == Sim.R.Length)
             {
                 for (int i = 0; i < rPts.Length; i++) { Sim.VR[i] = default; Sim.R[i] = rPts[i]; }
+                Sim.AtAR = Sim.R[0]; Sim.AtBR = Sim.R[^1];
             }
-            else if (Sim.SingleCable) Array.Copy(Sim.L, Sim.R, Sim.L.Length);
+            else if (Sim.SingleCable)
+            {
+                Array.Copy(Sim.L, Sim.R, Sim.L.Length);
+                Sim.AtAR = Sim.AtAL; Sim.AtBR = Sim.AtBL;
+            }
             Sim.State = s.State;
             Sim.Tension = s.Tension;
             Sim.Strain = s.Strain;
