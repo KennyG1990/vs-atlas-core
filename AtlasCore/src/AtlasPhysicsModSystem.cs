@@ -338,6 +338,8 @@ namespace AtlasCore
                 {
                     if (r.A.Tie == RopeTie.Body) tiedBodiesBuf.Add(r.A.BodyId);
                     if (r.B.Tie == RopeTie.Body) tiedBodiesBuf.Add(r.B.BodyId);
+                    for (int gi = 0; gi < r.GuideList.Count; gi++)
+                        if (r.GuideList[gi].At.Tie == RopeTie.Body) tiedBodiesBuf.Add(r.GuideList[gi].At.BodyId);
                 }
             if (!reg.Cloths.IsEmpty)
                 foreach (var c in reg.Cloths.Values)
@@ -564,11 +566,53 @@ namespace AtlasCore
         {
             double px = 0, py = 0, pz = 0;
             bool any = false;
+            bool MatchBody(RopeEnd e) => e != null && e.Tie == RopeTie.Body && e.BodyId == body.Id;
+            Vec3d WorldOf(Rope r, RopeEnd e, bool fallbackB)
+            {
+                if (e != null)
+                {
+                    if (e.Tie == RopeTie.World) return e.At;
+                    if (e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b)) return b.LocalToWorld(e.At);
+                    if (e.Tie == RopeTie.Cloth && reg.Cloths.TryGetValue(e.ClothId, out var c)) return c.CornerAt(e.Corner);
+                    if (e.Tie == RopeTie.Hook && reg.Ropes.TryGetValue(e.HookRopeId, out var pr)) return pr.PointAt(e.HookEndB ? pr.Length : 0);
+                }
+                return r.PointAt(fallbackB ? r.Length : 0);
+            }
             foreach (var r in reg.Ropes.Values)
             {
-                bool aOn = r.A.Tie == RopeTie.Body && r.A.BodyId == body.Id;
-                bool bOn = r.B.Tie == RopeTie.Body && r.B.BodyId == body.Id;
-                if (aOn == bOn || r.Tension <= 1.0) continue;
+                if (r.GuideList.Count > 0)
+                {
+                    int spans = r.GuideList.Count + 1;
+                    bool touched = false;
+                    for (int j = 0; j < spans; j++)
+                    {
+                        var e0 = j == 0 ? r.A : r.GuideList[j - 1].At;
+                        var e1 = j == spans - 1 ? r.B : r.GuideList[j].At;
+                        bool in0 = MatchBody(e0), in1 = MatchBody(e1);
+                        if (in0 == in1) continue;
+                        touched = true;
+                        if (r.Tension <= 1.0) continue;
+                        var p0 = WorldOf(r, e0, false);
+                        var p1 = WorldOf(r, e1, true);
+                        var gDir = in0 ? (p1 - p0) : (p0 - p1);
+                        double gLen = gDir.Length();
+                        if (gLen < 1e-4) continue;
+                        double gScale = r.Tension / gLen;
+                        px += gDir.X * gScale;
+                        py += gDir.Y * gScale;
+                        pz += gDir.Z * gScale;
+                    }
+                    if (!touched) continue;
+                    // Never auto-settle a body back into blocks while an attached winch is actively cranking/winding it.
+                    if (r.Line.Drum is { Pull: > 0 }) return true;
+                    any = true;
+                    continue;
+                }
+                bool aOn = MatchBody(r.A);
+                bool bOn = MatchBody(r.B);
+                if (aOn == bOn) continue;
+                if (r.Line.Drum is { Pull: > 0 }) return true;
+                if (r.Tension <= 1.0) continue;
                 any = true;
                 var knot = aOn ? r.PointAt(0) : r.PointAt(r.Length);
                 double probeS = aOn ? System.Math.Min(r.Length, 0.75) : System.Math.Max(0, r.Length - 0.75);
@@ -1489,6 +1533,11 @@ namespace AtlasCore
         public IRope AddRope(RopeSpec spec, RopeEnd a, RopeEnd b, double length, double full, IReadOnlyList<Vec3d> points = null) => ropes?.Add(spec, a, b, length, full, points);
         public void RemoveRope(Guid id) => ropes?.Remove(id);
         public void TieRope(Guid id, bool endB, RopeEnd to) => ropes?.Tie(id, endB, to);
+        public bool AddRopeGuide(Guid id, RopeGuide guide) => ropes?.AddGuide(id, guide) == true;
+        public bool RemoveRopeGuide(Guid id, int index) => ropes?.RemoveGuide(id, index) == true;
+        public void ClearRopeGuides(Guid id) => ropes?.ClearGuides(id);
+        public bool SetRopeTurns(Guid id, bool endB, int turns) => ropes?.SetTurns(id, endB, turns) == true;
+        public bool SetRopeKnotFactor(Guid id, bool endB, double factor) => ropes?.SetKnotFactor(id, endB, factor) == true;
         public void SetRopeLength(Guid id, double length, double full) => ropes?.SetLength(id, length, full);
         public void ThrowRope(Guid id, Vec3d speed) => ropes?.Throw(id, speed);
         public void DriveRope(Guid id, RopeDrive drive) => ropes?.Drive(id, drive);

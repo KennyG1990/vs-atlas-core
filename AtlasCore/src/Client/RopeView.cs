@@ -17,7 +17,7 @@ namespace AtlasCore.Client
         sealed class Track
         {
             public readonly List<(double T, V3[] P, float Pull, List<AtlasClimberDto> On, double Out)> Shapes = new();
-            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public double Lit = -9, Full; public string Note; public float[] Bright; public Vec4f Light; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs, Iron; public int IronRoom, IronRoomI; public Hook HookA, HookB;
+            public MeshRef Mesh; public int Room; public V3 From; public V3[] Drawn; public int Fine; public int TurnsKey; public double Lit = -9, Full; public string Note; public float[] Bright; public Vec4f Light; public V3 LitAt; public int RoomI, RungRoom, RungRoomI; public MeshRef Rungs, Iron; public int IronRoom, IronRoomI; public Hook HookA, HookB;
             public void Drop() { Mesh?.Dispose(); Rungs?.Dispose(); Iron?.Dispose(); }
         }
 
@@ -57,8 +57,8 @@ namespace AtlasCore.Client
         void Take(AtlasRopeDto d, double at)
         {
             if (Rope.Unpack(d) is not { } r) return;
-            // Normalize client rope to canonical fine piece count so a rope unpacked while coarse restores full length on fine updates.
-            int wantN = RopeLine.PiecesFor(r.Length, r.Spec.Straight);
+            // Normalize client rope to canonical fine piece count (with at least GuideList.Count + 1 spans) so reeved and previously coarse ropes render every sheave.
+            int wantN = System.Math.Max(r.GuideList.Count + 1, RopeLine.PiecesFor(r.Length, r.Spec.Straight));
             if (r.Line.Pieces != wantN) r.Line.Lay(Rope.Along(r.Line.P, wantN));
             if (!tracks.TryGetValue(r.Id, out var t)) tracks[r.Id] = t = new Track();
             // Tied differently or longer now, but still the same rope on screen: it carries on from where it is drawn.
@@ -118,7 +118,7 @@ namespace AtlasCore.Client
                 }
                 if (!r.Spec.Straight)
                 {
-                    int wantN = RopeLine.PiecesFor(r.Line.Length, false);
+                    int wantN = System.Math.Max(r.GuideList.Count + 1, RopeLine.PiecesFor(r.Line.Length, false));
                     if (wantN != r.Line.Pieces) r.Line.Lay(Rope.Along(r.Line.P, wantN));
                 }
                 int n = r.Line.Pieces;
@@ -128,8 +128,42 @@ namespace AtlasCore.Client
                 for (int i = 0; i <= n; i++) p[i] = a[i] + (b[i] - a[i]) * s;
                 r.Line.Tension = l.Count > 1 ? l[0].Pull + (l[1].Pull - l[0].Pull) * s : l[0].Pull;
                 // The ends sit on what they are tied to as it is drawn, and what is wrong with that is shared out along the rope.
-                V3 da = Knot(r.A) is { } ka ? ka - p[0] : new V3(), db = Knot(r.B) is { } kb ? kb - p[n] : new V3();
-                for (int i = 0; i <= n; i++) { double q = (double)i / n; p[i] += da * (1 - q) + db * q; }
+                if (r.GuideList.Count > 0)
+                {
+                    // For reeved ropes (including hooked hoists where one end is RopeTie.Loose), smoothly place spans through every moving/fixed sheave with zero frame lag.
+                    V3 kaG = Knot(r.A) ?? p[0];
+                    V3 kbG = Knot(r.B) ?? p[n];
+                    int m = r.GuideList.Count;
+                    int spans = m + 1;
+                    var pts = new V3[spans + 1];
+                    pts[0] = kaG;
+                    for (int gi = 0; gi < m; gi++) pts[gi + 1] = Knot(r.GuideList[gi].At) ?? p[System.Math.Min(n, (gi + 1) * n / spans)];
+                    pts[spans] = kbG;
+                    double tot = 0;
+                    var slen = new double[spans];
+                    for (int j = 0; j < spans; j++) { slen[j] = (pts[j + 1] - pts[j]).Length; tot += slen[j]; }
+                    double slackAll = System.Math.Max(0, r.Line.Length - tot);
+                    int vi = 0;
+                    for (int j = 0; j < spans; j++)
+                    {
+                        int rem = spans - j;
+                        int cnt = j == spans - 1 ? System.Math.Max(0, n - vi) : System.Math.Clamp((int)System.Math.Round((tot > 1e-4 ? slen[j] / tot : 1.0 / spans) * n), 1, System.Math.Max(1, (n - vi) - (rem - 1)));
+                        double spanSlack = tot > 1e-4 ? slackAll * (slen[j] / tot) : slackAll / spans;
+                        double sag = spanSlack > 0.01 ? System.Math.Min(spanSlack * 0.5, System.Math.Sqrt(0.375 * System.Math.Max(0.2, slen[j]) * spanSlack)) : 0;
+                        for (int k = 0; k < cnt && vi + k < n; k++)
+                        {
+                            double u = (double)k / System.Math.Max(1, cnt);
+                            p[vi + k] = pts[j] + (pts[j + 1] - pts[j]) * u - new V3(0, 4.0 * u * (1.0 - u) * sag, 0);
+                        }
+                        vi += cnt;
+                    }
+                    p[n] = kbG;
+                }
+                else
+                {
+                    V3 da = Knot(r.A) is { } ka ? ka - p[0] : new V3(), db = Knot(r.B) is { } kb ? kb - p[n] : new V3();
+                    for (int i = 0; i <= n; i++) { double q = (double)i / n; p[i] += da * (1 - q) + db * q; }
+                }
             }
             // Second pass: snap child sling ropes onto their parent hoist rope's interpolated hook point with zero frame lag.
             foreach (var r in reg.Ropes.Values)
@@ -499,14 +533,16 @@ namespace AtlasCore.Client
         void Build(Rope r, Track t, double near)
         {
             var p = r.Line.P; int fine = near < 14 ? 3 : near < 45 ? 2 : 1;
-            bool same = t.Drawn != null && t.Drawn.Length == p.Length && t.Fine == fine && t.Full == r.Full && t.Note == r.Note;
+            int turnsKey = r.A.Turns | (r.B.Turns << 4) | (r.GuideList.Count << 8);
+            for (int gi = 0; gi < r.GuideList.Count; gi++) turnsKey = (turnsKey * 31) ^ r.GuideList[gi].Turns;
+            bool same = t.Drawn != null && t.Drawn.Length == p.Length && t.Fine == fine && t.Full == r.Full && t.Note == r.Note && t.TurnsKey == turnsKey;
             // It is drawn from its own beginning. So a rope on a ship that only flies along stays as it is, and just a change of its shape has it drawn anew. From afar a small one does not show.
             double off = near < 14 ? .001 : near < 45 ? .004 : .012; off *= off; for (int i = 1; same && i < p.Length; i++) { var d = p[i] - p[0] - (t.Drawn[i] - t.Drawn[0]); same = d.Dot(d) < off; }
             double now = capi.ElapsedMilliseconds / 1000.0;
             bool relit = now - t.Lit > .7;
             if (same && !relit) { t.From = p[0]; return; }
             if (relit) { t.Lit = now + (r.Id.GetHashCode() & 15) * .01; Shine(t, p); t.Light = capi.World.BlockAccessor.GetLightRGBs((int)t.LitAt.X, (int)t.LitAt.Y, (int)t.LitAt.Z); }
-            t.Drawn = (V3[])p.Clone(); t.Fine = fine; t.From = p[0]; t.Full = r.Full; t.Note = r.Note;
+            t.Drawn = (V3[])p.Clone(); t.Fine = fine; t.TurnsKey = turnsKey; t.From = p[0]; t.Full = r.Full; t.Note = r.Note;
             mesh.Clear();
             if (relit || t.HookA?.Of != r.A || t.HookB?.Of != r.B) (t.HookA, t.HookB) = (HookFor(r.A, t.HookA), HookFor(r.B, t.HookB));
             var skin = Skin(r.Spec.Texture); int sides = fine == 3 ? 6 : fine == 2 ? 4 : 3; double w = r.Spec.Thickness / 2;
@@ -539,9 +575,14 @@ namespace AtlasCore.Client
             else Tube(t, way, skin, w, sides, new V3());
             if (fine > 1 && !r.Spec.Chain && r.Spec.Grip != RopeGrip.Ladder)
             {
-                // Knots, and what is left of it, coiled up where it ends.
+                // Knots, capstan wraps, and what is left of it, coiled up where it ends.
                 if (ha is { } a) Eye(t, skin, a, 0, w); else if (r.A.Tie is RopeTie.World or RopeTie.Body) Knob(t, skin, p[0], p[1], w, 0);
                 if (hb is { } b) Eye(t, skin, b, p.Length - 1, w); else if (r.B.Tie is RopeTie.World or RopeTie.Body) Knob(t, skin, p[^1], p[^2], w, p.Length - 1);
+                if (r.A.Turns > 0) Coil(t, skin, p[0], w, r.A.Turns, true);
+                if (r.B.Turns > 0) Coil(t, skin, p[^1], w, r.B.Turns, true);
+                for (int gi = 0; gi < r.GuideList.Count; gi++)
+                    if (r.GuideList[gi].Turns > 0 && Knot(r.GuideList[gi].At) is { } gp)
+                        Coil(t, skin, gp, w, r.GuideList[gi].Turns, true);
                 if (r.Full - r.Length > .7 && r.B.Tie != RopeTie.Hand) Coil(t, skin, p[^1], w, System.Math.Min(6, 1 + (int)((r.Full - r.Length) / 4)), r.B.Tie != RopeTie.Loose);
             }
             if (ladder) Upload(ref t.Rungs, ref t.RungRoom, ref t.RungRoomI); else Upload(ref t.Mesh, ref t.Room, ref t.RoomI);
