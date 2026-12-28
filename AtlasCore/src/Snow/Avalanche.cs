@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using AtlasCore.Physics;
+using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
@@ -18,7 +19,16 @@ public sealed class SnowOptions
 
 public sealed class SnowSystem : ModSystem
 {
-    public override bool ShouldLoad(EnumAppSide side) => side==EnumAppSide.Server;
+    IServerNetworkChannel channel;
+    SnowView view;
+    public override void StartClientSide(ICoreClientAPI api)
+    {
+        if (AtlasPhysicsModSystem.Rests(api)) return;
+        view=new SnowView(api);
+        api.Network.RegisterChannel(SnowBatch.Channel).RegisterMessageType<SnowBatch>()
+            .SetMessageHandler<SnowBatch>(packet=>view?.Receive(packet));
+    }
+
     public Avalanche Flow { get; private set; }
     ICoreServerAPI server;
     long tick;
@@ -26,6 +36,7 @@ public sealed class SnowSystem : ModSystem
     {
         if (AtlasPhysicsModSystem.Rests(api)) return;
         server=api;
+        channel=api.Network.RegisterChannel(SnowBatch.Channel).RegisterMessageType<SnowBatch>();
         api.Event.SaveGameLoaded += Load;
         api.Event.DidBreakBlock += Broken;
         api.Event.DidPlaceBlock += Placed;
@@ -46,7 +57,10 @@ public sealed class SnowSystem : ModSystem
         if (!cfg.HasAttribute(key)) cfg.SetBool(key,server.WorldManager.SaveGame.IsNew);
         if (!(opt.Enabled ?? cfg.GetBool(key)) || !cfg.GetBool("allowFallingBlocks",true)) return;
         Flow=new Avalanche(server.World,opt.TickBudgetMs);
-        tick=server.Event.RegisterGameTickListener(Flow.Tick,33);
+        tick=server.Event.RegisterGameTickListener(dt=>{
+            Flow.Tick(dt);
+            SnowBatch.Send(channel,server.World,Flow.Travel);
+        },33);
     }
     public override void Dispose()
     {
@@ -58,6 +72,8 @@ public sealed class SnowSystem : ModSystem
             server.Event.DidBreakBlock-=Broken;
         }
         Flow=null;
+        view?.Dispose();
+        view=null;
     }
 }
 
@@ -78,6 +94,7 @@ public sealed class Avalanche
     readonly double budget;
     double clock,footClock;
     static readonly (int x,int z)[] dirs={(1,0),(-1,0),(0,1),(0,-1)};
+    internal readonly List<SnowTravel> Travel=new(SnowBatch.Limit);
     public int Pending => active.Count;
     public int Transfers { get; private set; }
     public Avalanche(IWorldAccessor world,double budgetMs)
@@ -158,6 +175,7 @@ public sealed class Avalanche
     }
     public void Tick(float dt)
     {
+        Travel.Clear();
         clock+=dt;
         // Only watch changed foot cells. No scan of mountain chunks or idle snow fields.
         if ((footClock-=dt)<=0)
@@ -177,7 +195,7 @@ public sealed class Avalanche
         }
         if (active.Count==0) return;
         long start=Stopwatch.GetTimestamp();
-        for(int i=0;i<64 && active.TryPeek(out _,out double due) && due<=clock;i++)
+        for(int i=0;i<SnowBatch.Limit && active.TryPeek(out _,out double due) && due<=clock;i++)
         {
             var w=active.Dequeue();
             if(w.Speed==0)
@@ -228,5 +246,9 @@ public sealed class Avalanche
         active.Enqueue(waveOut,due+time);
         Neighbours(src,due);
         if(depth>amount) Wake(src,due);
+        Travel.Add(new SnowTravel {
+            X=src.X, Y=src.Y, Z=src.Z, Dx=x, Dy=dest.Y-src.Y, Dz=z,
+            Amount=amount, Depth=depth, Bed=baseDepth, Seconds=(float)time, EntrySpeed=(float)initial
+        });
     }
 }
