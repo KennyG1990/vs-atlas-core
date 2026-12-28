@@ -22,6 +22,14 @@ namespace AtlasCore.Physics
         public V3 Spun(V3 t) => new(Turn[0] * t.X + Turn[3] * t.Y + Turn[4] * t.Z, Turn[3] * t.X + Turn[1] * t.Y + Turn[5] * t.Z, Turn[4] * t.X + Turn[5] * t.Y + Turn[2] * t.Z);
     }
 
+    /// <summary>An intermediate sheave or capstan post bound for one physics step.</summary>
+    internal sealed class RopeGuideHold
+    {
+        public RopeHold Hold;
+        public double Friction = 0.04;
+        public int Turns;
+    }
+
     /// <summary>What one end of a rope is tied to. Without a weight it is a fixed point, or a hand that moves as it likes.</summary>
     internal sealed class RopeHold
     {
@@ -87,6 +95,9 @@ namespace AtlasCore.Physics
         /// <summary>Always tight and short, like a stay between hull and balloon: nothing in between needs working out.</summary>
         public bool Straight;
         public RopeHold A, B;
+        /// <summary>Intermediate pulley sheaves (Turns == 0) or capstan posts (Turns 1..4) this continuous rope runs through from A toward B.</summary>
+        public IReadOnlyList<RopeGuideHold> Guides;
+        bool IsReeved => Guides is { Count: > 0 } && A != null && B != null;
         /// <summary>Only while end B is tied.</summary>
         public RopeDrum Drum;
         bool Turns => Drum != null && B != null && !Straight;
@@ -127,7 +138,8 @@ namespace AtlasCore.Physics
         public void Resize(double length, bool coarse = false)
         {
             length = System.Math.Max(.5, length);
-            int n = PiecesFor(length, Straight, coarse);
+            int minPieces = Guides != null ? Guides.Count + 1 : 0;
+            int n = System.Math.Max(minPieces, PiecesFor(length, Straight, coarse));
             double old = Length; Length = length; Asleep = false; Rest = 0;
             if (n == Pieces) return;
             var (p, v, load) = (P, V, Load);
@@ -170,6 +182,7 @@ namespace AtlasCore.Physics
         /// <summary>How finely a step has to be cut for this rope: the tighter and lighter, the faster it hums.</summary>
         public int Cuts(double dt)
         {
+            if (IsReeved) return 6;
             if (Straight) return 2;                     // a stay does not swing by itself, so there is nothing fast to follow
             double most = System.Math.Max(100, jerk); foreach (double l in Load) most = System.Math.Max(most, l);
             return System.Math.Clamp((int)System.Math.Ceiling(dt / System.Math.Sqrt(.5 * KgPerBlock * Piece * Piece / most)), 4, 30);
@@ -180,11 +193,23 @@ namespace AtlasCore.Physics
         double jerk;                     // the hardest pull of the last step
         internal double Hardest => jerk;
         double[] kg = System.Array.Empty<double>();
+        // Pooled scratch buffers for multi-sheave block-and-tackle & capstan solver (max 8 guides => 10 nodes, 9 spans).
+        readonly V3[] rPos = new V3[10], rDir = new V3[9];
+        readonly double[] rLen = new double[9], rRatio = new double[9];
+        readonly RopeHold[] rHold = new RopeHold[10];
+        readonly RopeWeight[] rW = new RopeWeight[10];
+        readonly V3[] rJg = new V3[10], rJtg = new V3[10], rJf = new V3[10], rJtf = new V3[10];
+        int rSpanCount, rBodyCount;
+        double rLambda, rStot, rTailTension, rLoadPrev;
+        /// <summary>Tension at End B (the hauling/drum end) in newtons — equals Load[Pieces - 1].</summary>
+        internal double TailTension => Load.Length > 0 ? Load[^1] : Tension;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Begin(Action<V3, V3, List<RopeWall>> solids, Func<V3, bool> water, double dt)
         {
-            jerk = 0; if (kg.Length < P.Length) kg = new double[P.Length];
+            jerk = 0;
+            if (IsReeved) return;
+            if (kg.Length < P.Length) kg = new double[P.Length];
             for (int i = 0; i < P.Length; i++)
             {
                 kg[i] = (KgPerBlock * Piece * (i == 0 || i == Pieces ? .5 : 1) + Extra[i]); w[i] = 1 / kg[i];
@@ -239,6 +264,13 @@ namespace AtlasCore.Physics
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Fall(double h, V3 wind)
         {
+            if (IsReeved)
+            {
+                if (Turns && (Drum.Fast = Drum.Out <= RopeDrum.Slow)) Pace(h);
+                known = false;
+                rLambda = 0;
+                return;
+            }
             if (Turns && (Drum.Fast = Drum.Out <= RopeDrum.Slow)) Pace(h);
             for (int i = 0; i < P.Length; i++)
             {
@@ -277,6 +309,7 @@ namespace AtlasCore.Physics
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Pull(double h, double t)
         {
+            if (IsReeved) { PullReeved(h, t); return; }
             int n = Pieces; double l0 = Piece, stiff = Breaks / (Stretch * l0), damp = stiff * .08, soft = 1 / (h * (stiff * h + damp));
             if (!known)
             {
@@ -594,9 +627,283 @@ namespace AtlasCore.Physics
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        void PullReeved(double h, double t)
+        {
+            int m = System.Math.Min(8, Guides.Count);
+            int spans = m + 1;
+            rSpanCount = spans;
+            rHold[0] = A;
+            for (int k = 0; k < m; k++) rHold[k + 1] = Guides[k].Hold;
+            rHold[spans] = B;
+
+            if (!known)
+            {
+                known = true;
+                double tot = 0;
+                for (int k = 0; k <= spans; k++) rPos[k] = rHold[k].At(t);
+                for (int j = 0; j < spans; j++)
+                {
+                    V3 d = rPos[j + 1] - rPos[j];
+                    double sl = d.Length;
+                    rLen[j] = sl;
+                    rDir[j] = sl > 1e-6 ? d * (1.0 / sl) : new V3(0, -1, 0);
+                    tot += sl;
+                }
+                rStot = tot;
+
+                // Determine hauling vs holding/lowering direction to orient sheave bearing friction and Euler-Eytelwein capstan friction.
+                double haulRate = Turns ? -Drum.V : -(rDir[spans - 1].Dot(rHold[spans].V - rHold[spans - 1].V));
+                bool drumHauling = Turns && Drum.Pull > 0;
+                double totalCap = 1.0;
+                for (int k = 0; k < m; k++)
+                {
+                    if (Guides[k].Turns <= 0) continue;
+                    double mu = System.Math.Clamp(Guides[k].Friction, 0.05, 0.40);
+                    totalCap = System.Math.Min(500.0, totalCap * System.Math.Exp(2.0 * System.Math.PI * mu * Guides[k].Turns));
+                }
+
+                if (Turns)
+                {
+                    // Drum sits at End B (rRatio[spans - 1] = 1.0); distribute multi-capstan deadband once across totalCap (never square across chained posts).
+                    double totalStep = 1.0;
+                    double logTotalCap = totalCap > 1.001 ? System.Math.Log(totalCap) : 1.0;
+                    if (drumHauling && totalCap > 1.001)
+                        totalStep = rLoadPrev > 1.0 ? System.Math.Clamp(rLoadPrev / Drum.Pull, 1.0 / totalCap, totalCap) : 1.0;
+                    rRatio[spans - 1] = 1.0;
+                    for (int k = m - 1; k >= 0; k--)
+                    {
+                        var g = Guides[k];
+                        double step;
+                        if (g.Turns > 0)
+                        {
+                            double mu = System.Math.Clamp(g.Friction, 0.05, 0.40);
+                            double cap = System.Math.Min(500.0, System.Math.Exp(2.0 * System.Math.PI * mu * g.Turns));
+                            if (drumHauling)
+                                step = totalCap > 1.001 ? System.Math.Pow(totalStep, System.Math.Log(cap) / logTotalCap) : 1.0;
+                            else
+                                step = haulRate > 0.05 ? 1.0 / cap : cap;
+                        }
+                        else
+                        {
+                            double f = System.Math.Clamp(g.Friction, 0.0, 0.25);
+                            double blend = System.Math.Clamp(haulRate / 0.15, -1.0, 1.0);
+                            step = blend >= 0 ? 1.0 / (1.0 + f * blend) : 1.0 + f * (-blend);
+                        }
+                        rRatio[k] = System.Math.Clamp(rRatio[k + 1] * step, 1e-4, 500.0);
+                    }
+                }
+                else if (totalCap > 1.001)
+                {
+                    // Hand/post-tied capstan without a drum: capstan friction is strictly dissipative (0 < rRatio <= 1.0) and NEVER amplifies a passive end above the driving load!
+                    bool movesA = rHold[0].On is { Moves: true };
+                    bool movesB = rHold[spans].On is { Moves: true };
+                    double logTotalCap = System.Math.Log(totalCap);
+                    if (!movesA && !movesB)
+                    {
+                        for (int j = 0; j < spans; j++) rRatio[j] = 1.0;
+                    }
+                    else
+                    {
+                        bool bDrives;
+                        double targetAtt = 1.0 / totalCap;
+                        if (movesA && !movesB) bDrives = false;
+                        else if (!movesA && movesB) bDrives = true;
+                        else
+                        {
+                            double mA = rHold[0].On.Give > 1e-12 ? 1.0 / rHold[0].On.Give : 1e9;
+                            double mB = rHold[spans].On.Give > 1e-12 ? 1.0 / rHold[spans].On.Give : 1e9;
+                            double pA = System.Math.Max(0.0, -rDir[0].Dot(rHold[0].V - rHold[1].V) * mA);
+                            double pB = System.Math.Max(0.0, rDir[spans - 1].Dot(rHold[spans].V - rHold[spans - 1].V) * mB);
+                            if (pA <= 1e-6 && pB <= 1e-6)
+                            {
+                                bDrives = true;
+                                targetAtt = 1.0;
+                            }
+                            else if (pB >= pA)
+                            {
+                                bDrives = true;
+                                targetAtt = System.Math.Clamp(pA / pB, 1.0 / totalCap, 1.0);
+                            }
+                            else
+                            {
+                                bDrives = false;
+                                targetAtt = System.Math.Clamp(pB / pA, 1.0 / totalCap, 1.0);
+                            }
+                        }
+                        if (bDrives)
+                        {
+                            rRatio[spans - 1] = 1.0;
+                            for (int k = m - 1; k >= 0; k--)
+                            {
+                                var g = Guides[k];
+                                double step;
+                                if (g.Turns > 0)
+                                {
+                                    double mu = System.Math.Clamp(g.Friction, 0.05, 0.40);
+                                    double cap = System.Math.Min(500.0, System.Math.Exp(2.0 * System.Math.PI * mu * g.Turns));
+                                    step = System.Math.Pow(targetAtt, System.Math.Log(cap) / logTotalCap);
+                                }
+                                else
+                                {
+                                    double f = System.Math.Clamp(g.Friction, 0.0, 0.25);
+                                    step = 1.0 / (1.0 + f);
+                                }
+                                rRatio[k] = System.Math.Clamp(rRatio[k + 1] * step, 1e-4, 1.0);
+                            }
+                        }
+                        else
+                        {
+                            rRatio[0] = 1.0;
+                            for (int k = 0; k < m; k++)
+                            {
+                                var g = Guides[k];
+                                double step;
+                                if (g.Turns > 0)
+                                {
+                                    double mu = System.Math.Clamp(g.Friction, 0.05, 0.40);
+                                    double cap = System.Math.Min(500.0, System.Math.Exp(2.0 * System.Math.PI * mu * g.Turns));
+                                    step = System.Math.Pow(targetAtt, System.Math.Log(cap) / logTotalCap);
+                                }
+                                else
+                                {
+                                    double f = System.Math.Clamp(g.Friction, 0.0, 0.25);
+                                    step = 1.0 / (1.0 + f);
+                                }
+                                rRatio[k + 1] = System.Math.Clamp(rRatio[k] * step, 1e-4, 1.0);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    // Pure pulley block-and-tackle without capstan turns: small sheave bearing friction only.
+                    rRatio[spans - 1] = 1.0;
+                    for (int k = m - 1; k >= 0; k--)
+                    {
+                        double f = System.Math.Clamp(Guides[k].Friction, 0.0, 0.25);
+                        double blend = System.Math.Clamp(haulRate / 0.15, -1.0, 1.0);
+                        double step = blend >= 0 ? 1.0 / (1.0 + f * blend) : 1.0 + f * (-blend);
+                        rRatio[k] = System.Math.Clamp(rRatio[k + 1] * step, 1e-4, 10.0);
+                    }
+                }
+
+                // Group geometric and force-weighted Jacobians per distinct moving RopeWeight so multi-sheave bodies (2:1, 4:1, 6:1) solve stably in one scalar XPBD step.
+                rBodyCount = 0;
+                void AddJ(RopeHold hold, V3 jg, V3 jf)
+                {
+                    var ow = hold.On;
+                    if (ow == null || !ow.Moves) return;
+                    int idx = -1;
+                    for (int bi = 0; bi < rBodyCount; bi++) if (ReferenceEquals(rW[bi], ow)) { idx = bi; break; }
+                    if (idx < 0)
+                    {
+                        idx = rBodyCount++;
+                        rW[idx] = ow;
+                        rJg[idx] = rJtg[idx] = rJf[idx] = rJtf[idx] = default;
+                    }
+                    rJg[idx] += jg;
+                    rJf[idx] += jf;
+                    if (hold.Arm.Dot(hold.Arm) > 1e-12)
+                    {
+                        rJtg[idx] += hold.Arm.Cross(jg);
+                        rJtf[idx] += hold.Arm.Cross(jf);
+                    }
+                }
+                for (int j = 0; j < spans; j++)
+                {
+                    V3 u = rDir[j], uf = u * rRatio[j];
+                    AddJ(rHold[j], u * -1.0, uf * -1.0);
+                    AddJ(rHold[j + 1], u, uf);
+                }
+            }
+
+            double effLen = 0;
+            for (int j = 0; j < spans; j++) effLen += rRatio[j] * rLen[j];
+            effLen = System.Math.Max(0.5, System.Math.Max(effLen, Length * 0.5));
+            double stiff = Breaks / (Stretch * effLen);
+            double damp = stiff * .08;
+            double soft = 1.0 / (h * (stiff * h + damp));
+            double c = rStot - Length;
+            double bias = c > 0 ? stiff * c / (stiff * h + damp) : c / h;
+
+            double cDot = 0;
+            for (int j = 0; j < spans; j++)
+                cDot += rDir[j].Dot(rHold[j + 1].V - rHold[j].V);
+            if (Turns) cDot -= Drum.V;
+
+            double wEff = soft;
+            if (Turns && !Drum.Fast) wEff += 1.0 / Drum.Kg;
+            for (int bi = 0; bi < rBodyCount; bi++)
+            {
+                var ow = rW[bi];
+                double term = ow.Give * rJg[bi].Dot(rJf[bi]) + rJtg[bi].Dot(ow.Spun(rJtf[bi]));
+                if (term > 0) wEff += term;
+            }
+            if (wEff <= 1e-12) return;
+
+            double dlNow = System.Math.Max(-rLambda, (cDot + bias - soft * rLambda) / wEff);
+            if (dlNow == 0) return;
+            rLambda += dlNow;
+            for (int bi = 0; bi < rBodyCount; bi++)
+            {
+                var ow = rW[bi];
+                ow.V -= rJf[bi] * (dlNow * ow.Give);
+                ow.W -= ow.Spun(rJtf[bi] * dlNow);
+            }
+            if (Turns && !Drum.Fast) Drum.V += dlNow / Drum.Kg;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Move(double h, double t)
         {
             int n = Pieces; double calm = System.Math.Min(1, h / .14);
+            if (IsReeved)
+            {
+                double baseT = rLambda / h;
+                if (Turns)
+                {
+                    if (!Drum.Fast) Turn(h);
+                    var d = Drum; d.V = System.Math.Min(d.V, d.Out); double now = Length + d.V * h;
+                    if (now > d.Most) { now = System.Math.Max(Length, d.Most); d.V = System.Math.Min(0, d.V); } else if (now < d.Least) { now = System.Math.Min(Length, d.Least); d.V = System.Math.Max(0, d.V); }
+                    Length = now;
+                }
+                int spans = rSpanCount;
+                double tot = 0;
+                for (int k = 0; k <= spans; k++) rPos[k] = rHold[k].At(t + h);
+                for (int j = 0; j < spans; j++) { rLen[j] = (rPos[j + 1] - rPos[j]).Length; tot += rLen[j]; }
+                double slackAll = System.Math.Max(0, Length - tot);
+                // Distribute vertices & per-span tension cleanly across spans so every sheave sits on an exact vertex and End B load reflects exact drum/tail tension.
+                int vi = 0;
+                for (int j = 0; j < spans; j++)
+                {
+                    int remSpans = spans - j;
+                    int cnt = j == spans - 1
+                        ? System.Math.Max(0, n - vi)
+                        : System.Math.Clamp((int)System.Math.Round((tot > 1e-4 ? rLen[j] / tot : 1.0 / spans) * n), 1, System.Math.Max(1, (n - vi) - (remSpans - 1)));
+                    double spanT = baseT * rRatio[j];
+                    double spanSlack = tot > 1e-4 ? slackAll * (rLen[j] / tot) : slackAll / spans;
+                    double sag = spanSlack > 0.01 ? System.Math.Min(spanSlack * 0.5, System.Math.Sqrt(0.375 * System.Math.Max(0.2, rLen[j]) * spanSlack)) : 0;
+                    V3 p0 = rPos[j], p1 = rPos[j + 1];
+                    V3 v0 = rHold[j].V, v1 = rHold[j + 1].V;
+                    for (int s = 0; s < cnt && vi + s < n; s++)
+                    {
+                        int pi = vi + s;
+                        double u = (double)s / System.Math.Max(1, cnt);
+                        double drop = 4.0 * u * (1.0 - u) * sag;
+                        P[pi] = p0 + (p1 - p0) * u - new V3(0, drop, 0);
+                        V[pi] = v0 + (v1 - v0) * u;
+                        push[pi] = spanT * h;
+                        Load[pi] += (spanT - Load[pi]) * calm;
+                        if (spanT > jerk) jerk = spanT;
+                    }
+                    vi += cnt;
+                }
+                P[n] = rPos[spans];
+                V[n] = rHold[spans].V;
+                rTailTension = Load.Length > 0 ? Load[^1] : baseT;
+                rLoadPrev = baseT > 1e-3 && spans > 0 ? baseT * rRatio[0] : 0;
+                return;
+            }
             for (int i = 0; i < n; i++) Load[i] += (push[i] / h - Load[i]) * calm;
             for (int i = 0; i < n; i++) jerk = System.Math.Max(jerk, push[i] / h);
             if (Turns)
