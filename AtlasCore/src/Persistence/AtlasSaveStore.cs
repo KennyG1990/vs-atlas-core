@@ -174,6 +174,8 @@ namespace AtlasCore.Persistence
                 // Nobody is there yet to hold on to anything.
                 if (r.A.Tie == RopeTie.Hand) r.A = RopeEnd.Loose();
                 if (r.B.Tie == RopeTie.Hand) r.B = RopeEnd.Loose();
+                // Entity chunks can finish loading slightly after save restore: protect entity traces from premature detach during reload.
+                if (r.A.Tie == RopeTie.Entity || r.B.Tie == RopeTie.Entity) r.ReloadGrace = 5.0;
                 // What hung there asleep goes on sleeping, and its ropes with it. Woken, they would jerk a little and let it sink with every restart.
                 bool Sleeps(RopeEnd e) => e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b) && b.Axle != null && b.IsSleeping;
                 r.Line.Asleep = Sleeps(r.A) || Sleeps(r.B);
