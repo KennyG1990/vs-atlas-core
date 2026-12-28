@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[2]
 out=root/'run'/'field'
 game=Path(os.environ.get('VINTAGE_STORY') or Path(os.environ['APPDATA'])/'Vintagestory')
 parser=argparse.ArgumentParser()
-parser.add_argument('mode',choices=['heavy','solo','full','snow','off','impacts','contacts'])
+parser.add_argument('mode',choices=['heavy','solo','full','snow','off','impacts','contacts','collapse'])
 parser.add_argument('--heavy',type=Path)
 args=parser.parse_args()
 mode=args.mode
@@ -71,3 +71,4 @@ def run(part):
     assert ok and not proc.returncode and not any(re.search(r'\[field\] FAIL|\[(Fatal|Error)\]',l) for l in lines)
 run(mode)
 if mode=='full': run('reload')
+if mode=='collapse': run('restored')

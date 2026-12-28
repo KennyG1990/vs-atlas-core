@@ -93,7 +93,7 @@ public sealed partial class KineticImpacts
         if(queue.TryDequeue(out var job)) Detach(job);
     }
     readonly List<BlockPos> section=new(ComponentLimit);
-    readonly HashSet<BlockPos> visited=new();
+    readonly HashSet<(int X,int Y,int Z)> visited=new();
     readonly Queue<BlockPos> frontier=new();
     void Detach(Debris job)
     {
@@ -106,7 +106,10 @@ public sealed partial class KineticImpacts
         component.Clear();
         visited.Clear();
         frontier.Clear();
-        var seen=visited; seen.Add(job.Seed);
+        // Open requires dimension zero. Only queued positions need to outlive
+        // one probe. Keep the visited keys independent of the mutable cursor.
+        var seen=visited; seen.Add((job.Seed.X,job.Seed.Y,job.Seed.Z));
+        var q=new BlockPos(0);
         var todo=frontier;
         todo.Enqueue(job.Seed);
         while(todo.TryDequeue(out var p))
@@ -118,15 +121,16 @@ public sealed partial class KineticImpacts
             bool leaf=b.BlockMaterial==EnumBlockMaterial.Leaves;
             foreach(var face in BlockFacing.ALLFACES)
             {
-                var q=p.AddCopy(face);
-                if(!seen.Add(q))continue;
+                q.Set(p.X+face.Normali.X,p.Y+face.Normali.Y,p.Z+face.Normali.Z);
+                var key=(q.X,q.Y,q.Z);
+                if(!seen.Add(key))continue;
                 if(q.Y<=0 || q.Y>=blocks.MapSizeY || blocks.GetChunkAtBlockPos(q)==null)return;
                 var other=blocks.GetBlock(q,BlockLayersAccess.Solid);
                 if(other.Id==0 || other.BlockMaterial==EnumBlockMaterial.Snow)continue;
-                if(tree && other.BlockMaterial==EnumBlockMaterial.Leaves){todo.Enqueue(q);continue;}
-                if(leaf) { if(Timber(other))return; seen.Remove(q); continue; }
-                if(Structural(other)) { todo.Enqueue(q);continue; }
-                if(other.GetCollisionBoxes(blocks,q) is {Length:>0})return;
+                if(tree && other.BlockMaterial==EnumBlockMaterial.Leaves){todo.Enqueue(q.Copy());continue;}
+                if(leaf) { if(Timber(other))return; seen.Remove(key); continue; }
+                if(Structural(other)) { todo.Enqueue(q.Copy());continue; }
+                if(other.GetCollisionBoxes(blocks,q.Copy()) is {Length:>0})return;
             }
         }
         // Most supported structures fail the cheap connectivity test. Reserve
