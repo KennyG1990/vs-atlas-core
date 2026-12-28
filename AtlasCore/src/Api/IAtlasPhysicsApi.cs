@@ -549,6 +549,8 @@ namespace AtlasCore.Api
         void SetSpanLength(Guid id, double length);
         void SetSpanPlanks(Guid id, bool[] planks);
         void SetSpanSlat(Guid id, int index, bool present);
+        /// <summary>Server only. Updates deck slat mass (kg per linear block) when decking material changes (e.g. bamboo, planks, logs, stone masonry, steel grate).</summary>
+        void SetSpanSlatMass(Guid id, double slatKgPerBlock);
         void CutSpanCable(Guid id, bool rightSide, double along);
         /// <summary>Server only. A span cable snapped under overload.</summary>
         event System.Action<ISpan> SpanBroke;

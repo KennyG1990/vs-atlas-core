@@ -148,6 +148,17 @@ namespace AtlasCore.Runtime
             span.Changed = true;
         }
 
+        public void SetSlatMass(Guid id, double slatKgPerBlock)
+        {
+            if (!double.IsFinite(slatKgPerBlock) || slatKgPerBlock < 0) return;
+            if (!reg.Spans.TryGetValue(id, out var span)) return;
+            double clamped = System.Math.Min(slatKgPerBlock, 5000.0);
+            if (System.Math.Abs(span.Spec.SlatKgPerBlock - clamped) < 1e-6 && System.Math.Abs(span.Sim.SlatKgPerBlock - clamped) < 1e-6) return;
+            span.Spec.SlatKgPerBlock = clamped;
+            span.Sim.SetSlatMass(clamped);
+            span.Changed = true;
+        }
+
         public void CutCable(Guid id, bool rightSide, double along)
         {
             if (!reg.Spans.TryGetValue(id, out var span)) return;
@@ -277,7 +288,14 @@ namespace AtlasCore.Runtime
                 bool anchorMoved = UpdateAnchors(span, dt);
                 if (anchorMoved) span.Sim.Wake();
 
-                if (span.Sim.Asleep) continue;
+                if (span.Sim.Asleep)
+                {
+                    if ((span.WindCheckIn -= dt) > 0) continue;
+                    span.WindCheckIn = 2.0 + sapi.World.Rand.NextDouble() * 0.5;
+                    if (Unseen(span, 2.0)) continue;
+                    if (ropes.Wind(span.Sim.L[span.Sim.N / 2]).Length < 1.5) continue;
+                    span.Sim.Wake();
+                }
                 if (Unseen(span, dt) && !anchorMoved) continue;
 
                 var mid = span.Sim.L[span.Sim.N / 2];
