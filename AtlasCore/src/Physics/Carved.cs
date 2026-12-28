@@ -41,10 +41,10 @@ namespace AtlasCore.Physics
 
         static readonly Dictionary<string, Carved> known = new();
 
-        /// <summary>Which blocks are looked at so closely: chiselled ones, slabs and stairs. Doors, fences and all the rest let water through.</summary>
+        /// <summary>Which blocks are looked at so closely: chiselled ones, slabs, stairs and glass panes. Wooden doors, fences and all the rest let water through.</summary>
         public static bool Counts(Block b)
         {
-            if (b is Vintagestory.GameContent.BlockMicroBlock || b.Attributes?["atlasCarved"].AsBool(false) == true) return true;
+            if (b is Vintagestory.GameContent.BlockMicroBlock || b.BlockMaterial == EnumBlockMaterial.Glass || b.Attributes?["atlasCarved"].AsBool(false) == true) return true;
             string first = b.FirstCodePart(); return first.EndsWith("slab", StringComparison.Ordinal) || first.EndsWith("stairs", StringComparison.Ordinal);
         }
 

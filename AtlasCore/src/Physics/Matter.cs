@@ -126,6 +126,33 @@ namespace AtlasCore.Physics
             };
         }
 
+        /// <summary>
+        /// Safe hydrostatic water depth (blocks/metres below surface) this block's hull shell carries before structural collapse.
+        /// Derived from material strength (glass: 22-45 m, wood: 14-42 m, stone: 40 m, copper/iron/steel: 78-143 m); overridable via <c>atlasCrushDepth</c>.
+        /// </summary>
+        public static double CrushDepth(Block b)
+        {
+            if (b == null || b.Id == 0) return 15.0;
+            double own = b.Attributes?["atlasCrushDepth"].AsDouble(0) ?? 0;
+            if (own > 0) return own;
+            string path = b.Code?.Path ?? "";
+            if (b.BlockMaterial == EnumBlockMaterial.Glass)
+            {
+                if (path.Contains("quartz", System.StringComparison.OrdinalIgnoreCase)) return 45.0;
+                if (path.Contains("leaded", System.StringComparison.OrdinalIgnoreCase)) return 35.0;
+                return 22.0;
+            }
+            return b.BlockMaterial switch
+            {
+                EnumBlockMaterial.Wood => System.Math.Clamp(Strength(b) / 3.0e6, 14.0, 42.0),
+                EnumBlockMaterial.Metal => System.Math.Clamp(Strength(b) / 2.8e6, 20.0, 160.0),
+                EnumBlockMaterial.Stone or EnumBlockMaterial.Ore => 40.0,
+                EnumBlockMaterial.Brick or EnumBlockMaterial.Ceramic => 28.0,
+                EnumBlockMaterial.Ice => 12.0,
+                _ => 15.0
+            };
+        }
+
         /// <summary>Is it one of the woods, metals or rocks in the table?</summary>
         public static bool Known(string material) => woods.ContainsKey(material) || rocks.ContainsKey(material) || metals.ContainsKey(material);
     }

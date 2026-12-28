@@ -11,13 +11,31 @@ namespace AtlasCore.Physics
     public struct Panel { public double X, Y, Z, Nx, Ny, Nz, Area; }
 
     /// <summary>A dry space in a hull. Water stays out until it stands higher than the lowest point of the rim.</summary>
-    public sealed class Basin
+    public sealed class Basin : IHullCavity
     {
         public readonly List<(int X, int Y, int Z)> Cells = new();
         public (int X, int Y, int Z)? Rim;                   // null: closed on all sides
+        public bool Sealed => Rim == null;
+        public bool IsTank { get; set; }
         public double Water;                                 // cubic metres that have come in
+        double air = 1.0;
+        /// <summary>Breathable cabin oxygen fraction in [0..1] (1 = fresh air, 0 = depleted).</summary>
+        public double Air { get => air; set => air = double.IsFinite(value) ? System.Math.Clamp(value, 0, 1) : 1.0; }
+        /// <summary>Hydrostatic depth (blocks below surface) at which the weakest enclosing hull block gives way.</summary>
+        public double CrushDepth { get; internal set; } = double.PositiveInfinity;
+        /// <summary>Local coordinates of the weakest enclosing hull block for this sealed cavity.</summary>
+        public (int X, int Y, int Z) WeakestCell { get; internal set; }
         public Vec3d Centre = new();
+        public Vec3d LocalCentre => Centre;
         public int Floor;
+        public int Ceiling;
+        internal HashSet<(int X, int Y, int Z)> CellSet;
+        internal HashSet<(int X, int Y, int Z)> WallSet;
+        double IHullCavity.Water { get => Water; set => Water = double.IsFinite(value) ? System.Math.Clamp(value, 0, Volume) : 0; }
+        int IHullCavity.Floor => Floor;
+        int IHullCavity.Ceiling => Ceiling;
+        public bool Contains(int x, int y, int z) => CellSet != null && CellSet.Contains((x, y, z));
+        public bool Borders(int x, int y, int z) => WallSet != null && WallSet.Contains((x, y, z));
         /// <summary>The dry part of blocks that were worked down, how much of the block it is and the box it fills. Boards, troughs, slopes.</summary>
         internal readonly List<(int X, int Y, int Z, double Share, Cuboidf Box)> Parts = new();
         /// <summary>Holes too small to drown it at once: where, and how many square metres. Water comes in through them as long as it stands higher outside, and runs out again when it does not.</summary>
@@ -121,8 +139,10 @@ namespace AtlasCore.Physics
         internal readonly record struct Wetted(int X, int Y, int Z, double Fill, double Mid = .5, double Half = .5, double East = .5, double South = .5) { public double AtX => X + East; public double AtY => Y + Mid; public double AtZ => Z + South; }
         internal struct Bulk { public int From, End; public V3 Mid, Half, Centre; public double Fill; }
 
+        internal static readonly (int Dx, int Dy, int Dz)[] FaceDirs = { (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1) };
+
         /// <summary>Of a cell, all that the shape needs to know.</summary>
-        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false, HullProfile Hull = HullProfile.None, byte RollAxis = 0);
+        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false, HullProfile Hull = HullProfile.None, byte RollAxis = 0, double CrushDepth = double.PositiveInfinity);
 
         /// <summary>
         /// For the wind: panels that lie within four blocks of each other and look nearly the same way, taken as one. The wind does not differ between them, and a balloon has thousands.
@@ -141,7 +161,7 @@ namespace AtlasCore.Physics
 
         internal static HullMap Build(IReadOnlyCollection<VoxelCell> cells, HullMap old)
         {
-            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy, c.Hull, c.RollAxis);
+            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy, c.Hull, c.RollAxis, c.CrushDepth);
             var map = Build(all); map.Inherit(old); return map;
         }
 
@@ -278,6 +298,87 @@ namespace AtlasCore.Physics
                         }
                         b.Centre = new Vec3d(sx / b.Volume, sy / b.Volume, sz / b.Volume);
                         map.Basins.Add(b);
+                    }
+                }
+            }
+
+            if (map.Basins.Count > 0)
+            {
+                Dictionary<(int, int, int), double> crushByCell = null;
+                HashSet<(int, int, int)> solidOrSealed = null;
+                foreach (var b in map.Basins)
+                {
+                    var cs = new HashSet<(int, int, int)>(b.Cells.Count + b.Parts.Count);
+                    int maxY = b.Floor;
+                    foreach (var c in b.Cells) { cs.Add(c); if (c.Y > maxY) maxY = c.Y; }
+                    foreach (var p in b.Parts) { cs.Add((p.X, p.Y, p.Z)); if (p.Y > maxY) maxY = p.Y; }
+                    b.CellSet = cs;
+                    b.Ceiling = maxY + 1;
+                }
+                foreach (var b in map.Basins)
+                {
+                    var cs = b.CellSet;
+                    var ws = new HashSet<(int, int, int)>();
+                    if (b.Sealed && crushByCell == null)
+                    {
+                        crushByCell = new Dictionary<(int, int, int), double>(cells.Length);
+                        solidOrSealed = new HashSet<(int, int, int)>(cells.Length * 2);
+                        foreach (var c in cells)
+                        {
+                            if (c.Tight || c.Carved is { Wall: true })
+                            {
+                                crushByCell[(c.X, c.Y, c.Z)] = c.CrushDepth;
+                                solidOrSealed.Add((c.X, c.Y, c.Z));
+                            }
+                        }
+                        foreach (var sb in map.Basins)
+                            if (sb.Sealed)
+                                foreach (var sc in sb.CellSet) solidOrSealed.Add(sc);
+                    }
+                    bool TouchesSea((int X, int Y, int Z) cell)
+                    {
+                        if (solidOrSealed == null) return true;
+                        for (int d = 0; d < 6; d++)
+                        {
+                            var o = (cell.X + FaceDirs[d].Dx, cell.Y + FaceDirs[d].Dy, cell.Z + FaceDirs[d].Dz);
+                            if (!solidOrSealed.Contains(o)) return true;
+                        }
+                        return false;
+                    }
+                    double minCrush = double.PositiveInfinity;
+                    (int X, int Y, int Z) weakest = default;
+                    // Exterior walls touching open sea bear raw hydrostatic pressure; double-walled / backed inner walls get a modest 1.25x backing margin (never infinite) so single walls fail straight to the sea first and double hulls still fail progressively.
+                    void ConsiderWall((int X, int Y, int Z) wc)
+                    {
+                        if (!b.Sealed || crushByCell == null || !crushByCell.TryGetValue(wc, out double cd)) return;
+                        double eff = TouchesSea(wc) ? cd : cd * 1.25;
+                        if (eff < minCrush)
+                        {
+                            minCrush = eff;
+                            weakest = wc;
+                        }
+                    }
+                    foreach (var p in b.Parts)
+                    {
+                        var pc = (p.X, p.Y, p.Z);
+                        ws.Add(pc);
+                        ConsiderWall(pc);
+                    }
+                    foreach (var (cx, cy, cz) in cs)
+                    {
+                        for (int d = 0; d < 6; d++)
+                        {
+                            var nb = (cx + FaceDirs[d].Dx, cy + FaceDirs[d].Dy, cz + FaceDirs[d].Dz);
+                            if (cs.Contains(nb)) continue;
+                            if (!ws.Add(nb)) continue;
+                            ConsiderWall(nb);
+                        }
+                    }
+                    b.WallSet = ws;
+                    if (b.Sealed && double.IsFinite(minCrush))
+                    {
+                        b.CrushDepth = minCrush;
+                        b.WeakestCell = weakest;
                     }
                 }
             }
@@ -453,7 +554,7 @@ namespace AtlasCore.Physics
         {
             if (old == null) return;
             foreach (var b in Bags) if (Nearest(old.Bags, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea) = (was.Celsius, was.Outside, was.AboveSea);
-            foreach (var b in Basins) if (Nearest(old.Basins, o => o.Centre, b.Centre) is { } was) b.Water = System.Math.Min(was.Water, b.Volume);
+            foreach (var b in Basins) if (Nearest(old.Basins, o => o.Centre, b.Centre) is { } was) { b.Water = System.Math.Min(was.Water, b.Volume); b.Air = was.Air; b.IsTank = was.IsTank; }
         }
 
         /// <summary>Does any piece of the hull reach into this box in its own space?</summary>

@@ -66,6 +66,8 @@ namespace AtlasCore.Runtime
                     harmony.Patch(isColliding, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterIsColliding)));
                 var tests = AccessTools.Method(typeof(Vintagestory.GameContent.EntityBehaviorControlledPhysics), "ApplyTests");
                 if (tests != null) harmony.Patch(tests, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterPhysics)));
+                var breathe = AccessTools.Method(typeof(Vintagestory.GameContent.EntityBehaviorBreathe), "Check");
+                if (breathe != null) harmony.Patch(breathe, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterBreatheCheck)));
                 BerthPatches.Install(harmony);
                 RopeHands.Install(harmony);
                 Ladders.Install(harmony);
@@ -445,10 +447,41 @@ namespace AtlasCore.Runtime
             return false;
         }
 
+        internal static bool DryAir(SideRegistry reg, double x, double y, double z, out double airShare)
+        {
+            airShare = 1.0;
+            if (reg == null || reg.Bodies.IsEmpty) return false;
+            foreach (var body in reg.Bodies.Values)
+            {
+                double dx = x - body.Position.X, dy = y - body.Position.Y, dz = z - body.Position.Z, r = body.BoundingRadius + 2;
+                if (body.BlockCount == 0 || dx * dx + dy * dy + dz * dz > r * r) continue;
+                var l = body.WorldToLocal(new Vec3d(x, y, z));
+                int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z);
+                if (body.Map.BasinAt(cx, cy, cz) is { } b && (b.Water <= 0 || l.Y > b.Level))
+                {
+                    airShare = b.Air;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static void AfterBreatheCheck(Vintagestory.GameContent.EntityBehaviorBreathe __instance)
+        {
+            var e = __instance?.entity;
+            if (e?.Pos == null || e.Pos.Dimension != 0) return;
+            var reg = AtlasGridRegistry.ForSide(e.Api?.Side);
+            if (reg == null || reg.Bodies.IsEmpty) return;
+            double ex = e.Pos.X + e.LocalEyePos.X, ey = e.Pos.Y + e.LocalEyePos.Y, ez = e.Pos.Z + e.LocalEyePos.Z;
+            if (!DryAir(reg, ex, ey, ez, out double airShare)) return;
+            __instance.HasAir = airShare > 0.01;
+        }
+
         static void AfterPhysics(Entity ___entity, EntityPos pos)
         {
             if (___entity == null || !___entity.Swimming && !___entity.FeetInLiquid) return;
-            if (!Dry(AtlasGridRegistry.ForSide(___entity.Api?.Side), pos.X, pos.Y + .05, pos.Z)) return;
+            var reg = AtlasGridRegistry.ForSide(___entity.Api?.Side);
+            if (!Dry(reg, pos.X, pos.Y + .05, pos.Z) && !Dry(reg, pos.X, pos.Y + .55, pos.Z)) return;
             ___entity.Swimming = false;
             ___entity.FeetInLiquid = false;
         }
