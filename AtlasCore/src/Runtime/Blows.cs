@@ -36,13 +36,13 @@ namespace AtlasCore.Runtime
                 float near = (float)reach + 2;
                 api.World.GetEntitiesAround(body.Position, near, near, e =>
                 {
-                    if (e is EntityAgent { Alive: true } && !struck.ContainsKey(e.EntityId) && !(rode.TryGetValue(e.EntityId, out var r) && r.On == body.Id)) Meet(body, e, now, dt);
+                    if (e is EntityAgent { Alive: true } && !struck.ContainsKey(e.EntityId) && !(rode.TryGetValue(e.EntityId, out var r) && r.On == body.Id)) Meet(api, body, e, now, dt);
                     return false;
                 });
             }
         }
 
-        static void Meet(SubGridBody body, Entity e, double now, double dt)
+        static void Meet(ICoreServerAPI api, SubGridBody body, Entity e, double now, double dt)
         {
             var box = e.CollisionBox; if (box == null) return; double h = box.Y2 - box.Y1; var p = new Vec3d(e.Pos.X, e.Pos.Y + h / 2, e.Pos.Z);
             var comes = body.VelocityAt(p); if (comes.Length() < Harmless) return;
@@ -67,7 +67,8 @@ namespace AtlasCore.Runtime
             });
             if (face == null) return;
             var n = turn.RotateVector(face); double yet = System.Math.Max(0, -n.Y) * 9.81 * System.Math.Clamp(first, 0, 1) * dt, speed = System.Math.Min(comes.Dot(n), meets.Dot(n)) + yet, weight = e is EntityPlayer ? 80 : System.Math.Max(5, e.Properties.Weight), harm = Damage(speed, body.Mass, weight); if (harm < .25) return;
-            struck[e.EntityId] = now; e.ReceiveDamage(new DamageSource { Source = EnumDamageSource.Block, Type = EnumDamageType.Crushing, SourcePos = p - n }, (float)harm);
+            if (!Impact.KineticImpacts.CanCrush(api, body, e, out var owner)) return;
+            struck[e.EntityId] = now; e.ReceiveDamage(new DamageSource { Source = owner == null ? EnumDamageSource.Block : EnumDamageSource.Player, SourceEntity = owner?.Entity, Type = EnumDamageType.Crushing, SourcePos = p - n }, (float)harm);
 
             double Lo(int i) => at[i] - half[i] + System.Math.Min(0, go[i]); double Hi(int i) => at[i] + half[i] + System.Math.Max(0, go[i]);
         }

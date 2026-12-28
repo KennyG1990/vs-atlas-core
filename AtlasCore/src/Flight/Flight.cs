@@ -108,9 +108,16 @@ public sealed class Terrain(IBlockAccessor blocks)
         lo=M.Max(lo,M.Min(a,b)); hi=M.Min(hi,M.Max(a,b));
         return lo<=hi;
     }
+    // The owner cell can be different from the projectile centre (snow and tall fences).
+    // Only valid on Impact. Clearance and prediction never apply the result to the world.
+    public BlockPos HitCell { get; private set; }
+    public Vector Normal { get; private set; }
     public End Trace(Vector start,Vector finish,double radius,out double fraction,BlockPos ignore=null)
     {
         fraction=1;
+        HitCell=null;
+        Normal=default;
+        double bestDistance=double.PositiveInfinity;
         var d=finish-start;
         if (!start.Finite || !finish.Finite || !(radius>=0 && radius<=2) || d.Length>128 ||
             start.Length>100000000 || finish.Length>100000000)
@@ -154,7 +161,21 @@ public sealed class Terrain(IBlockAccessor blocks)
                 if (Clip(start.X-x,d.X,box.X1-radius,box.X2+radius,ref low,ref high) &&
                     Clip(start.Y-y,d.Y,box.Y1-radius,box.Y2+radius,ref low,ref high) &&
                     Clip(start.Z-z,d.Z,box.Z1-radius,box.Z2+radius,ref low,ref high))
-                { end=End.Impact; fraction=low; }
+                {
+                    if (end==End.Boundary && low>=fraction) continue;
+                    var q=start+d*low;
+                    double dx=q.X-x-(box.X1+box.X2)*.5,dy=q.Y-y-(box.Y1+box.Y2)*.5,dz=q.Z-z-(box.Z1+box.Z2)*.5;
+                    double distance=dx*dx+dy*dy+dz*dz;
+                    if (low==fraction && distance>=bestDistance) continue;
+                    bestDistance=distance;
+                    double sx=M.Abs(dx)-(box.X2-box.X1)*.5;
+                    double sy=M.Abs(dy)-(box.Y2-box.Y1)*.5;
+                    double sz=M.Abs(dz)-(box.Z2-box.Z1)*.5;
+                    Normal=sy>=sx && sy>=sz ? new(0,M.Sign(dy),0) :
+                        sx>=sz ? new(M.Sign(dx),0,0) : new(0,0,M.Sign(dz));
+                    HitCell=at.Copy();
+                    end=End.Impact; fraction=low;
+                }
             }
         }
         return end;
