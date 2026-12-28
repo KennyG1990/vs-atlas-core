@@ -24,6 +24,7 @@ namespace AtlasCore.Runtime
         public event Action<AtlasRopesPacket> News;
         internal System.Func<Guid, Guid, double, bool> SpanCut;
         internal System.Action<Guid, Guid> SpanRopeRemoved;
+        internal System.Action<Guid, double> SpanSetLength;
 
         public RopeYard(ICoreServerAPI sapi, SideRegistry reg) => (this.sapi, this.reg) = (sapi, reg);
 
@@ -71,6 +72,7 @@ namespace AtlasCore.Runtime
         public void SetLength(Guid id, double length, double full)
         {
             if (!reg.Ropes.TryGetValue(id, out var r) || !(length > 0) || !(full > 0)) return;
+            if (r.SpanId is { } sid && SpanSetLength != null) { SpanSetLength(sid, length); return; }
             if (System.Math.Abs(length - r.Length) > 1e-6) { r.Line.Resize(length); r.Changed = true; }
             if (System.Math.Abs(full - r.Full) > 1e-6) { r.Full = System.Math.Max(full, r.Length); r.Changed = true; }
         }

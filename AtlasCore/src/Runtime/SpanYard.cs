@@ -21,6 +21,7 @@ namespace AtlasCore.Runtime
         readonly SideRegistry reg;
         readonly RopeYard ropes;
         readonly List<string> gone = new();
+        bool syncingLength;
 
         public event Action<AtlasSpansPacket> News;
         public event Action<ISpan> Broke;
@@ -116,10 +117,21 @@ namespace AtlasCore.Runtime
         {
             if (!reg.Spans.TryGetValue(id, out var span)) return;
             span.Sim.SetLength(length);
-            if (span.LeftRopeId != Guid.Empty) ropes.SetLength(span.LeftRopeId, span.Length, span.Length);
-            if (span.RightRopeId != Guid.Empty) ropes.SetLength(span.RightRopeId, span.Length, span.Length);
+            syncingLength = true;
+            try
+            {
+                if (span.LeftRopeId != Guid.Empty && reg.Ropes.TryGetValue(span.LeftRopeId, out var rl)) { rl.Line.Resize(span.Length); rl.Full = System.Math.Max(rl.Full, span.Length); rl.Changed = true; }
+                if (span.RightRopeId != Guid.Empty && reg.Ropes.TryGetValue(span.RightRopeId, out var rr)) { rr.Line.Resize(span.Length); rr.Full = System.Math.Max(rr.Full, span.Length); rr.Changed = true; }
+            }
+            finally { syncingLength = false; }
             SyncBackingRopes(span);
             span.Changed = true;
+        }
+
+        internal void OnBackingRopeLength(Guid spanId, double length)
+        {
+            if (syncingLength) return;
+            SetLength(spanId, length);
         }
 
         public void SetPlanks(Guid id, bool[] planks)
