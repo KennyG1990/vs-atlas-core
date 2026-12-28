@@ -53,6 +53,25 @@ public sealed partial class FieldChecks
         Check(blast.Count==3 && ba.GetBlock(board.AddCopy(0,0,2)).Id==wood && ba.GetBlock(board.AddCopy(0,0,-2)).Id==wood,
             "a face-connected local breach leaves the outer ring intact");
         Check(blast.Exit is {Z:>0 and <4} && blast.Work<=.5*1413.717*(32*32+16),"friction reduces tangential speed without reversing it");
+        var snow=P(42,8,-8);
+        ba.SetBlock(rock,snow.DownCopy());
+        ba.SetBlock(Snow(3),snow);
+        var sky=new V(snow.X+.5,snow.Y+3,snow.Z+.5);
+        var low=sky-new V(0,4,0);
+        Check(land.Trace(sky,low,.5,out var cut)==End.Impact && land.HitCell.Equals(snow),
+            "snow covers the backing rock");
+        var c=sky+(low-sky)*cut;
+        var centre=new Vec3d(c.X,c.Y,c.Z);
+        var through=k.Resolve(centre.AddCopy(0,1,0),centre,new(0,-24,0),1413.717,.5,snow,new(0,1,0),null,rock,0);
+        Check(through.Exit is {Y:<0 and >-24} && through.Work>0 &&
+            Math.Abs(through.Work-.5*1413.717*(576-through.Exit.Dot(through.Exit)))<.001,
+            "crossing snow preserves unspent energy");
+        land.CrossSnow();
+        Check(land.Trace(c,low,.5,out _)==End.Impact && land.HitCell.Equals(snow.DownCopy()) && ba.GetBlock(snow).Id==Snow(3),
+            "compressed snow keeps its mass and exposes the bed");
+        ba.SetBlock(wood,snow);
+        Check(land.Trace(c,low,.5,out _)==End.Impact && land.HitCell.Equals(snow),
+            "a solid replacement closes the path immediately");
         var tangent=P(44,8,10);
         ba.SetBlock(wood,tangent.AddCopy(0,0,1));
         ba.SetBlock(wood,tangent.AddCopy(3,0,0));

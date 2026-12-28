@@ -79,7 +79,7 @@ namespace AtlasCore.Physics
                 if (!keepRot)
                 {
                     body.RotationQuat = fromRot;
-                    body.AngularVelocity = new Vec3d(body.AngularVelocity.X, -0.1 * body.AngularVelocity.Y, body.AngularVelocity.Z);
+                    if (!pair) body.AngularVelocity = new Vec3d(body.AngularVelocity.X, -0.1 * body.AngularVelocity.Y, body.AngularVelocity.Z);
                 }
                 var v = body.LinearVelocity;
                 if (pair) return;

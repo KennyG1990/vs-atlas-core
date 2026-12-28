@@ -44,6 +44,22 @@ namespace AtlasCore.Physics
             // Whatever has fallen over lies on its sides: there every corner can stand on something, and what was its underside is one side among others.
             List<Contact> hits = null; var map = body.Map; var turn = body.Turn; bool over = turn.Out(0, 1, 0).Y < .85, brushes = body.Brushes;
             var ba = world.BlockAccessor; var bp = new BlockPos(0); V3 at = Rope.Of(body.Position), com = Rope.Of(body.LocalCenterOfMass), lin = Rope.Of(body.LinearVelocity), ang = Rope.Of(body.AngularVelocity);
+            // Keep the actual target cell. A supporting foot is sampled
+            // slightly inwards, while a rim uses its predicted position.
+            Contact strike = default;
+            (int X, int Y, int Z) cell = default;
+            double speedIn = 0;
+            void MovingContact(Contact hit, int x, int y, int z)
+            {
+                (hits ??= new()).Add(hit);
+                if (hit.On.IsAnchored || hit.On.Axle != null) return;
+                var relative = lin + ang.Cross(hit.R) - Rope.Of(hit.On.LinearVelocity) - Rope.Of(hit.On.AngularVelocity).Cross(hit.Ro);
+                double approach = -relative.Dot(hit.N);
+                if (approach <= speedIn) return;
+                speedIn = approach;
+                strike = hit;
+                cell = (x, y, z);
+            }
             // High in the air one look at the room around the whole of it is enough.
             if (near == null) { var mid = turn.Out(map.Mid - com); var room = turn.Room(map.Half); double far = lin.Length * dt + ang.Length * (mid.Length + 2 * map.Half.Length) * dt + .15; if (!land.Any(at + mid - room - new V3(far, far + 1.1, far), at + mid + room + new V3(far, far + 1.1, far))) return false; }
             foreach (var chunk in map.Chunks)
@@ -88,7 +104,7 @@ namespace AtlasCore.Physics
                         {
                             double d = cy + x.Y2 - l.Y;
                             if (l.X - cx < x.X1 || l.X - cx > x.X2 || l.Z - cz < x.Z1 || l.Z - cz > x.Z2 || d < -.02 || d > .6) continue;
-                            (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = o.Turn.Out(0, 1, 0), Depth = d, On = o, RollAxis = fRoll });
+                            MovingContact(new Contact { R = r, Ro = ro, N = o.Turn.Out(0, 1, 0), Depth = d, On = o, RollAxis = fRoll }, cx, cy, cz);
                         }
                     }
                 }
@@ -147,7 +163,7 @@ namespace AtlasCore.Physics
                         var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
                         if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz), over || o.Turn.Out(0, 1, 0).Y < .85, out var n, out double d)) continue;
                         n = o.Turn.Out(n);
-                        (hits ??= new()).Add(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o });
+                        MovingContact(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o }, cx, cy, cz);
                     }
                 }
             }
@@ -163,6 +179,18 @@ namespace AtlasCore.Physics
                 for (int i = 0; i < maxHits; i++) c[i] = hits[(int)(i * step)];
             }
             else c = hits.ToArray();
+            // A predicted contact can arrest both bodies before there is any overlap.
+            // Resolve the fastest closing pair before taking the velocity snapshot.
+            if (strike.On != null && body.Moves * speedIn * speedIn >= 4000)
+            {
+                var centre = default(V3);
+                int count = 0;
+                for (int i = 0; i < c.Length; i++)
+                    if (c[i].On == strike.On && c[i].N.Dot(strike.N) > .9999)
+                    { centre += c[i].R; count++; }
+                world.Api.ModLoader.GetModSystem<Impact.KineticImpacts>()?.PredictedPair(
+                    body, strike.On, strike.R, strike.N, cell, at + (count == 0 ? strike.R : centre * (1.0 / count)));
+            }
             var me = new Moving(body); var others = new Moving[c.Length];
             for (int i = 0; i < c.Length; i++)
             {

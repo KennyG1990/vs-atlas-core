@@ -85,7 +85,11 @@ public sealed partial class KineticImpacts
                 snow.Flow.Disturb(cell);
                 changes++;
                 Disturbances++;
-                return (-1,null,damage,block.Id,0,cost);
+                // The wave owns the snow mass. Charge the work of crossing
+                // this layer once, then sweep for the bed underneath it.
+                double through=M.Sqrt(2*M.Max(0,normalEnergy-cost)/kg);
+                Vec3d residual=through>0 ? velocity+normal*(closing-through) : null;
+                return (-1,residual,damage,block.Id,0,cost);
             }
             return (-1,null,damage,0,0,0);
         }
