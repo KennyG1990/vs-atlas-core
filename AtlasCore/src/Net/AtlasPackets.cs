@@ -170,6 +170,16 @@ namespace AtlasCore.Net
         [ProtoMember(11)] public string HookRopeId;
         [ProtoMember(12)] public bool HookEndB;
         [ProtoMember(13)] public double PullOutNewtons;
+        [ProtoMember(14)] public double KnotFactor;
+        [ProtoMember(15)] public int Turns;
+    }
+
+    [ProtoContract]
+    public sealed class AtlasRopeGuideDto
+    {
+        [ProtoMember(1)] public AtlasRopeEndDto At;
+        [ProtoMember(2)] public double Friction;
+        [ProtoMember(3)] public int Turns;
     }
 
     [ProtoContract]
@@ -191,6 +201,7 @@ namespace AtlasCore.Net
         [ProtoMember(14)] public AtlasRopeShapeDto Shape;
         [ProtoMember(15)] public string Note;
         [ProtoMember(16)] public bool Chain;
+        [ProtoMember(17)] public List<AtlasRopeGuideDto> Guides;
     }
 
     /// <summary>Where a rope runs right now, as steps from its first point, in 1/200 of a block.</summary>

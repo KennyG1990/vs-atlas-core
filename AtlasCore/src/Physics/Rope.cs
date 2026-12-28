@@ -15,10 +15,14 @@ namespace AtlasCore.Physics
         public RopeSpec Spec { get; private set; }
         public RopeEnd A { get; set; } = RopeEnd.Loose();
         public RopeEnd B { get; set; } = RopeEnd.Loose();
+        internal readonly List<RopeGuide> GuideList = new();
+        public IReadOnlyList<RopeGuide> Guides => GuideList;
         public double Length => Line.Length;
         public double Full { get; set; }
         public double Tension => Line.Tension;
-        public double Strain => Line.Tension / Spec.Breaks;
+        static double EndFactor(RopeEnd e) => e != null && e.Tie is RopeTie.World or RopeTie.Body ? e.KnotFactor : 1.0;
+        public double EffectiveBreaks => Spec.Breaks * System.Math.Min(EndFactor(A), EndFactor(B));
+        public double Strain => EffectiveBreaks > 1e-6 ? Line.Tension / EffectiveBreaks : 0;
         public double Running => Line.Drum?.V ?? 0;
         string note = "";
         public string Note { get => note; set { note = value ?? ""; Changed = true; } }
@@ -100,8 +104,18 @@ namespace AtlasCore.Physics
 
         // ------------------------------------------------------------ for the savegame and for other players
 
-        internal static AtlasRopeEndDto Pack(RopeEnd e) => new() { Tie = (int)e.Tie, BodyId = e.Tie == RopeTie.Body ? e.BodyId.ToString("N") : null, EntityId = e.EntityId, X = e.At.X, Y = e.At.Y, Z = e.At.Z, Cell = e.Cell == null ? null : new[] { e.Cell.X, e.Cell.Y, e.Cell.Z }, Facing = e.Facing, ClothId = e.Tie == RopeTie.Cloth ? e.ClothId.ToString("N") : null, Corner = e.Corner, HookRopeId = e.Tie == RopeTie.Hook ? e.HookRopeId.ToString("N") : null, HookEndB = e.HookEndB, PullOutNewtons = e.Tie == RopeTie.Entity ? e.PullOutNewtons : 0 };
-        internal static RopeEnd Unpack(AtlasRopeEndDto d) { var e = Read(d); e.Facing = d?.Facing ?? 0; return e; }
+        internal static AtlasRopeEndDto Pack(RopeEnd e) => new() { Tie = (int)e.Tie, BodyId = e.Tie == RopeTie.Body ? e.BodyId.ToString("N") : null, EntityId = e.EntityId, X = e.At.X, Y = e.At.Y, Z = e.At.Z, Cell = e.Cell == null ? null : new[] { e.Cell.X, e.Cell.Y, e.Cell.Z }, Facing = e.Facing, ClothId = e.Tie == RopeTie.Cloth ? e.ClothId.ToString("N") : null, Corner = e.Corner, HookRopeId = e.Tie == RopeTie.Hook ? e.HookRopeId.ToString("N") : null, HookEndB = e.HookEndB, PullOutNewtons = e.Tie == RopeTie.Entity ? e.PullOutNewtons : 0, KnotFactor = e.KnotFactor, Turns = e.Turns };
+        internal static RopeEnd Unpack(AtlasRopeEndDto d)
+        {
+            var e = Read(d);
+            if (d != null)
+            {
+                e.Facing = d.Facing;
+                e.KnotFactor = d.KnotFactor > 0 ? d.KnotFactor : 1.0;
+                e.Turns = d.Turns;
+            }
+            return e;
+        }
         static RopeEnd Read(AtlasRopeEndDto d)
         {
             if (d == null) return RopeEnd.Loose();
@@ -132,14 +146,24 @@ namespace AtlasCore.Physics
         public AtlasRopeDto Pack() => new()
         {
             Id = Id.ToString("N"), Kind = Spec.Kind, Texture = Spec.Texture, Thickness = Spec.Thickness, KgPerBlock = Spec.KgPerBlock, Breaks = Spec.Breaks, Stretch = Spec.Stretch, Grip = (int)Spec.Grip, Straight = Spec.Straight,
-            Length = Length, Full = Full, A = Pack(A), B = Pack(B), Shape = Shape(), Note = note, Chain = Spec.Chain
+            Length = Length, Full = Full, A = Pack(A), B = Pack(B), Shape = Shape(), Note = note, Chain = Spec.Chain,
+            Guides = GuideList.Count > 0 ? GuideList.Select(g => new AtlasRopeGuideDto { At = Pack(g.At), Friction = g.Friction, Turns = g.Turns }).ToList() : null
         };
 
         public static Rope Unpack(AtlasRopeDto d)
         {
             if (d == null || !Guid.TryParse(d.Id, out var id) || Points(d.Shape) is not { } p) return null;
             var spec = new RopeSpec { Kind = d.Kind ?? "", Texture = d.Texture, Thickness = d.Thickness, KgPerBlock = d.KgPerBlock, Breaks = d.Breaks, Stretch = d.Stretch, Grip = (RopeGrip)d.Grip, Straight = d.Straight, Chain = d.Chain };
-            return new Rope(spec, d.Length, d.Full, p) { Id = id, A = Unpack(d.A), B = Unpack(d.B), note = d.Note ?? "", Line = { Tension = d.Shape.Tension } };
+            var r = new Rope(spec, d.Length, d.Full, p) { Id = id, A = Unpack(d.A), B = Unpack(d.B), note = d.Note ?? "", Line = { Tension = d.Shape.Tension } };
+            if (d.Guides != null)
+            {
+                foreach (var gd in d.Guides)
+                {
+                    if (gd?.At == null || r.GuideList.Count >= 8) continue;
+                    r.GuideList.Add(new RopeGuide { At = Unpack(gd.At), Friction = gd.Friction, Turns = gd.Turns });
+                }
+            }
+            return r;
         }
     }
 }

@@ -217,6 +217,29 @@ namespace AtlasCore.Api
         public BlockPos Cell { get; private init; }
         /// <summary>Which way a ladder tied here faces, in radians, in the space its knot is measured in.</summary>
         public float Facing { get; set; }
+        double knotFactor = 1.0;
+        /// <summary>Strength efficiency of the knot or splice at this end in (0.2..1.0]. Default 1.0 (chains, drums, direct API). Plain fiber knots use 0.65; eye-splices use 0.95.</summary>
+        public double KnotFactor
+        {
+            get => knotFactor;
+            set => knotFactor = double.IsFinite(value) ? System.Math.Clamp(value, 0.2, 1.0) : 1.0;
+        }
+        int turns;
+        /// <summary>Capstan turns wrapped around the anchor post (0..4). Multiplies holding/paying-out control by exp(2*pi*mu*turns).</summary>
+        public int Turns
+        {
+            get => turns;
+            set => turns = System.Math.Clamp(value, 0, 4);
+        }
+
+        /// <summary>Euler-Eytelwein capstan holding multiplier exp(2*pi*mu*turns) for a rope or chain wrapped around a post.</summary>
+        public static double CapstanMultiplier(int turns, bool chain)
+        {
+            int n = System.Math.Clamp(turns, 0, 4);
+            if (n == 0) return 1.0;
+            double mu = chain ? 0.14 : 0.22;
+            return System.Math.Min(500.0, System.Math.Exp(2.0 * System.Math.PI * mu * n));
+        }
 
         public static RopeEnd Loose() => new();
         public static RopeEnd ToWorld(Vec3d at, BlockPos block) => new() { Tie = RopeTie.World, At = at.Clone(), Cell = block?.Copy() };
@@ -235,18 +258,42 @@ namespace AtlasCore.Api
         };
     }
 
+    /// <summary>An intermediate pulley sheave (Turns = 0, low bearing friction) or capstan post wrap (Turns = 1..4) that a continuous rope runs through.</summary>
+    public sealed class RopeGuide
+    {
+        public RopeEnd At { get; set; } = RopeEnd.Loose();
+        double friction = 0.04;
+        /// <summary>Bearing loss per pass for a pulley sheave (~0.04), or capstan mu (~0.22 fiber / 0.14 chain) when Turns &gt; 0.</summary>
+        public double Friction
+        {
+            get => friction;
+            set => friction = double.IsFinite(value) ? System.Math.Clamp(value, 0.0, 0.5) : 0.04;
+        }
+        int turns;
+        /// <summary>0 for a rolling pulley sheave; 1..4 for capstan turns around a fixed post.</summary>
+        public int Turns
+        {
+            get => turns;
+            set => turns = System.Math.Clamp(value, 0, 4);
+        }
+    }
+
     public interface IRope
     {
         Guid Id { get; }
         RopeSpec Spec { get; }
         RopeEnd A { get; }
         RopeEnd B { get; }
+        /// <summary>Ordered intermediate pulley sheaves or capstan posts this continuous rope runs through (from A toward B).</summary>
+        IReadOnlyList<RopeGuide> Guides { get; }
         /// <summary>How much of it is out, and how much there is. The rest lies coiled at end B.</summary>
         double Length { get; }
         double Full { get; }
-        /// <summary>The hardest pull anywhere in it, in newtons, and as a share of what it bears.</summary>
+        /// <summary>The hardest pull anywhere in it, in newtons, and as a share of what it bears (accounting for knot efficiency).</summary>
         double Tension { get; }
         double Strain { get; }
+        /// <summary>Effective breaking strength in newtons after accounting for the weaker knot/splice at either end.</summary>
+        double EffectiveBreaks { get; }
         /// <summary>Server only: how fast rope runs off the drum at end B, in blocks a second. Less than nothing while it is wound in.</summary>
         double Running { get; }
         Vec3d PointAt(double along);
@@ -511,6 +558,16 @@ namespace AtlasCore.Api
         void RemoveRope(Guid id);
         /// <summary>Ties an end to something else, or lets it go. The rest of the rope stays as it is.</summary>
         void TieRope(Guid id, bool endB, RopeEnd to);
+        /// <summary>Server only. Appends an intermediate pulley sheave or capstan post guide along a rope (max 8 guides).</summary>
+        bool AddRopeGuide(Guid id, RopeGuide guide);
+        /// <summary>Server only. Removes a pulley or capstan guide at the given index.</summary>
+        bool RemoveRopeGuide(Guid id, int index);
+        /// <summary>Server only. Removes all intermediate guides from a rope.</summary>
+        void ClearRopeGuides(Guid id);
+        /// <summary>Server only. Sets capstan turns (0..4) wrapped around the anchor post at end A or B.</summary>
+        bool SetRopeTurns(Guid id, bool endB, int turns);
+        /// <summary>Server only. Sets knot/splice strength efficiency in (0.2..1.0] at end A or B.</summary>
+        bool SetRopeKnotFactor(Guid id, bool endB, double factor);
         void SetRopeLength(Guid id, double length, double full);
         /// <summary>Server only. Puts a drum at end B, or changes how it is held and turned. It lasts until the server stops: whoever owns the drum says it again. Null makes it an ordinary knot, which never gives.</summary>
         void DriveRope(Guid id, RopeDrive drive);
