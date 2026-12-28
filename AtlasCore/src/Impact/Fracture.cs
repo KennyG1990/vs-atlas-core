@@ -12,7 +12,7 @@ public sealed partial class KineticImpacts
 {
     // These are limits on terrain operations, not multipliers on the available work.
     const int ChannelLimit=12, QueueLimit=32, ComponentLimit=72;
-    readonly record struct Debris(BlockPos Seed,int Id,string Owner,double Mass,Vec3d Drift);
+    readonly record struct Debris(BlockPos Seed,int Id,string Owner,double Mass,Vec3d Drift,double Kick=0);
     readonly Queue<Debris> queue=new();
     int changes,probes;
 
@@ -89,21 +89,29 @@ public sealed partial class KineticImpacts
         // Rotate the first eligible body if the probe budget was exhausted.
         skip=eligible>0 && probes>=256?(skip+served)%eligible:0;
         eligible=served=changes=probes=0;
+        if(fragments.Count>0)FlushFragments();
         if(queue.TryDequeue(out var job)) Detach(job);
     }
+    readonly List<BlockPos> section=new(ComponentLimit);
+    readonly HashSet<BlockPos> visited=new();
+    readonly Queue<BlockPos> frontier=new();
     void Detach(Debris job)
     {
         if(!Shooter(job.Owner,out var owner) || !Open(job.Seed,owner))return;
         var first=blocks.GetBlock(job.Seed);
         if(first.Id!=job.Id)return;
         bool tree=Timber(first);
-        var component=new List<BlockPos>();
-        var seen=new HashSet<BlockPos>{job.Seed};
-        var todo=new Queue<BlockPos>();
+        // Reserve the bounded scratch collections once, even on repeated impacts.
+        var component=section;
+        component.Clear();
+        visited.Clear();
+        frontier.Clear();
+        var seen=visited; seen.Add(job.Seed);
+        var todo=frontier;
         todo.Enqueue(job.Seed);
         while(todo.TryDequeue(out var p))
         {
-            if(component.Count>=ComponentLimit || !Open(p,owner))return;
+            if(component.Count>=ComponentLimit)return;
             var b=blocks.GetBlock(p);
             if(!CanFracture(b))return;
             component.Add(p);
@@ -121,10 +129,22 @@ public sealed partial class KineticImpacts
                 if(other.GetCollisionBoxes(blocks,q) is {Length:>0})return;
             }
         }
+        // Most supported structures fail the cheap connectivity test. Reserve
+        // claim, reinforcement and entity lookups for real detachment candidates.
+        foreach(var p in component)if(!Open(p,owner))return;
         var fragment=physics.Assemble("impact debris",component,new Dictionary<string,string>{{"atlasLoose","1"},{OwnerTag,job.Owner??""}});
         if(fragment==null)return;
         Detached+=component.Count;
-        // Completely inelastic capture at the new centre of mass.
+        if(job.Kick>0)
+        {
+            // A transmitted impulse is limited by both the lost momentum and the
+            // work already reserved for debris. Never reuse outgoing shot energy.
+            var impulse=job.Drift;
+            double length=impulse.Length();
+            if(length>0)fragment.AddImpulse(impulse*M.Min(1,M.Sqrt(2*fragment.Mass*job.Kick)/length));
+            return;
+        }
+        // Completely inelastic capture at the new centre of mass (v1 only).
         fragment.AddImpulse(job.Drift*(job.Mass*fragment.Mass/(job.Mass+fragment.Mass)));
     }
 }
