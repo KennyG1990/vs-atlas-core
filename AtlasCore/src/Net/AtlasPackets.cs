@@ -165,6 +165,8 @@ namespace AtlasCore.Net
         [ProtoMember(6)] public double Z;
         [ProtoMember(7)] public int[] Cell;
         [ProtoMember(8)] public float Facing;
+        [ProtoMember(9)] public string ClothId;
+        [ProtoMember(10)] public int Corner;
     }
 
     [ProtoContract]

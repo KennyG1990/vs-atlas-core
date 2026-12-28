@@ -82,6 +82,8 @@ namespace AtlasCore.Physics
     {
         public readonly List<Basin> Basins = new();
         public readonly List<GasBag> Bags = new();
+        /// <summary>Hull-wide bottom shape surface shared by buoyancy, drag panels, and client hull meshing.</summary>
+        public HullShape Hull { get; private set; }
         public Panel[] Panels = Array.Empty<Panel>();
         public (int X, int Y, int Z)[] Feet = Array.Empty<(int, int, int)>();     // lower corners of the underside
         public (int X, int Y, int Z)[] Rim = Array.Empty<(int, int, int)>();      // corners of every open side and top: what bumps into walls and ceilings
@@ -94,6 +96,14 @@ namespace AtlasCore.Physics
         internal double[][] Sides = Array.Empty<double[]>(), Slim = Array.Empty<double[]>();
         readonly Dictionary<(int, int, int), Basin> dry = new();
         readonly Dictionary<(int, int, int), GasBag> bagOf = new();
+        bool[] hardGrid; int gx0, gy0, gz0, gnx, gny, gnz;
+
+        internal bool HasHard(int x, int y, int z)
+        {
+            if (hardGrid == null) return false;
+            int lx = x - gx0, ly = y - gy0, lz = z - gz0;
+            return (uint)lx < (uint)gnx && (uint)ly < (uint)gny && (uint)lz < (uint)gnz && hardGrid[(ly * gnz + lz) * gnx + lx];
+        }
 
         internal void Keep((int, int, int) cell, Basin b) => dry[cell] = b;
         public Basin BasinAt(int x, int y, int z) => dry.TryGetValue((x, y, z), out var b) ? b : null;
@@ -108,7 +118,7 @@ namespace AtlasCore.Physics
         internal struct Bulk { public int From, End; public V3 Mid, Half, Centre; public double Fill; }
 
         /// <summary>Of a cell, all that the shape needs to know.</summary>
-        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false);
+        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false, HullProfile Hull = HullProfile.None);
 
         /// <summary>
         /// For the wind: panels that lie within four blocks of each other and look nearly the same way, taken as one. The wind does not differ between them, and a balloon has thousands.
@@ -127,21 +137,23 @@ namespace AtlasCore.Physics
 
         internal static HullMap Build(IReadOnlyCollection<VoxelCell> cells, HullMap old)
         {
-            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy);
+            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy, c.Hull);
             var map = Build(all); map.Inherit(old); return map;
         }
 
         /// <summary>Touches nothing but what it is given, so a large ship can have it done beside the game.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]          // called too seldom for the runtime to find out that it is worth its while
-        internal static HullMap Build(Cell[] cells)
+        internal static HullMap Build(Cell[] cells, bool simple = false)
         {
             var map = new HullMap();
             if (cells.Length == 0) return map;
             int x0 = int.MaxValue, y0 = int.MaxValue, z0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue, z1 = int.MinValue;
+            bool anyCloth = false;
             foreach (var c in cells)
             {
                 x0 = System.Math.Min(x0, c.X); y0 = System.Math.Min(y0, c.Y); z0 = System.Math.Min(z0, c.Z);
                 x1 = System.Math.Max(x1, c.X); y1 = System.Math.Max(y1, c.Y); z1 = System.Math.Max(z1, c.Z);
+                if (c.Cloth) anyCloth = true;
             }
             const int M = 3;                                 // room around the body, wide enough for smoothing the normals
             x0 -= M; y0 -= M; z0 -= M;
@@ -189,86 +201,137 @@ namespace AtlasCore.Physics
             }
 
             // Hulls with worked blocks in them take the long way round, through every pool of theirs. All others stay with the short one.
-            Pools fine = null; foreach (var c in cells) if (c.Carved != null) { fine = new Pools(cells, tight, step, I, nx, ny, nz, x0, y0, z0); break; }
-            int unit = fine == null ? 1 : Carved.N; bool Worked(int i) => fine != null && fine.First[i] > 0;
-            var (rim, rimAt) = fine == null ? Flood(1) : fine.Flood(1);
-            var (lip, _) = fine == null ? Flood(-1) : fine.Flood(-1);
-            bool Bowl(int i) => !tight[i] && !Worked(i) && rim[i] > i / (nx * nz) * unit;
-            bool Dome(int i) => !tight[i] && !Worked(i) && lip[i] > -(i / (nx * nz)) * unit;
-
-            // Bags first: a closed bag is a dome and a bowl at once, and it is a bag.
             var seen = new bool[n]; var inBag = new bool[n]; var todo = new Stack<int>();
-            for (int s = 0; s < n; s++)
+            Pools fine = null; int unit = 1; int[] rim = null, rimAt = null;
+            bool Worked(int i) => fine != null && fine.First[i] > 0;
+            bool Bowl(int i) => rim != null && !tight[i] && !Worked(i) && rim[i] > i / (nx * nz) * unit;
+            if (!simple || anyCloth)
             {
-                if (seen[s] || !cloth[s]) continue;
-                var bag = new GasBag(); double sx = 0, sy = 0, sz = 0;
-                seen[s] = true; todo.Push(s);
-                while (todo.TryPop(out int i))
+                if (!simple) foreach (var c in cells) if (c.Carved != null) { fine = new Pools(cells, tight, step, I, nx, ny, nz, x0, y0, z0); break; }
+                unit = fine == null ? 1 : Carved.N;
+                if (!simple) (rim, rimAt) = fine == null ? Flood(1) : fine.Flood(1);
+                var lip = anyCloth ? (fine == null ? Flood(-1).Level : fine.Flood(-1).Level) : null;
+                bool Dome(int i) => lip != null && !tight[i] && !Worked(i) && lip[i] > -(i / (nx * nz)) * unit;
+
+                // Bags first: a closed bag is a dome and a bowl at once, and it is a bag.
+                if (anyCloth)
+                for (int s = 0; s < n; s++)
                 {
-                    inBag[i] = true;
-                    var c = At(i);
-                    (cloth[i] ? bag.Cloth : bag.Cells).Add(c);
-                    sx += c.X + .5; sy += c.Y + .5; sz += c.Z + .5;
-                    for (int d = 0; d < 6; d++)
+                    if (seen[s] || !cloth[s]) continue;
+                    var bag = new GasBag(); double sx = 0, sy = 0, sz = 0;
+                    seen[s] = true; todo.Push(s);
+                    while (todo.TryPop(out int i))
                     {
-                        int j = i + step[d];
-                        if (seen[j] || !(cloth[j] || Dome(j))) continue;
-                        seen[j] = true; todo.Push(j);
+                        inBag[i] = true;
+                        var c = At(i);
+                        (cloth[i] ? bag.Cloth : bag.Cells).Add(c);
+                        sx += c.X + .5; sy += c.Y + .5; sz += c.Z + .5;
+                        for (int d = 0; d < 6; d++)
+                        {
+                            int j = i + step[d];
+                            if (seen[j] || !(cloth[j] || Dome(j))) continue;
+                            seen[j] = true; todo.Push(j);
+                        }
+                    }
+                    bag.Volume = bag.Cells.Count + bag.Cloth.Count;
+                    bag.LocalCentre = new Vec3d(sx / bag.Volume, sy / bag.Volume, sz / bag.Volume);
+                    foreach (var part in new[] { bag.Cells, bag.Cloth }) foreach (var c in part)
+                    {
+                        double x = c.X + .5 - bag.LocalCentre.X, y = c.Y + .5 - bag.LocalCentre.Y, z = c.Z + .5 - bag.LocalCentre.Z; var o = bag.Spread;
+                        o[0] += y * y + z * z + 1 / 6.0; o[1] += x * x + z * z + 1 / 6.0; o[2] += x * x + y * y + 1 / 6.0; o[3] -= x * y; o[4] -= x * z; o[5] -= y * z;
+                    }
+                    map.Bags.Add(bag);
+                    foreach (var c in bag.Cells) map.bagOf[c] = bag;
+                    foreach (var c in bag.Cloth)
+                    {
+                        map.bagOf[c] = bag;
+                        int i = I(c.X - x0, c.Y - y0, c.Z - z0);
+                        for (int d = 0; d < 6; d++) if (!inBag[i + step[d]]) bag.Skin++;
                     }
                 }
-                bag.Volume = bag.Cells.Count + bag.Cloth.Count;
-                bag.LocalCentre = new Vec3d(sx / bag.Volume, sy / bag.Volume, sz / bag.Volume);
-                foreach (var part in new[] { bag.Cells, bag.Cloth }) foreach (var c in part)
+
+                if (!simple)
                 {
-                    double x = c.X + .5 - bag.LocalCentre.X, y = c.Y + .5 - bag.LocalCentre.Y, z = c.Z + .5 - bag.LocalCentre.Z; var o = bag.Spread;
-                    o[0] += y * y + z * z + 1 / 6.0; o[1] += x * x + z * z + 1 / 6.0; o[2] += x * x + y * y + 1 / 6.0; o[3] -= x * y; o[4] -= x * z; o[5] -= y * z;
-                }
-                map.Bags.Add(bag);
-                foreach (var c in bag.Cells) map.bagOf[c] = bag;
-                foreach (var c in bag.Cloth)
-                {
-                    map.bagOf[c] = bag;
-                    int i = I(c.X - x0, c.Y - y0, c.Z - z0);
-                    for (int d = 0; d < 6; d++) if (!inBag[i + step[d]]) bag.Skin++;
+                    Array.Clear(seen); fine?.Basins(map, rim, rimAt, inBag);
+                    for (int s = 0; s < n && fine == null; s++)
+                    {
+                        if (seen[s] || inBag[s] || !Bowl(s)) continue;
+                        var b = new Basin { Floor = int.MaxValue }; double sx = 0, sy = 0, sz = 0;
+                        if (rim[s] != int.MaxValue) b.Rim = At(rimAt[s]);
+                        seen[s] = true; todo.Push(s);
+                        while (todo.TryPop(out int i))
+                        {
+                            var c = At(i);
+                            b.Cells.Add(c); map.dry[c] = b;
+                            b.Floor = System.Math.Min(b.Floor, c.Y);
+                            sx += c.X + .5; sy += c.Y + .5; sz += c.Z + .5;
+                            for (int d = 0; d < 6; d++)
+                            {
+                                int j = i + step[d];
+                                if (seen[j] || inBag[j] || !Bowl(j)) continue;
+                                seen[j] = true; todo.Push(j);
+                            }
+                        }
+                        b.Centre = new Vec3d(sx / b.Volume, sy / b.Volume, sz / b.Volume);
+                        map.Basins.Add(b);
+                    }
                 }
             }
 
-            Array.Clear(seen); fine?.Basins(map, rim, rimAt, inBag);
-            for (int s = 0; s < n && fine == null; s++)
+            // Build selectable hull-wide bottom surface when planking blocks are present.
+            bool[] isHull = null;
+            if (!simple)
             {
-                if (seen[s] || inBag[s] || !Bowl(s)) continue;
-                var b = new Basin { Floor = int.MaxValue }; double sx = 0, sy = 0, sz = 0;
-                if (rim[s] != int.MaxValue) b.Rim = At(rimAt[s]);
-                seen[s] = true; todo.Push(s);
-                while (todo.TryPop(out int i))
+                List<(int X, int Y, int Z, HullProfile Profile)> hullCells = null;
+                foreach (var c in cells)
                 {
-                    var c = At(i);
-                    b.Cells.Add(c); map.dry[c] = b;
-                    b.Floor = System.Math.Min(b.Floor, c.Y);
-                    sx += c.X + .5; sy += c.Y + .5; sz += c.Z + .5;
-                    for (int d = 0; d < 6; d++)
-                    {
-                        int j = i + step[d];
-                        if (seen[j] || inBag[j] || !Bowl(j)) continue;
-                        seen[j] = true; todo.Push(j);
-                    }
+                    if (c.Hull == HullProfile.None) continue;
+                    (hullCells ??= new()).Add((c.X, c.Y, c.Z, c.Hull));
+                    (isHull ??= new bool[n])[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
                 }
-                b.Centre = new Vec3d(sx / b.Volume, sy / b.Volume, sz / b.Volume);
-                map.Basins.Add(b);
+                if (hullCells != null && hullCells.Count >= 4) map.Hull = HullShape.Build(hullCells);
             }
+            var hull = map.Hull;
 
             // Sides that meet the open air or water, with their slope.
             var panels = new List<Panel>();
+            var bottomDone = hull != null ? new HashSet<(int X, int Z)>() : null;
             bool Full(int i) => tight[i] || inBag[i] || fine != null && fine.Wall[i];
             for (int i = 0; i < n; i++)
             {
                 if (!Full(i) || apart != null && apart[i]) continue;
                 int x = i % nx, y = i / (nx * nz), z = i / nx % nz;
+                int wx = x + x0, wy = y + y0, wz = z + z0;
+                bool hullCell = hull != null && isHull != null && isHull[i] && hull.HasColumn(wx, wz);
+                bool emittedBottom = false;
+                if (hullCell)
+                {
+                    // Emit one exact sloped bottom panel per exposed hull column (even if the lowest block itself was carved above y+1),
+                    // skipping when a non-planking solid block directly underlies it so solid junctions are never double-counted.
+                    if (wy == hull.ColumnMinY(wx, wz) && !Full(i + step[3]) && bottomDone.Add((wx, wz))
+                        && hull.BottomPanel(wx, wz, out double cx, out double cy, out double cz, out double pnx, out double pny, out double pnz, out double pArea))
+                    {
+                        panels.Add(new Panel { X = cx, Y = cy, Z = cz, Nx = pnx, Ny = pny, Nz = pnz, Area = pArea });
+                        emittedBottom = true;
+                    }
+                    if (hull.IsCarvedAway(wx, wy, wz)) continue;
+                }
                 for (int d = 0; d < 6; d++)
                 {
                     int j = i + step[d];
                     if (Full(j) || Bowl(j)) continue;
                     int ox = d == 0 ? 1 : d == 1 ? -1 : 0, oy = d == 2 ? 1 : d == 3 ? -1 : 0, oz = d == 4 ? 1 : d == 5 ? -1 : 0;
+                    if (oy == -1 && emittedBottom) continue; // already represented by exact HullShape.BottomPanel
+                    double sideScale = 1.0, sideMidY = 0.5;
+                    if (hullCell && oy == 0 && hull.TouchesBottom(wx, wy, wz))
+                    {
+                        hull.CellVolume(wx, wy, wz, out double cFill, out double cMid, out _);
+                        sideScale = cFill;
+                        sideMidY = cMid;
+                        if (sideScale < 0.05) continue;
+                    }
+                    double py = wy + (oy == 0 ? sideMidY : 0.5 + oy * 0.5);
+                    if (simple) { panels.Add(new Panel { X = wx + .5 + ox * .5, Y = py, Z = wz + .5 + oz * .5, Nx = ox, Ny = oy, Nz = oz, Area = sideScale }); continue; }
                     double gx = 0, gy = 0, gz = 0;
                     for (int a = -2; a <= 2; a++) for (int b = -2; b <= 2; b++) for (int c = -2; c <= 2; c++)
                     {
@@ -279,15 +342,16 @@ namespace AtlasCore.Physics
                     }
                     double len = System.Math.Sqrt(gx * gx + gy * gy + gz * gz);
                     if (len < 1e-6) { gx = ox; gy = oy; gz = oz; len = 1; }
-                    double area = (gx * ox + gy * oy + gz * oz) / len;
+                    double area = (gx * ox + gy * oy + gz * oz) / len * sideScale;
                     if (area < .05) continue;
-                    panels.Add(new Panel { X = x + x0 + .5 + ox * .5, Y = y + y0 + .5 + oy * .5, Z = z + z0 + .5 + oz * .5, Nx = gx / len, Ny = gy / len, Nz = gz / len, Area = area });
+                    panels.Add(new Panel { X = wx + .5 + ox * .5, Y = py, Z = wz + .5 + oz * .5, Nx = gx / len, Ny = gy / len, Nz = gz / len, Area = area });
                 }
             }
             map.Panels = panels.ToArray();
 
             // What can touch something: feet, corners and outer blocks. All of it lies within the grid, so plain marks do instead of sets.
             var hard = new bool[n]; foreach (var c in cells) if (c.Hard) hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
+            (map.hardGrid, map.gx0, map.gy0, map.gz0, map.gnx, map.gny, map.gnz) = (hard, x0, y0, z0, nx, ny, nz);
             var there = new bool[n]; foreach (var c in cells) if (!c.Leafy) there[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
             var foot = new bool[n]; var corner = new bool[n]; var feet = new List<(int X, int Y, int Z)>(); var corners = new List<(int X, int Y, int Z)>(); var outer = new List<(int X, int Y, int Z)>(); int up1 = nx * nz;
             void Mark(bool[] on, List<(int X, int Y, int Z)> to, int i) { if (on[i]) return; on[i] = true; to.Add(At(i)); }
@@ -325,7 +389,16 @@ namespace AtlasCore.Physics
 
             var wets = new List<Wetted>(cells.Length); bool narrow = x1 - x0 < 6 + 4 || z1 - z0 < 6 + 4;          // a narrow hull is held upright by what is within its blocks: that takes four places in each
             void Lies(int x, int y, int z, double fill, double mid, double half) { if (!narrow) { wets.Add(new(x, y, z, fill, mid, half)); return; } for (int q = 0; q < 4; q++) wets.Add(new(x, y, z, fill / 4, mid, half, (q & 1) == 0 ? .2113 : .7887, q < 2 ? .2113 : .7887)); }
-            foreach (var c in cells) if (c.Carved is { } k) k.Columns(fine.DryIn(c.X - x0, c.Y - y0, c.Z - z0), narrow, (ex, mid, so, fill, half) => wets.Add(new(c.X, c.Y, c.Z, fill, mid, half, ex, so))); else Lies(c.X, c.Y, c.Z, c.Wet, .5, .5);
+            foreach (var c in cells)
+            {
+                if (c.Carved is { } k && fine != null) k.Columns(fine.DryIn(c.X - x0, c.Y - y0, c.Z - z0), narrow, (ex, mid, so, fill, half) => wets.Add(new(c.X, c.Y, c.Z, fill, mid, half, ex, so)));
+                else if (hull != null && c.Hull != HullProfile.None && hull.HasColumn(c.X, c.Z))
+                {
+                    hull.CellVolume(c.X, c.Y, c.Z, out double cFill, out double cMid, out double cHalf);
+                    if (cFill > 0.005) Lies(c.X, c.Y, c.Z, c.Wet * cFill, cMid, cHalf);
+                }
+                else Lies(c.X, c.Y, c.Z, c.Wet, .5, .5);
+            }
             foreach (var b in map.Basins) foreach (var c in b.Cells) { double dry = b.Brim.GetValueOrDefault(c, 1); Lies(c.X, c.Y, c.Z, dry, dry / 2, dry / 2); }
             wets.Sort((a, b) => Of((a.X, a.Y, a.Z), 2) - Of((b.X, b.Y, b.Z), 2)); map.Wets = wets.ToArray(); var bulks = new List<Bulk>();
             for (int i = 0; i < map.Wets.Length;)

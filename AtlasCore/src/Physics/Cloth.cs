@@ -27,10 +27,12 @@ namespace AtlasCore.Physics
         public double Strain => Net.Strain;
         string note = ""; public string Note { get => note; set { note = value ?? ""; Changed = true; } }
 
-        public bool Changed = true, Awake; public double CheckIn; public V3[] Were;
+        public bool Changed = true, Awake, HadShrouds; public double CheckIn, WindIn; public V3 Wind; public V3[] Were; public V3? AnchorMid;
+        readonly List<(int, V3, V3)> holdBuf = new(4);
         /// <summary>What it pulls at each corner right now, in newtons. Nothing while it sleeps.</summary>
         public V3[] Pulls = new V3[4];
-        public Vec3d PullAt(int corner) => Rope.Of(Pulls[corner]);
+        public Vec3d PullAt(int corner) => Rope.Of(Pulls[System.Math.Clamp(corner, 0, 3)]);
+        public Vec3d CornerAt(int corner) { var s = Seen ?? Net; return Rope.Of(s.P[Corner(s, System.Math.Clamp(corner, 0, 3))]); }
         /// <summary>Client only: the fine net that is on screen.</summary>
         public Sheet Seen;
 
@@ -49,10 +51,11 @@ namespace AtlasCore.Physics
         /// <summary>A corner is held, and with a triangle the whole side that is only a point.</summary>
         public void Hold(Sheet s, Func<int, V3?> now, V3[] were, double dt)
         {
-            var at = new List<(int, V3, V3)>(4);
-            for (int k = 0; k < 4; k++) if (now(k) is { } p) at.Add((Corner(s, k), were[k], (p - were[k]) * (1 / dt)));
-            if ((Cut[2] - Cut[3]).Length < .01 && at.Count > 0 && now(3) is { } tip) for (int u = 1; u < s.U; u++) at.Add((s.At(u, s.V), were[3], (tip - were[3]) * (1 / dt)));
-            s.Hold(at);
+            holdBuf.Clear();
+            double invDt = 1.0 / dt;
+            for (int k = 0; k < 4; k++) if (now(k) is { } p) holdBuf.Add((Corner(s, k), were[k], (p - were[k]) * invDt));
+            if ((Cut[2] - Cut[3]).Length < .01 && holdBuf.Count > 0 && now(3) is { } tip) for (int u = 1; u < s.U; u++) holdBuf.Add((s.At(u, s.V), were[3], (tip - were[3]) * invDt));
+            s.Hold(holdBuf);
         }
 
         public bool Nearest(Vec3d eye, Vec3d look, double reach, out double away)

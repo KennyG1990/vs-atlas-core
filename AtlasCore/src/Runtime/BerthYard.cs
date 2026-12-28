@@ -129,9 +129,10 @@ namespace AtlasCore.Runtime
             void Room()
             {
                 var (a, b) = (body.LocalMin, body.LocalMax);
-                for (int cx = Down((int)a.X - Margin); cx <= Down((int)b.X + Margin); cx++)
-                    for (int cy = Down((int)a.Y - Margin); cy <= Down((int)b.Y + Margin); cy++)
-                        for (int cz = Down((int)a.Z - Margin); cz <= Down((int)b.Z + Margin); cz++)
+                int m = body.Simple ? 0 : Margin;
+                for (int cx = Down((int)a.X - m); cx <= Down((int)b.X + m); cx++)
+                    for (int cy = Down((int)a.Y - m); cy <= Down((int)b.Y + m); cy++)
+                        for (int cz = Down((int)a.Z - m); cz <= Down((int)b.Z + m); cz++)
                         {
                             if (pieces.ContainsKey((cx, cy, cz))) continue;
                             int x = x0 + cx * Chunk, y = Berths.Mid + cy * Chunk, z = z0 + cz * Chunk;
@@ -170,7 +171,7 @@ namespace AtlasCore.Runtime
                     try { be.Initialize(sapi); }
                     catch (Exception e) { piece.Chunk.BlockEntities.Remove(be.Pos); Failed(be.Block, e); }
                 foreach (var p in pieces.Values) { p.Chunk.MarkModified(); p.Chunk.DirtyForSaving = false; }
-                body.Reshape(Shape, null, Weight);
+                if (!body.Simple || woken.Count > 0) body.Reshape(Shape, null, Weight);
             }
 
             void Failed(Block block, Exception e) => sapi.Logger.Error($"[atlasphysics] {block?.Code} cannot be used aboard '{body.Name}', but what it holds is kept. {e}");

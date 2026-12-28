@@ -23,6 +23,9 @@ namespace AtlasCore.Client
         LoadedTexture farDepth;
 
         public bool ClientDebugDraw { get; set; }
+        /// <summary>Worst single-frame Prepare() time in milliseconds, for launch-stall telemetry (#38).</summary>
+        public static double WorstPrepareMs { get; private set; }
+        public static void ResetMetrics() => WorstPrepareMs = 0;
         public double RenderOrder => 0.45;
         public int RenderRange => 256;
 
@@ -52,13 +55,25 @@ namespace AtlasCore.Client
             PruneStaleMeshes(reg);
             BerthView.Follow(reg, (body, cells) => { if (meshCache.TryGetValue(body.Id, out var d)) d.Redraw(cells); });
             BerthView.MoveSounds(reg);
-            bool changed = false;
+            bool changed = false, builtAny = false;
+            var frameBudget = System.Diagnostics.Stopwatch.StartNew();
+            const double MaxMeshMsPerFrame = 14.0;
             foreach (var body in reg.Drawn)
             {
                 if (body.BlockCount == 0 || !Near(body)) { if (body.Berth != 0) BerthView.Drawn(body.Berth); continue; }
                 changed |= drawnVersions.TryGetValue(body.Id, out long v) && v != body.MeshVersion;
                 drawnVersions[body.Id] = body.MeshVersion;
-                var d = EnsureMesh(body, dt);
+                double left = System.Math.Max(0, MaxMeshMsPerFrame - frameBudget.Elapsed.TotalMilliseconds);
+                GridMesher d;
+                if (builtAny && left <= 0)
+                {
+                    if (!meshCache.TryGetValue(body.Id, out d) || d.Of != body) continue;
+                }
+                else
+                {
+                    d = EnsureMesh(body, dt, left, builtAny, out bool did);
+                    builtAny |= did;
+                }
                 if (body.Berth != 0 && d.UpToDate) BerthView.Drawn(body.Berth);
                 foreach (var l in d.Lamps) l.Pos.Set(body.LocalToWorld(l.Local));
                 foreach (var p in d.Parts)
@@ -71,6 +86,8 @@ namespace AtlasCore.Client
                 }
             }
             BerthView.FindTickers(reg, changed);
+            double elapsed = frameBudget.Elapsed.TotalMilliseconds;
+            if (elapsed > WorstPrepareMs) WorstPrepareMs = elapsed;
         }
 
         bool Near(SubGridBody b)
@@ -121,6 +138,14 @@ namespace AtlasCore.Client
                 if (render.ShaderUniforms.CameraUnderwater < .5f) ((IShaderProgram)prog).BindTexture2D("liquidDepth", farDepth.TextureId, 11);
                 prog.ModelMatrix = modelMat;
                 foreach (var m in d.Meshes) if (Ready(m)) render.RenderMultiTextureMesh(m, "tex");
+                bool culledOff = false;
+                foreach (var m in d.NoCullMeshes)
+                {
+                    if (!Ready(m)) continue;
+                    if (!culledOff) { render.GlDisableCullFace(); culledOff = true; }
+                    render.RenderMultiTextureMesh(m, "tex");
+                }
+                if (culledOff) render.GlEnableCullFace();
                 foreach (var p in d.Parts)
                 {
                     if (p.Hidden || !Ready(p.Ref)) continue;
@@ -154,6 +179,7 @@ namespace AtlasCore.Client
                 Place(body);
                 prog.UniformMatrix("mvpMatrix", Mat4f.Mul(mvp, view, modelMat));
                 foreach (var m in d.Meshes) if (Ready(m)) render.RenderMultiTextureMesh(m, "tex2d");
+                foreach (var m in d.NoCullMeshes) if (Ready(m)) render.RenderMultiTextureMesh(m, "tex2d");
                 foreach (var p in d.Parts)
                 {
                     if (p.Hidden || !Ready(p.Ref)) continue;
@@ -167,7 +193,7 @@ namespace AtlasCore.Client
             before?.Use();
         }
 
-        GridMesher EnsureMesh(SubGridBody body, float dt)
+        GridMesher EnsureMesh(SubGridBody body, float dt, double budgetMs, bool allowZero, out bool didWork)
         {
             if (!meshCache.TryGetValue(body.Id, out var d) || d.Of != body)
             {
@@ -175,7 +201,7 @@ namespace AtlasCore.Client
                 body.AttachWorld(capi.World);
                 meshCache[body.Id] = d = new GridMesher(capi, body);
             }
-            d.Refresh(dt);
+            didWork = d.Refresh(dt, budgetMs, allowZero);
             return d;
         }
 
@@ -195,7 +221,7 @@ namespace AtlasCore.Client
             {
                 foreach (var id in toRemove)
                 {
-                    if (meshCache.TryGetValue(id, out var cached)) cached.Dispose();
+                    if (meshCache.TryGetValue(id, out var cached)) { BerthView.ClearPending(cached.Of.Berth); cached.Dispose(); }
                     meshCache.Remove(id);
                     drawnVersions.Remove(id);
                 }

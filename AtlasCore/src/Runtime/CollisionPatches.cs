@@ -147,14 +147,16 @@ namespace AtlasCore.Runtime
 
                 // Walls and ceilings first, then what there is to stand on.
                 double lift = 0;
-                if (aboard && stood.BodyId == body.Id && entity is EntityAgent { Controls: { TriesToMove: true, Sneak: false, IsClimbing: false } })
+                bool sameBody = aboard && stood.BodyId == body.Id;
+                if ((sameBody || DeckWalk.CrossingOnto(entity, body.Id)) && entity is EntityAgent { Controls: { TriesToMove: true, Sneak: false, IsClimbing: false } })
                 {
-                    // A step or a stair in the way: up it, as high as they can on land.
-                    EachBox(body, eL.X - hw, sL.Y + .35, eL.Z - hd, eL.X + hw, sL.Y + 1.3, eL.Z + hd, b => { if (b.Y2 > sL.Y + .35 && b.Y2 <= sL.Y + 1.25) lift = System.Math.Max(lift, (stride = stride < 0 ? Stride(entity) : stride) >= b.Y2 - sL.Y - .01 ? b.Y2 - sL.Y : 0); });
+                    // A step or a stair in the way, or stepping up onto a deck while crossing a boarding seam (bounded by the creature's own Stride).
+                    double maxLift = 1.25;
+                    EachBox(body, eL.X - hw, sL.Y + .35, eL.Z - hd, eL.X + hw, sL.Y + maxLift + .05, eL.Z + hd, b => { if (b.Y2 > sL.Y + .35 && b.Y2 <= sL.Y + maxLift) lift = System.Math.Max(lift, (stride = stride < 0 ? Stride(entity) : stride) >= b.Y2 - sL.Y - .01 ? b.Y2 - sL.Y : 0); });
                     if (lift > 0)
                     {
-                        var up = new Vec3d(eL.X, sL.Y + lift, eL.Z); ResolveWalls(body, ref up, hw, hd, entHeight, .02); bool free = true;
-                        EachBox(body, up.X - hw * .98, up.Y + .03, up.Z - hd * .98, up.X + hw * .98, up.Y + entHeight - .05, up.Z + hd * .98, _ => free = false);
+                        var up = new Vec3d(eL.X, sL.Y + lift, eL.Z); ResolveWalls(body, ref up, hw, hd, entHeight, .02); bool free = (up.X - eL.X) * (up.X - eL.X) + (up.Z - eL.Z) * (up.Z - eL.Z) < .25 * .25;
+                        if (free) EachBox(body, up.X - hw * .98, up.Y + .03, up.Z - hd * .98, up.X + hw * .98, up.Y + entHeight - .05, up.Z + hd * .98, _ => free = false);
                         if (free) { eL = new Vec3d(up.X, eL.Y, up.Z); endW = body.LocalToWorld(eL); } else lift = 0;
                     }
                 }
@@ -198,6 +200,14 @@ namespace AtlasCore.Runtime
             newPosition.Y = endW.Y;
             newPosition.Z = endW.Z;
             if (bestTop < land - 1e-4) bestBody = null;
+            // Wide creature disembarking onto flush/slightly-lower land: once its center has left the deck and land already holds it up, release the body so rear-hitbox overlap does not pin it to the rail.
+            if (bestBody != null && land > double.MinValue && bestTop <= land + 0.15 && DeckWalk.CrossingOff(entity, bestBody.Id))
+            {
+                var cL = bestBody.WorldToLocal(endW);
+                bool centerOnDeck = false;
+                EachBox(bestBody, cL.X - 0.15, cL.Y - 0.5, cL.Z - 0.15, cL.X + 0.15, cL.Y + 0.25, cL.Z + 0.15, b => centerOnDeck |= b.Y2 >= cL.Y - 0.35 && b.Y2 <= cL.Y + 0.20);
+                if (!centerOnDeck) bestBody = null;
+            }
             // The last step off a deck that has just moved a hair's breadth down: the land is right there, only the game no longer sees it.
             if (bestBody == null && aboard && land == double.MinValue && entityPos.Motion.Y <= 0 && Shore(entity.World.BlockAccessor, endW.X, startW.Y, endW.Z, hw, hd) is > double.MinValue and var shore)
             {
@@ -328,6 +338,8 @@ namespace AtlasCore.Runtime
             if (e?.CollisionBox is not { } box) return;
             var l = body.WorldToLocal(e.Pos.XYZ); double hw = (box.X2 - box.X1) / 2, hd = (box.Z2 - box.Z1) / 2; bool on = false;
             EachBox(body, l.X - hw, l.Y - .2, l.Z - hd, l.X + hw, l.Y + .05, l.Z + hd, b => on |= System.Math.Abs(b.Y2 - l.Y) < .15);
+            if (!on && DeckWalk.CrossingOnto(e, body.Id))
+                EachBox(body, l.X - .25, l.Y - .45, l.Z - .25, l.X + .25, l.Y + .20, l.Z + .25, b => on |= l.Y >= b.Y2 - .15 && l.Y <= b.Y2 + .40);
             if (on) reg.EntityCarriers[e.EntityId] = new CarrierState { BodyId = body.Id, LastLocalPos = l, LastContactMs = e.World.ElapsedMilliseconds };
         }
 
