@@ -73,7 +73,7 @@ namespace AtlasCore
         long serverListenerId;
         Motion motion;
         BerthYard yard;
-        RopeYard ropes; ClothYard cloths;
+        RopeYard ropes; ClothYard cloths; SpanYard spans;
         RopeView ropeView; ClothView clothView;
         bool deltaDirty;
         bool restoredFromSave;
@@ -102,12 +102,20 @@ namespace AtlasCore
             ropes.CameOff += (r, end) => RopeCameOff?.Invoke(r, end);
             ropes.News += SendRopes;
             cloths = new ClothYard(api, AtlasGridRegistry.ForSide(EnumAppSide.Server), ropes); cloths.Tore += c => ClothTore?.Invoke(c); cloths.CameOff += (c, k) => ClothCameOff?.Invoke(c, k); cloths.News += pkt => { Traffic?.Invoke(pkt, sapi.World.AllOnlinePlayers.Length); serverNet?.BroadcastPacket(pkt); };
+            spans = new SpanYard(api, AtlasGridRegistry.ForSide(EnumAppSide.Server), ropes);
+            spans.Broke += s => SpanBroke?.Invoke(s);
+            spans.CableCut += (s, right) => SpanCableCut?.Invoke(s, right);
+            spans.EndCameOff += (s, corner) => SpanEndCameOff?.Invoke(s, corner);
+            spans.News += pkt => { Traffic?.Invoke(pkt, sapi.World.AllOnlinePlayers.Length); serverNet?.BroadcastPacket(pkt); };
+            ropes.SpanCut = (sid, rid, along) => spans.OnBackingRopeCut(sid, rid, along);
+            ropes.SpanRopeRemoved = (sid, rid) => spans.OnBackingRopeRemoved(sid, rid);
             BerthPatches.ServerAboard = id => players.TryGetValue(id, out var r) ? (r.Body, r.Local) : null;
             foreach (string what in BerthPatches.Missing) api.Logger.Error($"[atlasphysics] {what} is not where it was in this version of the game. Something aboard moving ships will not work.");
 
             serverNet = api.Network.RegisterChannel(AtlasPackets.ChannelName);
             AtlasPackets.Register(serverNet);
             serverNet.SetMessageHandler<AtlasAboardPacket>(OnAboard);
+            serverNet.SetMessageHandler<AtlasSpanRidePacket>(OnSpanRide);
             serverNet.SetMessageHandler<AtlasGripPacket>((from, m) => { if (from?.Entity != null) ropes.Grip(from.Entity.EntityId, m); });
 
             api.Event.SaveGameLoaded += OnSaveGameLoaded;
@@ -136,6 +144,7 @@ namespace AtlasCore
             clientNet.SetMessageHandler<AtlasBodyRemovePacket>(OnBodyRemovePacket);
             clientNet.SetMessageHandler<AtlasCellsPacket>(OnCellsPacket);
             clientNet.SetMessageHandler<AtlasRopesPacket>(pkt => ropeView?.Receive(pkt)); clientNet.SetMessageHandler<AtlasClothsPacket>(pkt => clothView?.Receive(pkt));
+            clientNet.SetMessageHandler<AtlasSpansPacket>(OnSpansPacket);
 
             clientRenderer = new SubGridRenderer(api);
             foreach (var stage in new[] { EnumRenderStage.Before, EnumRenderStage.ShadowFar, EnumRenderStage.ShadowNear, EnumRenderStage.Opaque })
@@ -212,7 +221,8 @@ namespace AtlasCore
             if (saved != null && saved.Length > 0)
             {
                 AtlasSaveStore.DeserializeInto(saved, reg, sapi.World);
-                sapi.Logger.Notification($"[atlasphysics] restored {reg.Bodies.Count} sub-grid bodies, {reg.Joints.GetAllHandles().Count} joints from SaveGame");
+                spans?.RebindAfterLoad();
+                sapi.Logger.Notification($"[atlasphysics] restored {reg.Bodies.Count} sub-grid bodies, {reg.Joints.GetAllHandles().Count} joints, {reg.Spans.Count} spans from SaveGame");
             }
             BroadcastFullSync();
         }
@@ -238,7 +248,7 @@ namespace AtlasCore
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null) return;
             owedTime = System.Math.Min(owedTime + System.Math.Clamp(dt, 0, 0.25), 0.25);
-            cloths.Tell(simTime); if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty && !reg.Cloths.Values.Any(c => c.Awake || c.CheckIn <= 0)) { foreach (var c in reg.Cloths.Values) c.CheckIn -= owedTime; simTime += owedTime; owedTime = 0; ropes.Tell(simTime); return; }
+            cloths.Tell(simTime); spans.Tell(simTime); if (reg.Bodies.IsEmpty && reg.Ropes.IsEmpty && reg.Spans.IsEmpty && !reg.Cloths.Values.Any(c => c.Awake || c.CheckIn <= 0)) { foreach (var c in reg.Cloths.Values) c.CheckIn -= owedTime; simTime += owedTime; owedTime = 0; ropes.Tell(simTime); return; }
             yard.Tick(reg, reg.Bodies.Values.ToList(), dt, id => RemoveBody(id));
             var list = reg.Bodies.Values.ToList();
             foreach (var body in list)
@@ -256,6 +266,7 @@ namespace AtlasCore
             BroadcastPoses(reg);
             ropes.CarryClimbers();
             ropes.Tell(simTime);
+            spans.Tell(simTime);
             // Blocks and tags changed through the API (a mod furling a sail, say) reach the clients too.
             foreach (var body in list)
             {
@@ -316,7 +327,7 @@ namespace AtlasCore
             }
 
             reg.Joints.SolveStep(simDt, sapi.World, id => reg.Bodies.TryGetValue(id, out var b) ? b : null, list);
-            cloths.Step(simDt); ropes.Step(simDt);
+            cloths.Step(simDt); spans.Step(simDt); ropes.Step(simDt);
 
             foreach (var body in list)
             {
@@ -660,6 +671,36 @@ namespace AtlasCore
             players[from.Entity.EntityId] = (id, l, sapi.World.ElapsedMilliseconds);
         }
 
+        void OnSpanRide(IServerPlayer from, AtlasSpanRidePacket m)
+        {
+            if (from?.Entity == null || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
+            if (string.IsNullOrEmpty(m?.SpanId)) { reg.SpanCarriers.TryRemove(from.Entity.EntityId, out _); return; }
+            if (!Guid.TryParse(m.SpanId, out var sid) || !reg.Spans.TryGetValue(sid, out var span)) return;
+            if (!float.IsFinite(m.U) || !float.IsFinite(m.V)) return;
+            double u = System.Math.Clamp(m.U, 0, 1), v = System.Math.Clamp(m.V, -1, 1);
+            if (!span.Sim.SampleSurface(u, v, out var surf, out _, out _)) return;
+            if (Rope.Of(surf).SquareDistanceTo(from.Entity.Pos.XYZ) > 10 * 10) return;
+            reg.SpanCarriers[from.Entity.EntityId] = new SpanCarrierState
+            {
+                SpanId = sid, U = u, V = v, LastSurfacePos = Rope.Of(surf), LastContactMs = sapi.World.ElapsedMilliseconds
+            };
+        }
+
+        void OnSpansPacket(AtlasSpansPacket pkt)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
+            if (reg == null || pkt == null) return;
+            if (pkt.Spans != null)
+                foreach (var d in pkt.Spans)
+                    if (Span.Unpack(d) is { } span) reg.Spans[span.Id] = span;
+            if (pkt.Shapes != null)
+                foreach (var sh in pkt.Shapes)
+                    if (Guid.TryParse(sh.Id ?? "", out var sid) && reg.Spans.TryGetValue(sid, out var span)) span.ApplyShape(sh);
+            if (pkt.Gone != null)
+                foreach (var g in pkt.Gone)
+                    if (Guid.TryParse(g, out var sid)) reg.Spans.TryRemove(sid, out _);
+        }
+
         void CarryRiders(SideRegistry reg)
         {
             CollisionPatches.ApplyEntityCarry(reg, sapi.World);
@@ -689,6 +730,7 @@ namespace AtlasCore
             foreach (var j in reg.Joints.SnapshotSpecs()) pkt.Joints.Add(AtlasSaveStore.ToJointDto(j));
             foreach (var r in reg.Ropes.Values) pkt.Ropes.Add(r.Pack());
             foreach (var c in reg.Cloths.Values) pkt.Cloths.Add(c.Pack());
+            foreach (var s in reg.Spans.Values) pkt.Spans.Add(s.Pack());
             return pkt;
         }
 
@@ -700,6 +742,7 @@ namespace AtlasCore
             var carriers = reg.EntityCarriers.ToArray();
             reg.ClearAll();
             ropeView?.StartOver(pkt.Ropes); clothView?.StartOver(pkt.Cloths);
+            if (pkt.Spans != null) foreach (var sDto in pkt.Spans) if (Span.Unpack(sDto) is { } sp) reg.Spans[sp.Id] = sp;
             foreach (var bDto in pkt.Bodies)
             {
                 var b = AtlasSaveStore.FromSnapshotDto(bDto, capi?.World);
@@ -898,7 +941,7 @@ namespace AtlasCore
             // Players hear of the body before its blocks go away, so nobody standing on them falls in between.
             reg.Bodies[body.Id] = body;
             yard.Book(reg, body);
-            ropes.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0)); cloths.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0));
+            ropes.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0)); cloths.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0)); spans.Aboard(body, blocks, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z), p => new BlockPos(p.X - seedPos.X, p.Y - seedPos.Y, p.Z - seedPos.Z, 0));
             BroadcastDelta(body.Id);
             body.SyncedVersion = body.Version;
             body.News.Clear();
@@ -929,7 +972,7 @@ namespace AtlasCore
                 var tree = new TreeAttribute(); tree.FromBytes(c.BlockEntityNbt); tree.SetInt("posx", to.X); tree.SetInt("posy", to.InternalY); tree.SetInt("posz", to.Z);
                 be.FromTreeAttributes(tree, sapi.World); be.MarkDirty(true);
             }
-            ropes.Ashore(id, l => new Vec3d(ox + l.X, oy + l.Y, oz + l.Z), c => To(c.X, c.Y, c.Z)); cloths.Ashore(id, l => new Vec3d(ox + l.X, oy + l.Y, oz + l.Z), c => To(c.X, c.Y, c.Z));
+            ropes.Ashore(id, l => new Vec3d(ox + l.X, oy + l.Y, oz + l.Z), c => To(c.X, c.Y, c.Z)); cloths.Ashore(id, l => new Vec3d(ox + l.X, oy + l.Y, oz + l.Z), c => To(c.X, c.Y, c.Z)); spans.Ashore(id, l => new Vec3d(ox + l.X, oy + l.Y, oz + l.Z), c => To(c.X, c.Y, c.Z));
             ropes.Changed(body); RemoveBody(id);                              // after the blocks are there, so nobody falls in between
             foreach (var c in cells) ba.TriggerNeighbourBlockUpdate(To(c.X, c.Y, c.Z));
             return true;
@@ -983,7 +1026,7 @@ namespace AtlasCore
             }
             Vec3d Knot(Vec3d l) { double x = l.X - .5, y = l.Y - .5, z = l.Z - .5; return new Vec3d(ox + o.X + .5 + way[0].X * x + way[1].X * y + way[2].X * z, oy + o.Y + .5 + way[0].Y * x + way[1].Y * y + way[2].Y * z, oz + o.Z + .5 + way[0].Z * x + way[1].Z * y + way[2].Z * z); }
             BlockPos Cell(BlockPos c) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + o.X, oy + t.Y + o.Y, oz + t.Z + o.Z, 0); }
-            ropes.Ashore(id, Knot, Cell); cloths.Ashore(id, Knot, Cell); ropes.Changed(body); RemoveBody(id); foreach (var p in put) ba.TriggerNeighbourBlockUpdate(p); return true;
+            ropes.Ashore(id, Knot, Cell); cloths.Ashore(id, Knot, Cell); spans.Ashore(id, Knot, Cell); ropes.Changed(body); RemoveBody(id); foreach (var p in put) ba.TriggerNeighbourBlockUpdate(p); return true;
         }
 
         public ISubGridBody Model(IReadOnlyList<(BlockPos At, Block Block)> blocks)
@@ -1084,7 +1127,7 @@ namespace AtlasCore
         public void DriveRope(Guid id, RopeDrive drive) => ropes?.Drive(id, drive);
         public IRope[] PartRope(Guid id, double along) => ropes?.Part(id, along);
         public void TurnRope(Guid id) => ropes?.Turn(id);
-        public void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block) { ropes?.Ashore(body, knot, block); cloths?.Ashore(body, knot, block); }
+        public void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block) { ropes?.Ashore(body, knot, block); cloths?.Ashore(body, knot, block); spans?.Ashore(body, knot, block); }
         public IReadOnlyCollection<ICloth> Cloths => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Cloths.Values.ToArray() ?? Array.Empty<ICloth>();
         public ICloth GetCloth(Guid id) => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Cloths.TryGetValue(id, out var c) == true ? c : null;
         public ICloth AddCloth(ClothSpec spec, IReadOnlyList<RopeEnd> corners, double slack = .04, IReadOnlyList<Vec3d> cut = null) => cloths?.Add(spec, corners, slack, cut);
@@ -1094,6 +1137,17 @@ namespace AtlasCore
         public IDisposable ShowBag(ClothSpec spec, Vec3d mouth, IReadOnlyList<Vec3d> rings, double turn, System.Func<double> share, bool full = false) => clothView?.Show(spec, mouth, rings, turn, share, full);
         public event System.Action<ICloth> ClothTore;
         public event System.Action<ICloth, int> ClothCameOff;
+        public IReadOnlyCollection<ISpan> Spans => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Spans.Values.ToArray() ?? Array.Empty<ISpan>();
+        public ISpan GetSpan(Guid id) => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Spans.TryGetValue(id, out var s) == true ? s : null;
+        public ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks = null, IReadOnlyList<Vec3d> towers = null) => spans?.Add(spec, aLeft, aRight, bLeft, bRight, length, planks, towers);
+        public void RemoveSpan(Guid id) => spans?.Remove(id);
+        public void SetSpanLength(Guid id, double length) => spans?.SetLength(id, length);
+        public void SetSpanPlanks(Guid id, bool[] planks) => spans?.SetPlanks(id, planks);
+        public void SetSpanSlat(Guid id, int index, bool present) => spans?.SetSlat(id, index, present);
+        public void CutSpanCable(Guid id, bool rightSide, double along) => spans?.CutCable(id, rightSide, along);
+        public event System.Action<ISpan> SpanBroke;
+        public event System.Action<ISpan, bool> SpanCableCut;
+        public event System.Action<ISpan, int> SpanEndCameOff;
         public bool IsOnRope(long entityId) => RopeHands.Has(coreApi?.Side ?? EnumAppSide.Server, entityId);
         public bool GrabRope(Guid id, double along) => ropeView?.Grab(id, along) == true;
         public void LetGoOfRope() => ropeView?.LetGo(false);
@@ -1491,17 +1545,38 @@ namespace AtlasCore
                 if (lPt.SquareDistanceTo(new Vec3d(0.5, 1.0, 0.5)) > 1e-9)
                     return TextCommandResult.Error("[atlas] VERIFY_FAIL transform roundtrip");
 
+                // 4b. Walkable Span lifecycle, missing-slat hole, cut->ladder & save/reload roundtrip
+                var spanSpec = new SpanSpec
+                {
+                    Kind = "selftest:catenary", Style = SpanStyle.Deck, Width = 1.4, SlatKgPerBlock = 18,
+                    Cable = new RopeSpec { Kind = "ropewerks:coil-flax", KgPerBlock = 0.35, Breaks = 39240, Stretch = 0.08 }
+                };
+                var sp = AddSpan(spanSpec,
+                    RopeEnd.ToWorld(new Vec3d(0, 60, 0), null), RopeEnd.ToWorld(new Vec3d(0, 60, 1.4), null),
+                    RopeEnd.ToWorld(new Vec3d(12, 60, 0), null), RopeEnd.ToWorld(new Vec3d(12, 60, 1.4), null), 13.0);
+                if (sp == null) return TextCommandResult.Error("[atlas] VERIFY_FAIL AddSpan null");
+                SetSpanSlat(sp.Id, sp.Stations / 2, false);
+                if (sp.SampleSurface(0.5, 0, out _, out _, out _))
+                    return TextCommandResult.Error("[atlas] VERIFY_FAIL missing slat should have no floor");
+                for (int i = 0; i < 6; i++) OnServerTick(0.05f);
+
                 byte[] saved = AtlasSaveStore.Serialize(reg);
                 var testReg = new SideRegistry(EnumAppSide.Server);
                 AtlasSaveStore.DeserializeInto(saved, testReg, sapi.World);
                 if (testReg.Bodies.Count != reg.Bodies.Count || !testReg.Bodies.TryGetValue(plat.Id, out var restoredPlat) ||
-                    MutateOrReadChestNbt(restoredPlat, -2, 1, 0, 0) != 6)
+                    MutateOrReadChestNbt(restoredPlat, -2, 1, 0, 0) != 6 || !testReg.Spans.TryGetValue(sp.Id, out var restoredSpan) || restoredSpan.Planks[sp.Stations / 2])
                     return TextCommandResult.Error("[atlas] VERIFY_FAIL save/reload roundtrip");
+
+                CutSpanCable(sp.Id, false, 6.0);
+                CutSpanCable(sp.Id, true, 6.0);
+                if (sp.State is not (SpanState.HangingFromA or SpanState.HangingFromB))
+                    return TextCommandResult.Error($"[atlas] VERIFY_FAIL cut->ladder state={sp.State}");
+                RemoveSpan(sp.Id);
 
                 // Clean temporary selftest bodies
                 foreach (var id in new[] { plat.Id, ch.Id, bg.Id, barge.Id }) RemoveBody(id);
 
-                string pass = $"[atlas] ATLAS_SELFTEST_PASS bodies_tested=4 joints=6/6 weld_cycle=rejected chest_nbt=6 persist=ok";
+                string pass = $"[atlas] ATLAS_SELFTEST_PASS bodies_tested=4 joints=6/6 weld_cycle=rejected chest_nbt=6 span=ok persist=ok";
                 sapi.Logger.Notification(pass);
                 return TextCommandResult.Success(pass);
             }

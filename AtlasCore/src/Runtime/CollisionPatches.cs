@@ -109,7 +109,7 @@ namespace AtlasCore.Runtime
             if (level) return;
             if (entity?.World == null || entityPos == null || newPosition == null || entityPos.Dimension != 0) return;
             var reg = AtlasGridRegistry.ForSide(entity.Api?.Side);
-            if (reg == null || reg.Bodies.IsEmpty) return;
+            if (reg == null || (reg.Bodies.IsEmpty && reg.Spans.IsEmpty)) return;
 
             var box = entity.CollisionBox;
             if (box == null) return;
@@ -221,6 +221,84 @@ namespace AtlasCore.Runtime
             // Whoever stands on land has gone ashore, and the deck takes them along no more. Whoever is in the air may only be jumping.
             else if (entity.World.Side == EnumAppSide.Server && reg.EntityCarriers.TryGetValue(entity.EntityId, out var prev) && (land > double.MinValue || entity.World.ElapsedMilliseconds - prev.LastContactMs is > 250 and var since && !Leaps(reg, entity, prev, endW, since)))
                 reg.EntityCarriers.TryRemove(entity.EntityId, out _);
+
+            // Walkable cable-and-slat spans (rope bridges, Tibetan V-bridges, suspension bridges)
+            if (!reg.Spans.IsEmpty)
+                ApplySpanCollision(reg, entity, entityPos, dtFactor, ref newPosition, stepHeight, hw, hd, bestBody != null ? newPosition.Y : land);
+        }
+
+        static void ApplySpanCollision(SideRegistry reg, Entity entity, EntityPos entityPos, float dtFactor, ref Vec3d newPosition, float stepHeight, double hw, double hd, double floorAlready)
+        {
+            if (entityPos.Motion.Y > 0.14) return;
+            double entHalf = System.Math.Max(hw, hd);
+            double stepReach = System.Math.Max(0.65, stepHeight);
+            bool wasOnSpan = reg.SpanCarriers.TryGetValue(entity.EntityId, out var prevSpan) && entity.World.ElapsedMilliseconds - prevSpan.LastContactMs < 250;
+
+            Span bestSpan = null;
+            double bestY = double.MinValue;
+            double bestU = 0, bestV = 0;
+            V3 bestSurf = default, bestNorm = new V3(0, 1, 0);
+
+            foreach (var span in reg.Spans.Values)
+            {
+                if (!span.Sim.QueryFoot(newPosition.X, entityPos.Y, newPosition.Z, entHalf, out _, out double u, out double v, out var surf, out var norm, out _, out _))
+                    continue;
+                double topY = surf.Y;
+                if (entityPos.Y + 0.12 >= topY - stepReach && newPosition.Y <= topY + 0.08 && topY > bestY)
+                {
+                    bestY = topY;
+                    bestSpan = span;
+                    bestU = u;
+                    bestV = v;
+                    bestSurf = surf;
+                    bestNorm = norm;
+                }
+            }
+
+            if (bestSpan != null && bestY >= floorAlready - 1e-3)
+            {
+                // Smooth step-up so walking onto a sagging bridge feels grounded without snapping the camera
+                newPosition.Y = wasOnSpan && prevSpan.SpanId == bestSpan.Id
+                    ? System.Math.Min(bestY, System.Math.Max(newPosition.Y, entityPos.Y + 0.12 * System.Math.Max(0.25, dtFactor)))
+                    : bestY;
+
+                // Soft handrail lateral guard when intact handrails exist (can still jump over)
+                if (bestSpan.Spec.HasHandrails && bestSpan.Sim.State == 0 && !bestSpan.Sim.SingleCable && System.Math.Abs(bestV) > 0.88 && entityPos.Y < bestY + 0.55)
+                {
+                    double clampedV = System.Math.Sign(bestV) * 0.88;
+                    if (bestSpan.Sim.SampleSurface(bestU, clampedV, out var insidePos, out _, out _))
+                    {
+                        newPosition.X = newPosition.X + (insidePos.X - newPosition.X) * 0.45;
+                        newPosition.Z = newPosition.Z + (insidePos.Z - newPosition.Z) * 0.45;
+                        bestV = clampedV;
+                    }
+                }
+
+                // Too steep (e.g. heavily tilted after one cable is cut): slide down the slope
+                if (bestNorm.Y < bestSpan.Sim.MaxSlopeCos)
+                {
+                    double slide = 6.0 * (bestSpan.Sim.MaxSlopeCos - bestNorm.Y) * dtFactor / 60.0;
+                    newPosition.X += bestNorm.X * slide;
+                    newPosition.Z += bestNorm.Z * slide;
+                }
+
+                if (entityPos.Motion.Y < 0.0) entityPos.Motion.Y = 0.0;
+                entity.OnGround = true;
+                entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
+
+                reg.SpanCarriers[entity.EntityId] = new SpanCarrierState
+                {
+                    SpanId = bestSpan.Id,
+                    U = bestU,
+                    V = bestV,
+                    LastSurfacePos = Rope.Of(bestSurf),
+                    LastContactMs = entity.World.ElapsedMilliseconds
+                };
+            }
+            else if (wasOnSpan && (floorAlready > double.MinValue || entity.World.ElapsedMilliseconds - prevSpan.LastContactMs > 250))
+            {
+                reg.SpanCarriers.TryRemove(entity.EntityId, out _);
+            }
         }
 
         /// <summary>In the air over the deck, on the way down again: a jump does not end the ride. The same rule holds for the player on their own screen.</summary>
@@ -304,7 +382,7 @@ namespace AtlasCore.Runtime
             if (level || __result || blockAccessor == null || entityBoxRel == null || pos == null) return;
             if (pos.Y < -512 || pos.Y > 4096) return;
             var reg = ResolveRegistry(blockAccessor);
-            if (reg == null || reg.Bodies.IsEmpty) return;
+            if (reg == null || (reg.Bodies.IsEmpty && reg.Spans.IsEmpty)) return;
 
             var centerW = new Vec3d(
                 pos.X + (entityBoxRel.X1 + entityBoxRel.X2) * 0.5,
@@ -320,6 +398,20 @@ namespace AtlasCore.Runtime
                 bool hit = false;
                 EachBox(body, loc.X + entityBoxRel.X1, loc.Y + entityBoxRel.Y1, loc.Z + entityBoxRel.Z1, loc.X + entityBoxRel.X2, loc.Y + entityBoxRel.Y2, loc.Z + entityBoxRel.Z2, _ => hit = true);
                 if (hit) { __result = true; return; }
+            }
+
+            if (!reg.Spans.IsEmpty)
+            {
+                double halfW = System.Math.Max(System.Math.Abs(entityBoxRel.X2 - entityBoxRel.X1), System.Math.Abs(entityBoxRel.Z2 - entityBoxRel.Z1)) * 0.5;
+                double feetY = pos.Y + entityBoxRel.Y1;
+                double headY = pos.Y + entityBoxRel.Y2;
+                foreach (var span in reg.Spans.Values)
+                {
+                    if (span.Sim.QueryFoot(centerW.X, feetY, centerW.Z, halfW, out _, out _, out _, out var surf, out _, out _, out _))
+                    {
+                        if (feetY < surf.Y - 0.01 && headY > surf.Y - Ribbon.SlatThick * 2) { __result = true; return; }
+                    }
+                }
             }
         }
 
@@ -356,7 +448,8 @@ namespace AtlasCore.Runtime
         /// <summary>Animals, items and everything else the server moves. Players' own games move the players.</summary>
         public static void ApplyEntityCarry(SideRegistry reg, IWorldAccessor world)
         {
-            if (reg == null || world == null || reg.EntityCarriers.IsEmpty) return;
+            if (reg == null || world == null) return;
+            if (!reg.EntityCarriers.IsEmpty)
             foreach (var kv in reg.EntityCarriers)
             {
                 var ent = world.GetEntityById(kv.Key);
@@ -377,6 +470,31 @@ namespace AtlasCore.Runtime
                     ent.Pos.Yaw += (float)body.LastStepDeltaYaw;
                 }
                 state.LastLocalPos = body.WorldToLocal(ent.Pos.XYZ);
+            }
+
+            if (!reg.SpanCarriers.IsEmpty)
+            foreach (var kv in reg.SpanCarriers)
+            {
+                var ent = world.GetEntityById(kv.Key);
+                if (!reg.Spans.TryGetValue(kv.Value.SpanId, out var span) || ent == null || ent.State == EnumEntityState.Despawned || span.Sim.State is 3 or 4 or 5)
+                {
+                    reg.SpanCarriers.TryRemove(kv.Key, out _);
+                    continue;
+                }
+                if (ent is EntityPlayer) continue;
+                var st = kv.Value;
+                if (span.Sim.SampleSurface(st.U, st.V, out var nowSurf, out _, out _))
+                {
+                    var nowW = Rope.Of(nowSurf);
+                    var delta = nowW - st.LastSurfacePos;
+                    if (delta.LengthSq() > 1e-10 && delta.LengthSq() < 9.0)
+                    {
+                        ent.Pos.X += delta.X;
+                        ent.Pos.Y += delta.Y;
+                        ent.Pos.Z += delta.Z;
+                    }
+                    st.LastSurfacePos = nowW;
+                }
             }
         }
 

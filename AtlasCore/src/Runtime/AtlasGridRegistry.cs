@@ -14,6 +14,15 @@ namespace AtlasCore.Runtime
         public long LastContactMs { get; set; }
     }
 
+    public sealed class SpanCarrierState
+    {
+        public Guid SpanId { get; set; }
+        public double U { get; set; }
+        public double V { get; set; }
+        public Vec3d LastSurfacePos { get; set; } = new();
+        public long LastContactMs { get; set; }
+    }
+
     /// <summary>
     /// Strict EnumAppSide-isolated storage so integrated single-player client and server threads never race.
     /// </summary>
@@ -28,9 +37,11 @@ namespace AtlasCore.Runtime
         /// <summary>Which body lies in which berth.</summary>
         internal ConcurrentDictionary<int, Guid> Berthed { get; } = new();
         public ConcurrentDictionary<long, CarrierState> EntityCarriers { get; } = new();
+        public ConcurrentDictionary<long, SpanCarrierState> SpanCarriers { get; } = new();
         internal JointSolver Joints { get; }
         internal ConcurrentDictionary<Guid, Rope> Ropes { get; } = new();
         internal ConcurrentDictionary<Guid, Cloth> Cloths { get; } = new();
+        internal ConcurrentDictionary<Guid, Span> Spans { get; } = new();
 
         public SideRegistry(EnumAppSide side)
         {
@@ -43,8 +54,9 @@ namespace AtlasCore.Runtime
             Bodies.Clear();
             Berthed.Clear();
             EntityCarriers.Clear();
+            SpanCarriers.Clear();
             Joints.Clear();
-            Ropes.Clear(); Cloths.Clear();
+            Ropes.Clear(); Cloths.Clear(); Spans.Clear();
         }
     }
 

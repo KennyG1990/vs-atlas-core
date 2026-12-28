@@ -263,12 +263,78 @@ namespace AtlasCore.Net
     }
 
     [ProtoContract]
+    public sealed class AtlasSpanShapeDto
+    {
+        [ProtoMember(1)] public string Id;
+        [ProtoMember(2)] public int State;
+        [ProtoMember(3)] public float Tension;
+        [ProtoMember(4)] public float Strain;
+        [ProtoMember(5)] public double Lx;
+        [ProtoMember(6)] public double Ly;
+        [ProtoMember(7)] public double Lz;
+        [ProtoMember(8, IsPacked = true, DataFormat = DataFormat.ZigZag)] public int[] StepsL;
+        [ProtoMember(9)] public double Rx;
+        [ProtoMember(10)] public double Ry;
+        [ProtoMember(11)] public double Rz;
+        [ProtoMember(12, IsPacked = true, DataFormat = DataFormat.ZigZag)] public int[] StepsR;
+        [ProtoMember(13)] public byte[] Planks;
+        [ProtoMember(14)] public byte[] IntactL;
+        [ProtoMember(15)] public byte[] IntactR;
+    }
+
+    [ProtoContract]
+    public sealed class AtlasSpanDto
+    {
+        [ProtoMember(1)] public string Id;
+        [ProtoMember(2)] public string Kind;
+        [ProtoMember(3)] public int Style;
+        [ProtoMember(4)] public double Width;
+        [ProtoMember(5)] public double SlatKgPerBlock;
+        [ProtoMember(6)] public double MaxSlopeCos;
+        [ProtoMember(7)] public bool HasHandrails;
+        [ProtoMember(8)] public double HandrailHeight;
+        [ProtoMember(9)] public double Length;
+        [ProtoMember(10)] public string CableKind;
+        [ProtoMember(11)] public string CableTexture;
+        [ProtoMember(12)] public double CableThickness;
+        [ProtoMember(13)] public double CableKgPerBlock;
+        [ProtoMember(14)] public double CableBreaks;
+        [ProtoMember(15)] public double CableStretch;
+        [ProtoMember(16)] public bool CableChain;
+        [ProtoMember(17)] public List<AtlasRopeEndDto> Ends;
+        [ProtoMember(18)] public double[] Towers;
+        [ProtoMember(19)] public string LeftRopeId;
+        [ProtoMember(20)] public string RightRopeId;
+        [ProtoMember(21)] public AtlasSpanShapeDto Shape;
+        [ProtoMember(22)] public string Note;
+    }
+
+    [ProtoContract]
+    public sealed class AtlasSpansPacket
+    {
+        [ProtoMember(1)] public List<AtlasSpanDto> Spans;
+        [ProtoMember(2)] public List<string> Gone;
+        [ProtoMember(3)] public List<AtlasSpanShapeDto> Shapes;
+        [ProtoMember(4)] public double Time;
+    }
+
+    /// <summary>Client tells server where on a walkable span the player stands so the server injects their real weight.</summary>
+    [ProtoContract]
+    public sealed class AtlasSpanRidePacket
+    {
+        [ProtoMember(1)] public string SpanId;
+        [ProtoMember(2)] public float U;
+        [ProtoMember(3)] public float V;
+    }
+
+    [ProtoContract]
     public sealed class AtlasFullSyncPacket
     {
         [ProtoMember(1)] public List<AtlasBodySnapshotDto> Bodies = new();
         [ProtoMember(2)] public List<AtlasJointDto> Joints = new();
         [ProtoMember(3)] public List<AtlasRopeDto> Ropes = new();
         [ProtoMember(4)] public List<AtlasClothDto> Cloths = new();
+        [ProtoMember(5)] public List<AtlasSpanDto> Spans = new();
     }
 
     [ProtoContract]
@@ -317,6 +383,8 @@ namespace AtlasCore.Net
             ch.RegisterMessageType<AtlasRopesPacket>();
             ch.RegisterMessageType<AtlasGripPacket>();
             ch.RegisterMessageType<AtlasClothsPacket>();
+            ch.RegisterMessageType<AtlasSpansPacket>();
+            ch.RegisterMessageType<AtlasSpanRidePacket>();
         }
     }
 }

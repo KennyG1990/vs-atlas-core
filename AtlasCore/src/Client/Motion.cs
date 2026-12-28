@@ -43,7 +43,7 @@ namespace AtlasCore.Client
         double now => clock.Elapsed.TotalSeconds;
         FieldInfo cameraFrom, physicsFrom;
         object camera;
-        double sendIn, sinceContact; long lastContact; bool saidAboard;
+        double sendIn, sinceContact; long lastContact; bool saidAboard, saidSpan;
 
         readonly RopeView ropes;
 
@@ -120,7 +120,20 @@ namespace AtlasCore.Client
                 (body.PrevPosition, body.PrevRotationQuat) = (body.Position, body.RotationQuat);
             }
             if (!double.IsNaN(play)) ropes.Place(play, dt, MoveSelf);
+            CarrySelfSpan(reg);
             TellServer(reg, dt);
+        }
+
+        void CarrySelfSpan(SideRegistry reg)
+        {
+            var me = capi.World.Player.Entity;
+            if (!reg.SpanCarriers.TryGetValue(me.EntityId, out var sc) || !reg.Spans.TryGetValue(sc.SpanId, out var span)) return;
+            if (capi.World.ElapsedMilliseconds - sc.LastContactMs > 250 || span.Sim.State is 3 or 4 or 5) { reg.SpanCarriers.TryRemove(me.EntityId, out _); return; }
+            if (!span.Sim.SampleSurface(sc.U, sc.V, out var nowSurf, out _, out _)) return;
+            var nowW = Rope.Of(nowSurf);
+            var delta = nowW - sc.LastSurfacePos;
+            sc.LastSurfacePos = nowW;
+            if (delta.LengthSq() > 1e-10 && delta.LengthSq() < 4.0) MoveSelf(me.Pos.XYZ + delta);
         }
 
         /// <summary>Puts this player exactly there, in all three places at once.</summary>
@@ -231,11 +244,24 @@ namespace AtlasCore.Client
             {
                 if (saidAboard) net.SendPacket(new AtlasAboardPacket());
                 saidAboard = false;
-                return;
             }
-            saidAboard = true;
-            var l = body.WorldToLocal(me.Pos.XYZ);
-            net.SendPacket(new AtlasAboardPacket { BodyId = body.Id.ToString("N"), X = (float)l.X, Y = (float)l.Y, Z = (float)l.Z });
+            else
+            {
+                saidAboard = true;
+                var l = body.WorldToLocal(me.Pos.XYZ);
+                net.SendPacket(new AtlasAboardPacket { BodyId = body.Id.ToString("N"), X = (float)l.X, Y = (float)l.Y, Z = (float)l.Z });
+            }
+
+            if (!reg.SpanCarriers.TryGetValue(me.EntityId, out var sc) || !reg.Spans.ContainsKey(sc.SpanId) || capi.World.ElapsedMilliseconds - sc.LastContactMs > 250)
+            {
+                if (saidSpan) net.SendPacket(new AtlasSpanRidePacket());
+                saidSpan = false;
+            }
+            else
+            {
+                saidSpan = true;
+                net.SendPacket(new AtlasSpanRidePacket { SpanId = sc.SpanId.ToString("N"), U = (float)sc.U, V = (float)sc.V });
+            }
         }
 
         // ------------------------------------------------------------ after the game has placed everyone else
