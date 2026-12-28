@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using AtlasCore.Api;
 using AtlasCore.Net;
 using AtlasCore.Physics;
@@ -19,6 +20,9 @@ namespace AtlasCore.Runtime
         readonly BlockPos at = new(0), beside = new(0);
         readonly List<string> gone = new();
         readonly Dictionary<long, (Guid Rope, AtlasGripPacket Grip, long Ms)> grips = new();
+        readonly System.Func<V3, V3> windFn;
+        readonly System.Action<V3, V3, List<RopeWall>> solidsFn;
+        readonly System.Func<V3, bool> waterFn;
         public event Action<IRope, IRope> Broke;
         public event Action<IRope, bool> CameOff;
         public event Action<AtlasRopesPacket> News;
@@ -26,7 +30,13 @@ namespace AtlasCore.Runtime
         internal System.Action<Guid, Guid> SpanRopeRemoved;
         internal System.Action<Guid, double> SpanSetLength;
 
-        public RopeYard(ICoreServerAPI sapi, SideRegistry reg) => (this.sapi, this.reg) = (sapi, reg);
+        public RopeYard(ICoreServerAPI sapi, SideRegistry reg)
+        {
+            (this.sapi, this.reg) = (sapi, reg);
+            windFn = Wind;
+            solidsFn = Solids;
+            waterFn = Water;
+        }
 
         // ------------------------------------------------------------ made, tied, cut
 
@@ -58,6 +68,8 @@ namespace AtlasCore.Runtime
                 gone.Add(id.ToString("N"));
                 Rouse(r);
                 TouchCloth(r.A); TouchCloth(r.B);
+                if (r.A.Tie == RopeTie.Entity) ClearEntityTetherIfUnused(r.A.EntityId);
+                if (r.B.Tie == RopeTie.Entity) ClearEntityTetherIfUnused(r.B.EntityId);
                 foreach (var child in reg.Ropes.Values)
                 {
                     if (child.A.Tie == RopeTie.Hook && child.A.HookRopeId == id) Tie(child.Id, false, RopeEnd.Loose());
@@ -72,7 +84,8 @@ namespace AtlasCore.Runtime
             if (!reg.Ropes.TryGetValue(id, out var r)) return;
             Rouse(r);
             var prev = endB ? r.B : r.A;
-            if (endB) (r.B, r.HandKnownB) = (to ?? RopeEnd.Loose(), false); else (r.A, r.HandKnownA) = (to ?? RopeEnd.Loose(), false);
+            if (endB) (r.B, r.HandKnownB, r.OverPullB) = (to ?? RopeEnd.Loose(), false, 0); else (r.A, r.HandKnownA, r.OverPullA) = (to ?? RopeEnd.Loose(), false, 0);
+            if (prev.Tie == RopeTie.Entity) ClearEntityTetherIfUnused(prev.EntityId);
             TouchCloth(prev); TouchCloth(r.A); TouchCloth(r.B);
             if (r.A.Tie is RopeTie.Loose or RopeTie.Hand || r.B.Tie is RopeTie.Loose or RopeTie.Hand) r.Limp();
             Stir(r);
@@ -97,7 +110,7 @@ namespace AtlasCore.Runtime
         {
             if (!reg.Ropes.TryGetValue(id, out var r)) return;
             var v = (V3[])r.Line.V.Clone(); var p = (V3[])r.Line.P.Clone(); System.Array.Reverse(p); System.Array.Reverse(v);
-            r.Line.Lay(p); r.Line.V = v; (r.A, r.B) = (r.B, r.A); (r.HandKnownA, r.HandKnownB) = (false, false);
+            r.Line.Lay(p); r.Line.V = v; (r.A, r.B) = (r.B, r.A); (r.HandKnownA, r.HandKnownB) = (false, false); (r.OverPullA, r.OverPullB) = (r.OverPullB, r.OverPullA);
             if (!string.IsNullOrEmpty(r.Note))
             {
                 var parts = r.Note.Split(';');
@@ -149,8 +162,35 @@ namespace AtlasCore.Runtime
             RopeTie.Hand when sapi.World.GetEntityById(e.EntityId) is { } who => Hand(who),
             RopeTie.Cloth when reg.Cloths.TryGetValue(e.ClothId, out var c) => c.Net.P[Cloth.Corner(c.Net, System.Math.Clamp(e.Corner, 0, 3))],
             RopeTie.Hook when reg.Ropes.TryGetValue(e.HookRopeId, out var pr) => e.HookEndB ? pr.Line.P[^1] : pr.Line.P[0],
+            RopeTie.Entity when sapi.World.GetEntityById(e.EntityId) is { Alive: true } te => EntityPoint(te, e.At),
             _ => null
         };
+
+        /// <summary>World point of a yaw-rotated local offset on a living entity (shared by server RopeYard and client RopeView).</summary>
+        public static V3 EntityPoint(Entity e, Vec3d localOffset)
+        {
+            var p = Berths.Real(e);
+            if (localOffset == null) return new V3(p.X, p.Y + 0.8, p.Z);
+            double s = System.Math.Sin(p.Yaw), c = System.Math.Cos(p.Yaw);
+            return new V3(p.X + s * localOffset.Z - c * localOffset.X, p.Y + localOffset.Y, p.Z + c * localOffset.Z + s * localOffset.X);
+        }
+
+        /// <summary>Zero-DLL entity mass lookup: atlasMassKg -> aetherMassKg -> Properties.Weight -> bounding-box density estimate.</summary>
+        public static double EntityMass(Entity e)
+        {
+            if (e == null) return 80.0;
+            var wa = e.WatchedAttributes;
+            double m = wa?.GetAttribute("atlasMassKg") is Vintagestory.API.Datastructures.DoubleAttribute dm ? dm.value : 0;
+            if (!double.IsFinite(m) || m <= 0) m = wa?.GetAttribute("aetherMassKg") is Vintagestory.API.Datastructures.DoubleAttribute am ? am.value : 0;
+            if (!double.IsFinite(m) || m <= 0) m = e.Properties?.Weight ?? 0;
+            if (!double.IsFinite(m) || m <= 0)
+            {
+                var cb = e.CollisionBox;
+                double vol = cb == null ? 0.5 : System.Math.Max(0.05, cb.XSize * cb.YSize * cb.ZSize);
+                m = vol * 280.0;
+            }
+            return System.Math.Clamp(m, 5.0, 200000.0);
+        }
 
         /// <summary>True when one end is tied to a living cloth and the other is tied to a living load, post, or hand; ClothYard owns the coupled solve.</summary>
         internal bool IsClothTether(Rope r)
@@ -242,6 +282,13 @@ namespace AtlasCore.Runtime
         // ------------------------------------------------------------ one physics step
 
         readonly Dictionary<Guid, (RopeWeight W, SubGridBody B)> weights = new();
+        readonly Dictionary<long, (RopeWeight W, Entity E, V3 StartVel, double MassKg)> entityWeights = new();
+        readonly Dictionary<long, (Entity E, V3 DvSum, double MassKg)> tickEntityTethers = new();
+        readonly Dictionary<long, (Entity E, Vintagestory.API.Datastructures.DoubleAttribute Fx, Vintagestory.API.Datastructures.DoubleAttribute Fy, Vintagestory.API.Datastructures.DoubleAttribute Fz, Vintagestory.API.Datastructures.DoubleAttribute N)> entityAttrCache = new();
+        double tickEntityDt;
+        readonly List<RopeWeight> entityWeightPool = new();
+        readonly List<RopeHold> entityHoldPool = new();
+        HashSet<long> prevTetheredEntities = new(), curTetheredEntities = new();
         readonly List<Rope> workBuf = new();
         readonly Dictionary<Guid, RopeHull> hullsBuf = new();
         readonly Dictionary<RopeWeight, RopeWeight> rootBuf = new();
@@ -253,20 +300,95 @@ namespace AtlasCore.Runtime
         readonly Dictionary<(Guid Parent, bool EndB), (Rope Parent, RopeWeight W, RopeHold Hold, V3 Start)> hookNodesBuf = new();
         readonly HashSet<Guid> workSetBuf = new();
 
+        static Vintagestory.API.Datastructures.DoubleAttribute EnsureDoubleAttr(Vintagestory.API.Datastructures.SyncedTreeAttribute wa, string key)
+        {
+            if (wa.GetAttribute(key) is Vintagestory.API.Datastructures.DoubleAttribute da) return da;
+            wa.SetDouble(key, 0);
+            return wa.GetAttribute(key) as Vintagestory.API.Datastructures.DoubleAttribute;
+        }
+
+        void WriteTetherForce(long eid, Entity e, double fx, double fy, double fz, double mag)
+        {
+            var wa = e?.WatchedAttributes;
+            if (wa == null) return;
+            if (!entityAttrCache.TryGetValue(eid, out var c) || !ReferenceEquals(c.E, e))
+            {
+                if (mag <= 1.0 && wa.GetAttribute("atlasTetherN") is not Vintagestory.API.Datastructures.DoubleAttribute { value: not 0 }) return;
+                c = (e, EnsureDoubleAttr(wa, "atlasTetherFx"), EnsureDoubleAttr(wa, "atlasTetherFy"), EnsureDoubleAttr(wa, "atlasTetherFz"), EnsureDoubleAttr(wa, "atlasTetherN"));
+                if (c.Fx == null || c.Fy == null || c.Fz == null || c.N == null) return;
+                entityAttrCache[eid] = c;
+            }
+            double prev = c.N.value;
+            if (mag <= 1.0 && prev == 0) return;
+            if (mag <= 1.0) { fx = fy = fz = mag = 0; }
+            c.Fx.value = fx;
+            c.Fy.value = fy;
+            c.Fz.value = fz;
+            c.N.value = mag;
+            if ((prev == 0 && mag >= 10.0) || (prev >= 10.0 && mag == 0)) wa.MarkPathDirty("atlasTetherN");
+        }
+
+        void ClearEntityTetherIfUnused(long entityId)
+        {
+            if (entityId == 0) return;
+            foreach (var kv in reg.Ropes)
+            {
+                var other = kv.Value;
+                if ((other.A.Tie == RopeTie.Entity && other.A.EntityId == entityId) || (other.B.Tie == RopeTie.Entity && other.B.EntityId == entityId))
+                    return;
+            }
+            tickEntityTethers.Remove(entityId);
+            if (sapi.World.GetEntityById(entityId) is { } ent)
+                WriteTetherForce(entityId, ent, 0, 0, 0, 0);
+            entityAttrCache.Remove(entityId);
+        }
+
+        /// <summary>Publishes tick-averaged tether forces (Newtons) once per server tick after all physics substeps so custom flight/swim solvers never see substep-2 zeroing flicker.</summary>
+        public void FlushEntityTethers()
+        {
+            if (tickEntityTethers.Count == 0 && prevTetheredEntities.Count == 0) { tickEntityDt = 0; return; }
+            curTetheredEntities.Clear();
+            double totalDt = tickEntityDt;
+            tickEntityDt = 0;
+            foreach (var (eid, acc) in tickEntityTethers)
+            {
+                curTetheredEntities.Add(eid);
+                V3 forceN = totalDt > 1e-6 ? acc.DvSum * (acc.MassKg / totalDt) : default;
+                WriteTetherForce(eid, acc.E, forceN.X, forceN.Y, forceN.Z, forceN.Length);
+            }
+            tickEntityTethers.Clear();
+            if (prevTetheredEntities.Count > 0)
+            {
+                foreach (long eid in prevTetheredEntities)
+                {
+                    if (curTetheredEntities.Contains(eid)) continue;
+                    if (sapi.World.GetEntityById(eid) is { } ent)
+                        WriteTetherForce(eid, ent, 0, 0, 0, 0);
+                    entityAttrCache.Remove(eid);
+                }
+            }
+            (prevTetheredEntities, curTetheredEntities) = (curTetheredEntities, prevTetheredEntities);
+            curTetheredEntities.Clear();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Step(double dt)
         {
-            foreach (var b in reg.Bodies.Values) b.Slung = false;
+            if (!reg.Bodies.IsEmpty) foreach (var kv in reg.Bodies) kv.Value.Slung = false;
+            tickEntityDt += dt;
             if (reg.Ropes.IsEmpty) return;
             weights.Clear();
+            entityWeights.Clear();
             workBuf.Clear();
             workSetBuf.Clear();
             hookKidsBuf.Clear();
             hookNodesBuf.Clear();
-            int usedHookLists = 0, usedHookWeights = 0;
+            int usedHookLists = 0, usedHookWeights = 0, usedEntityWeights = 0, usedEntityHolds = 0;
 
             // Collect active hook junctions (child sling ropes clipped to a free end of a parent hoist rope) and mark slung bodies.
-            foreach (var r in reg.Ropes.Values)
+            foreach (var kv in reg.Ropes)
             {
+                var r = kv.Value;
                 if (r.SpanId != null) continue;
                 if (r.A.Tie == RopeTie.Body && r.B.Tie != RopeTie.Loose && reg.Bodies.TryGetValue(r.A.BodyId, out var bA) &&
                     (r.Line.P[1].Y > r.Line.P[0].Y + 0.01 || r.Line.P[^1].Y > r.Line.P[0].Y + 0.15) &&
@@ -298,8 +420,9 @@ namespace AtlasCore.Runtime
                 }
             }
 
-            foreach (var r in reg.Ropes.Values)
+            foreach (var kv in reg.Ropes)
             {
+                var r = kv.Value;
                 if (r.SpanId != null) continue;          // driven directly by SpanYard in lockstep
                 Check(r, dt);
                 Hands(r, dt);
@@ -432,7 +555,7 @@ namespace AtlasCore.Runtime
             for (int gi = 0; gi < usedGroups; gi++)
             {
                 var g = groupPool[gi];
-                RopeLine.Step(g.Lines, g.Weights, dt, Wind, Solids, Water);
+                RopeLine.Step(g.Lines, g.Weights, dt, windFn, solidsFn, waterFn);
             }
             foreach (var (key, node) in hookNodesBuf)
             {
@@ -461,6 +584,24 @@ namespace AtlasCore.Runtime
                 b.LinearVelocity = Rope.Of(w.V); b.AngularVelocity = Rope.Of(w.W);
                 b.AccumulatedForce.Set(0, 0, 0); b.AccumulatedTorque.Set(0, 0, 0);
             }
+            foreach (var (eid, ew) in entityWeights)
+            {
+                if (!ew.W.V.Sound) continue;
+                V3 dv = ew.W.V - ew.StartVel;
+                if (!dv.Sound) continue;
+                double dvLen = dv.Length;
+                // Anti-Clang delta-v clamp (<= 25 b/s per step) so extreme ship-to-mob mass ratios never launch or NaN entities.
+                if (dvLen > 25.0) dv *= 25.0 / dvLen;
+                if (dvLen > 1e-4)
+                {
+                    ew.E.ServerPos.Motion.Add(dv.X / 60.0, dv.Y / 60.0, dv.Z / 60.0);
+                    ew.E.Pos.Motion.Set(ew.E.ServerPos.Motion);
+                }
+                if (tickEntityTethers.TryGetValue(eid, out var acc))
+                    tickEntityTethers[eid] = (ew.E, acc.DvSum + dv, ew.MassKg);
+                else
+                    tickEntityTethers[eid] = (ew.E, dv, ew.MassKg);
+            }
             for (int wi = 0; wi < workBuf.Count; wi++) Break(workBuf[wi], dt);
 
             RopeHold Hold(RopeEnd e, V3 hand, bool known)
@@ -470,10 +611,41 @@ namespace AtlasCore.Runtime
                     var w = Weight(b, dt); var p = Rope.Of(b.LocalToWorld(e.At));
                     return new RopeHold { On = w, From = p, Arm = p - Rope.Of(b.Hub) };
                 }
+                if (e.Tie == RopeTie.Entity && sapi.World.GetEntityById(e.EntityId) is { Alive: true } te)
+                {
+                    var w = EntityWeight(te, ref usedEntityWeights);
+                    var p = EntityPoint(te, e.At);
+                    if (usedEntityHolds == entityHoldPool.Count) entityHoldPool.Add(new RopeHold());
+                    var h = entityHoldPool[usedEntityHolds++];
+                    h.On = w; h.From = p; h.Arm = default; h.Speed = default;
+                    return h;
+                }
                 if (e.Tie == RopeTie.Hook) return null; // bound via shared hookHold above
                 if (Knot(e) is not { } at) return null;
                 return new RopeHold { From = at, Speed = e.Tie == RopeTie.Hand && known ? hand : new V3() };
             }
+        }
+
+        RopeWeight EntityWeight(Entity te, ref int used)
+        {
+            if (entityWeights.TryGetValue(te.EntityId, out var known)) return known.W;
+            if (used == entityWeightPool.Count) entityWeightPool.Add(new RopeWeight { Moves = true });
+            var w = entityWeightPool[used++];
+            double mass = EntityMass(te);
+            V3 vel = Rope.Of(te.ServerPos.Motion) * 60.0;
+            if (!vel.Sound || vel.Length > 80.0) vel = default;
+            w.Give = 1.0 / mass;
+            w.Moves = true;
+            w.IsJunction = false;
+            w.V = vel;
+            w.W = default;
+            w.Went = default;
+            w.Turned = default;
+            w.PushV = default;
+            w.PushW = default;
+            System.Array.Clear(w.Turn);
+            entityWeights[te.EntityId] = (w, te, vel, mass);
+            return w;
         }
 
         RopeWeight Weight(SubGridBody b, double dt)
@@ -503,16 +675,17 @@ namespace AtlasCore.Runtime
             bool Moved(RopeEnd e, V3 was) => e.Tie != RopeTie.Loose && Knot(e) is { } now && (now - was).Length > .01;
             // What hangs on it only stays up as long as it is reckoned with.
             bool Hangs(RopeEnd e) => e.Tie == RopeTie.Body && reg.Bodies.TryGetValue(e.BodyId, out var b) && !b.IsSleeping
-                || e.Tie == RopeTie.Hook && reg.Ropes.TryGetValue(e.HookRopeId, out var pr) && !pr.Line.Asleep;
+                || e.Tie == RopeTie.Hook && reg.Ropes.TryGetValue(e.HookRopeId, out var pr) && !pr.Line.Asleep
+                || e.Tie == RopeTie.Entity && sapi.World.GetEntityById(e.EntityId) is { Alive: true } te && te.ServerPos.Motion.LengthSq() > 1e-6;
             return Hangs(r.A) || Hangs(r.B) || Moved(r.A, r.Line.P[0]) || Moved(r.B, r.Line.P[^1]) || Met(r);
         }
 
-        /// <summary>Only unloaded free-hanging or loose ropes without a drum, hook junction, or hull drape may switch to coarse pieces at range.</summary>
+        /// <summary>Only unloaded free-hanging or loose ropes without a drum, hook junction, entity tether, or hull drape may switch to coarse pieces at range.</summary>
         bool CanCoarsen(Rope r) =>
             !r.Spec.Straight &&
             r.Line.Drum == null &&
             r.Climbers.Count == 0 &&
-            r.A.Tie is not (RopeTie.Hand or RopeTie.Hook) && r.B.Tie is not (RopeTie.Hand or RopeTie.Hook) &&
+            r.A.Tie is not (RopeTie.Hand or RopeTie.Hook or RopeTie.Entity) && r.B.Tie is not (RopeTie.Hand or RopeTie.Hook or RopeTie.Entity) &&
             !hookKidsBuf.ContainsKey((r.Id, false)) && !hookKidsBuf.ContainsKey((r.Id, true)) &&
             (r.A.Tie == RopeTie.Loose || r.B.Tie == RopeTie.Loose) &&
             r.Line.Hulls.Count == 0;
@@ -633,6 +806,7 @@ namespace AtlasCore.Runtime
                     return sapi.World.BlockAccessor.GetBlock(e.Cell, BlockLayersAccess.Solid) is { Id: not 0 };
                 case RopeTie.Body: return reg.Bodies.TryGetValue(e.BodyId, out var b) && (e.Cell == null || b.GetBlockCode(e.Cell.X, e.Cell.Y, e.Cell.Z) != null);
                 case RopeTie.Hand: return sapi.World.GetEntityById(e.EntityId) is { Alive: true };
+                case RopeTie.Entity: return sapi.World.GetEntityById(e.EntityId) is { Alive: true };
                 case RopeTie.Cloth: return reg.Cloths.ContainsKey(e.ClothId) && e.Corner is >= 0 and <= 3;
                 case RopeTie.Hook: return reg.Ropes.TryGetValue(e.HookRopeId, out var pr) && (e.HookEndB ? pr.B.Tie : pr.A.Tie) == RopeTie.Loose;
                 default: return true;
@@ -640,10 +814,26 @@ namespace AtlasCore.Runtime
         }
 
         const double Stump = .6;
+        bool CheckPullOut(Rope r, bool endB, double dt)
+        {
+            var e = endB ? r.B : r.A;
+            ref double timer = ref (endB ? ref r.OverPullB : ref r.OverPullA);
+            if (e.Tie != RopeTie.Entity || e.PullOutNewtons <= 0) { timer = 0; return false; }
+            double tEnd = r.Line.Load.Length > 0 ? System.Math.Max(endB ? r.Line.Load[^1] : r.Line.Load[0], r.Line.Tension) : r.Line.Tension;
+            timer = tEnd > e.PullOutNewtons ? timer + dt : 0;
+            if (timer < .1 && tEnd < e.PullOutNewtons * 1.6) return false;
+            timer = 0; r.Torn = .25;
+            Tie(r.Id, endB, RopeEnd.Loose());
+            CameOff?.Invoke(r, endB);
+            return true;
+        }
+
         void Break(Rope r, double dt)
         {
             // What has just torn has nothing left that could tear it: it needs a moment to come to rest.
-            if (r.Torn > 0) { r.Torn -= dt; r.Over = 0; return; }
+            if (r.Torn > 0) { r.Torn -= dt; r.Over = r.OverPullA = r.OverPullB = 0; return; }
+            // Check entity harpoon pull-out threshold before snapping the line itself.
+            if (CheckPullOut(r, false, dt) || CheckPullOut(r, true, dt)) return;
             // A short jerk only makes it groan. A tenth of a second over its strength is the end.
             r.Over = r.Line.Tension > r.Spec.Breaks ? r.Over + dt : 0;
             if (r.Over < .1 && r.Line.Tension < r.Spec.Breaks * 1.6) return;
@@ -679,7 +869,7 @@ namespace AtlasCore.Runtime
             Rouse(r); var second = new Rope(Rope.Same(r.Spec), other.Length, other.Length + spare, other.P) { B = r.B };
             // A snapped shroud stump on the load side is no longer an intact parachute shroud.
             if (second.B.Tie == RopeTie.Cloth && r.Note.StartsWith("chute:")) r.Note = "";
-            second.Line.V = other.V; (second.Line.Drum, r.Line.Drum) = (r.Line.Drum, null); if (second.Line.Drum != null) second.Line.Drum.Most = second.Full; r.B = RopeEnd.Loose(); r.Limp(); r.Full = r.Length; r.Over = 0; r.Torn = second.Torn = .5; Stir(r);
+            second.Line.V = other.V; (second.Line.Drum, r.Line.Drum) = (r.Line.Drum, null); if (second.Line.Drum != null) second.Line.Drum.Most = second.Full; r.B = RopeEnd.Loose(); second.OverPullB = r.OverPullB; r.OverPullB = 0; r.Limp(); r.Full = r.Length; r.Over = 0; r.Torn = second.Torn = .5; Stir(r);
             reg.Ropes[second.Id] = second;
             // Child sling ropes clipped to end B of a cut parent follow end B onto the new lower piece.
             foreach (var child in reg.Ropes.Values)
@@ -699,8 +889,9 @@ namespace AtlasCore.Runtime
 
         bool Water(V3 p)
         {
-            if (Land != null && !Land.Any(p, p, true)) return false;
-            at.Set((int)System.Math.Floor(p.X), (int)System.Math.Floor(p.Y), (int)System.Math.Floor(p.Z));
+            int ix = (int)System.Math.Floor(p.X), iy = (int)System.Math.Floor(p.Y), iz = (int)System.Math.Floor(p.Z);
+            if (Land != null && !Land.Wet(ix, iy, iz)) return false;
+            at.Set(ix, iy, iz);
             var b = sapi.World.BlockAccessor.GetBlock(at, BlockLayersAccess.Fluid);
             return b != null && b.Id != 0 && b.IsLiquid() && !CollisionPatches.Dry(reg, p.X, p.Y, p.Z);
         }
@@ -738,11 +929,13 @@ namespace AtlasCore.Runtime
         static int Side(BlockFacing f) => f == BlockFacing.WEST ? 0 : f == BlockFacing.EAST ? 1 : f == BlockFacing.DOWN ? 2 : f == BlockFacing.UP ? 3 : f == BlockFacing.NORTH ? 4 : 5;
 
         /// <summary>The ships and balloons that a rope can touch during this step. They lie at any angle, so each is asked in its own directions.</summary>
-        List<RopeHull> Near(RopeLine l, Dictionary<Guid, RopeHull> known, double dt)
+        IReadOnlyList<RopeHull> Near(RopeLine l, Dictionary<Guid, RopeHull> known, double dt)
         {
+            if (reg.Bodies.IsEmpty) return System.Array.Empty<RopeHull>();
             var near = new List<RopeHull>();
-            foreach (var b in reg.Bodies.Values)
+            foreach (var kv in reg.Bodies)
             {
+                var b = kv.Value;
                 double reach = b.BoundingRadius + 1; bool any = false; var middle = Rope.Of(b.Position);
                 for (int i = 0; i < l.P.Length && !any; i++) { var off = l.P[i] - middle; any = off.Dot(off) < reach * reach; }
                 if (!any || b.BlockCount == 0) continue;

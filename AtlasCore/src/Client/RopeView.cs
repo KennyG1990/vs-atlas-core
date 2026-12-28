@@ -99,6 +99,7 @@ namespace AtlasCore.Client
             RopeTie.Hand when capi.World.GetEntityById(e.EntityId) is { } who => RopeYard.Hand(who),
             RopeTie.Cloth when Reg.Cloths.TryGetValue(e.ClothId, out var c) && c.Seen is { } seen => seen.P[Cloth.Corner(seen, System.Math.Clamp(e.Corner, 0, 3))],
             RopeTie.Hook when Reg.Ropes.TryGetValue(e.HookRopeId, out var pr) => e.HookEndB ? pr.Line.P[^1] : pr.Line.P[0],
+            RopeTie.Entity when capi.World.GetEntityById(e.EntityId) is { Alive: true } te => RopeYard.EntityPoint(te, e.At),
             _ => null
         };
 
@@ -170,6 +171,7 @@ namespace AtlasCore.Client
 
         const double Grip = 1.1, Arms = .36;
         public Rope Held { get; private set; }
+        RopeTraverse traverseMode = RopeTraverse.Climb;
         double along, speed; V3 side, pulled; float tellIn; bool jumpWas;
 
         bool Fits(V3 at) => !feel.IsColliding(capi.World.BlockAccessor, capi.World.Player.Entity.CollisionBox, new Vec3d(at.X, at.Y, at.Z), false);
@@ -217,7 +219,7 @@ namespace AtlasCore.Client
 
         V3 Back() { double y = capi.Input.MouseYaw; return new V3(-System.Math.Sin(y) * Arms, 0, -System.Math.Cos(y) * Arms); }
 
-        public bool Grab(Guid id, double at)
+        public bool Grab(Guid id, double at, RopeTraverse mode = RopeTraverse.Climb)
         {
             var me = capi.World.Player?.Entity;
             if (me == null || !me.Alive || me.MountedOn != null || !Reg.Ropes.TryGetValue(id, out var r) || r.Spec.Grip == RopeGrip.None || r.Spec.Straight) return false;
@@ -227,8 +229,9 @@ namespace AtlasCore.Client
                 foreach (double s in new[] { at + off, at - off })
                 {
                     if (s < .1 || s > r.Length - .1 || Room(s, Back()) is not { } d) continue;
-                    (along, side, speed) = (s, d, 0);
-                    pulled = Rope.Of(me.Pos.XYZ) - (r.Line.PointAt(s) - new V3(0, Grip, 0) + d);
+                    (along, side, speed, traverseMode) = (s, d, 0, mode);
+                    (lastAt, swing) = (r.Line.PointAt(s), default);
+                    pulled = Rope.Of(me.Pos.XYZ) - (lastAt - new V3(0, Grip, 0) + d);
                     if (pulled.Length > 6) continue;
                     RopeHands.Client[me.EntityId] = 1; Reg.EntityCarriers.TryRemove(me.EntityId, out _);
                     (tellIn, jumpWas) = (0, true);
@@ -238,18 +241,57 @@ namespace AtlasCore.Client
             return false;
         }
 
+        /// <summary>Computes release velocity in blocks/sec from pure rope motion (<paramref name="ropeSwing"/>) plus zipline tangent velocity without double-counting.</summary>
+        internal static V3 ReleaseVelocity(V3 ropeSwing, V3 tangent, double curSpeed, RopeTraverse mode)
+        {
+            V3 totalV = ropeSwing.Sound ? ropeSwing : default;
+            if (mode != RopeTraverse.Climb && double.IsFinite(curSpeed))
+            {
+                double tl = tangent.Length;
+                if (tl > 1e-5 && tangent.Sound) totalV += tangent * (curSpeed / tl);
+            }
+            double tvLen = totalV.Length;
+            if (tvLen > 22.0) totalV *= 22.0 / tvLen;
+            return totalV;
+        }
+
         public void LetGo(bool push)
         {
             if (Held == null) return;
-            var me = capi.World.Player?.Entity; var r = Held; Held = null;
+            var me = capi.World.Player?.Entity; var r = Held; var mode = traverseMode; double curSpeed = speed, curAlong = along;
+            Held = null; traverseMode = RopeTraverse.Climb;
             net.SendPacket(new AtlasGripPacket());
             if (me == null) return;
             RopeHands.Client.TryRemove(me.EntityId, out _);
             me.Controls.IsClimbing = false;
             me.PositionBeforeFalling.Set(me.Pos.X, me.Pos.Y, me.Pos.Z);
-            var v = swing * (1 / 60.0);
+            V3 tan = r.Line.PointAt(System.Math.Min(r.Length, curAlong + .5)) - r.Line.PointAt(System.Math.Max(0, curAlong - .5));
+            V3 totalV = ReleaseVelocity(swing, tan, curSpeed, mode);
+            var v = totalV * (1 / 60.0);
             if (push) { double y = capi.Input.MouseYaw; v += new V3(System.Math.Sin(y) * .06, .09, System.Math.Cos(y) * .06); }
             me.Pos.Motion.Set(v.X, v.Y, v.Z);
+        }
+
+        /// <summary>Deterministic zipline tangent acceleration (gravity along slope, rolling friction, level-line pulley kick, and brake).</summary>
+        internal static double StepZiplineSpeed(double curSpeed, double slopeSinY, double dt, RopeTraverse mode, bool forward, bool backward, bool brake, double lookSign)
+        {
+            bool fast = mode == RopeTraverse.FastZipline;
+            double mu = fast ? 0.012 : 0.030;
+            double maxSpd = fast ? 18.0 : 14.0;
+            double kickSpd = fast ? 5.5 : 4.2;
+            double cosSlope = System.Math.Sqrt(System.Math.Max(0, 1.0 - slopeSinY * slopeSinY));
+            double aGrav = -Air.Gravity * slopeSinY;
+            double aFric = mu * Air.Gravity * cosSlope;
+            double v = curSpeed + aGrav * dt;
+            if (forward && !brake)
+            {
+                double kickDir = lookSign >= 0 ? 1.0 : -1.0;
+                if (v * kickDir < kickSpd) v += kickDir * System.Math.Min(3.8 * dt, kickSpd - v * kickDir);
+            }
+            double drag = (brake || backward ? 16.0 : aFric) * dt;
+            if (System.Math.Abs(v) <= drag) v = 0;
+            else v -= System.Math.Sign(v) * drag;
+            return System.Math.Clamp(v, -maxSpd, maxSpd);
         }
 
         V3 swing, lastAt;
@@ -263,20 +305,48 @@ namespace AtlasCore.Client
             if (c.Jump && !jumpWas) { LetGo(true); return; }
             jumpWas = c.Jump;
             double len = r.Length; along = System.Math.Clamp(along, .05, System.Math.Max(.05, len - .05));
+            // Measure pure rope motion at the previous arc coordinate (excluding along progression so LetGo never double-counts zipline speed).
+            V3 ropeAtPrev = r.Line.PointAt(along);
+            if (dt > 0)
+            {
+                swing += ((ropeAtPrev - lastAt) * (1 / dt) - swing) * System.Math.Min(1, dt * 8);
+                if (!swing.Sound || swing.Length > 25) swing = new V3();
+            }
             // Which way is up? Judged over an arm's length each way, because behind its knot a rope makes a hump before it hangs down over the edge.
             // Where it hangs level, forwards is where the climber looks.
             V3 d = r.Line.PointAt(System.Math.Min(len, along + 1.5)) - r.Line.PointAt(System.Math.Max(0, along - 1.5)); d *= 1 / System.Math.Max(1e-6, d.Length);
             var look = Back() * (-1 / Arms); double up = System.Math.Abs(d.Y) > .35 ? System.Math.Sign(d.Y) : d.Dot(look) >= 0 ? 1 : -1;
-            bool ladder = r.Spec.Grip == RopeGrip.Ladder;
-            double want = c.Sneak ? -up * (ladder ? 3 : 4.5) : ((c.Forward ? 1 : 0) - (c.Backward ? 1 : 0)) * up * (ladder ? 2.2 : c.Backward ? 1.8 : 1.3);
-            speed += System.Math.Clamp(want - speed, -dt * 12, dt * 12);
+            bool zip = traverseMode != RopeTraverse.Climb;
+            double want = 0;
+            if (zip)
+            {
+                speed = StepZiplineSpeed(speed, d.Y, dt, traverseMode, c.Forward, c.Backward, c.Sneak, d.Dot(look) >= 0 ? 1 : -1);
+                want = speed;
+            }
+            else
+            {
+                bool ladder = r.Spec.Grip == RopeGrip.Ladder;
+                want = c.Sneak ? -up * (ladder ? 3 : 4.5) : ((c.Forward ? 1 : 0) - (c.Backward ? 1 : 0)) * up * (ladder ? 2.2 : c.Backward ? 1.8 : 1.3);
+                speed += System.Math.Clamp(want - speed, -dt * 12, dt * 12);
+            }
             double next = System.Math.Clamp(along + speed * dt, .05, len - .05);
             bool rising = speed * up > 0;
+            // Zipline arrival at an anchor end: board Body/World cleanly, or vault with full momentum off a moving Entity tether!
+            if (zip && ((next <= .12 && speed < -0.2) || (next >= len - .12 && speed > 0.2)))
+            {
+                bool atA = next <= .12;
+                var endE = atA ? r.A : r.B;
+                if (endE.Tie is RopeTie.Body or RopeTie.World && StepOff(moveSelf, atA)) return;
+                if (endE.Tie == RopeTie.Entity) { LetGo(true); return; }
+                speed = 0;
+            }
             // The last of the rope, and ground to stand on: that was it.
             if (speed != 0 && !rising && (next < .06 || next > len - .06) && Fits(r.Line.PointAt(next) - new V3(0, Grip, 0) + side) && !Fits(r.Line.PointAt(next) - new V3(0, Grip + .6, 0) + side)) { LetGo(false); return; }
             if (Room(next, Back()) is { } room) (along, side) = (next, room);
             else
             {
+                // Ziplining into a ship hull or cliff face near an anchor end boards the deck/ledge instead of stalling short.
+                if (zip && speed != 0 && StepOff(moveSelf, speed < 0)) return;
                 // At the top it is off the rope and onto the deck, if there is a deck.
                 if (rising && c.Forward && StepOff(moveSelf, want < 0)) return;
                 // A rail or a ledge in the way: the climber pushes off with the feet and goes round it, as long as the rope goes on behind it.
@@ -300,7 +370,7 @@ namespace AtlasCore.Client
             if (c.Forward && (end || speed == 0) && StepOff(moveSelf, want < 0)) return;
             if (end) speed = 0;
             var at = r.Line.PointAt(along);
-            swing = dt > 0 ? swing + ((at - lastAt) * (1 / dt) - swing) * System.Math.Min(1, dt * 8) : swing; lastAt = at; if (swing.Length > 25) swing = new V3();
+            lastAt = at;
             pulled *= System.Math.Exp(-dt * 9);
             var to = at - new V3(0, Grip, 0) + side + pulled;
             if (!to.Sound || (to - Rope.Of(me.Pos.XYZ)).Length > 60) { LetGo(false); return; }
