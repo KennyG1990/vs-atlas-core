@@ -102,6 +102,35 @@ static class Paths
             for (int i = 0; i < n; i++) m.Find(P(1, 1, 1), P(40, 13, 12)); double again = t.Elapsed.TotalMilliseconds / n;
             Check($"through a ship of {h.Boxes.Count} blocks and four decks", way != null && first < 20 && again < 2, $"{way?.Count} steps, {m.Looked} places looked at; {first:0.0} ms the first time after a change, {again:0.00} ms after that");
         }
+        {
+            // #74 unit checks: flared-hull Perimeter() for 1.20-wide wolf (M4), HasSupportAt hazard rejection (M1), HasHeadroomAt walls & doors.
+            var wideWolf = new Walker(1.20, .9, 1.13, 3, false, false);
+            var h = new Hull();
+            h.Floor(0, 4, 3, 0, 4); // deck at y=3 (feet y=4)
+            // Flared lower hull / rub-rail sticking out at x=-1, y=1 (2 blocks below deck)
+            for (int z = 0; z <= 4; z++) h.Set(-1, 1, z);
+            var m = h.Map(wideWolf);
+            var per = m.Perimeter();
+            Check("flared lower hull does not hide deck gangway edge for 1.20-wide wolf", per.Any(e => e.Spot.X == 0 && e.Spot.Z == 2 && e.Dx == -1 && e.Dz == 0), $"edges={per.Count}");
+            h.Hot.Add((2, 3, 2));
+            var m2 = h.Map(man);
+            Check("HasSupportAt rejects hazardous floor block", !m2.HasSupportAt(new V3(2.5, 4.0, 2.5), .2, 3.5, 4.1) && m2.HasSupportAt(new V3(1.5, 4.0, 2.5), .2, 3.5, 4.1), "hot rejected, clean accepted");
+            h.Set(0, 4, 2); // solid rail at x=0, z=2
+            h.Set(0, 4, 3, new Cuboidf(0, 0, 0, .12f, 1, 1)); h.Doors.Add((0, 4, 3));
+            var m3 = h.Map(man);
+            (int, int, int)? hd = null;
+            Check("HasHeadroomAt rejects rail and reports door", !m3.HasHeadroomAt(new V3(.5, 4.1, 2.5), .25, 4.1, 5.8, out _) && m3.HasHeadroomAt(new V3(.2, 4.1, 3.5), .25, 4.1, 5.8, out hd) && hd == (0, 4, 3), $"door={hd}");
+            // C-R2 regression: solid fence/barrier block whose trouble(..., true) == Infinity must still block Room, Perimeter, and HasHeadroomAt.
+            var fh = new Hull(); fh.Floor(0, 4, 0, 0, 4);
+            for (int z = 0; z <= 4; z++) { fh.Set(0, 1, z, new Cuboidf(.3f, 0, 0, .7f, 1.5f, 1)); fh.Hot.Add((0, 1, z)); }
+            for (int z = 0; z <= 4; z++) { fh.Set(2, 1, z, new Cuboidf(.3f, 0, 0, .7f, 1.5f, 1)); fh.Hot.Add((2, 1, z)); }
+            var fm = fh.Map(man);
+            Check("unsteppable fence railing (trouble=Inf) blocks Find, Perimeter, and HasHeadroomAt",
+                fm.Find(P(1, 1, 2), P(3, 1, 2)) == null
+                && !fm.Perimeter().Any(e => e.Spot.X == 0 && e.Dx == -1)
+                && !fm.HasHeadroomAt(new V3(.5, 1.1, 2.5), .25, 1.1, 2.8, out _),
+                $"way={fm.Find(P(1, 1, 2), P(3, 1, 2))?.Count}, edgeX0={fm.Perimeter().Count(e => e.Spot.X == 0 && e.Dx == -1)}");
+        }
         Console.WriteLine($"failures {failures}");
         Environment.Exit(failures == 0 ? 0 : 1);
     }

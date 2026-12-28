@@ -183,6 +183,13 @@ namespace AtlasCore.Client
             foreach (var t in then) t();
         }
 
+        /// <summary>Clears any pending draw callbacks for a berth whose body was removed or replaced before finishing draw.</summary>
+        public static void ClearPending(int berth)
+        {
+            if (berth == 0) return;
+            lock (gate) whenDrawn.RemoveAll(w => w.Berth == berth);
+        }
+
         // ------------------------------------------------------------ using
 
         static Berths.Stay inside; static int depth;

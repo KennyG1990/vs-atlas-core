@@ -259,6 +259,36 @@ static class Bench
             void Go(int n) { for (int k = 0; k < n; k++) foreach (var l in all) { l[0].Hang(15, 80); RopeLine.Step(l, Array.Empty<RopeWeight>(), Dt, _ => new V3(2, 0, 1), Floor, null); } }
             Go(100); var sw = Stopwatch.StartNew(); Go(200); Check("twenty ropes with a climber on each", sw.Elapsed.TotalMilliseconds / 200 * 2 < 1.5, $"{sw.Elapsed.TotalMilliseconds / 200 * 2:0.00} ms a tick, {all[0][0].Cuts(Dt)} cuts, {all[0][0].Pieces} pieces");
         }
+        {   // #71 Idea #2: coarse distant ropes cost less than half, calm ropes sleep within 1 s, and an active drum never sleeps
+            var fine = new List<List<RopeLine>>(); var coarse = new List<List<RopeLine>>();
+            for (int i = 0; i < 20; i++)
+            {
+                var rf = Rope(new V3(5 + i, 36, 0), new V3(5 + i, 6, 0), 30); rf.A = Fix(5 + i, 36, 0); fine.Add(new() { rf });
+                var rc = Rope(new V3(5 + i, 36, 0), new V3(5 + i, 6, 0), 30); rc.A = Fix(5 + i, 36, 0); rc.Resize(30, coarse: true); coarse.Add(new() { rc });
+            }
+            void StepAll(List<List<RopeLine>> list, int n) { for (int k = 0; k < n; k++) foreach (var l in list) RopeLine.Step(l, Array.Empty<RopeWeight>(), Dt, _ => new V3(2, 0, 0), Floor, null); }
+            StepAll(fine, 60); var swF = Stopwatch.StartNew(); StepAll(fine, 200); double msF = swF.Elapsed.TotalMilliseconds / 200 * 2;
+            StepAll(coarse, 60); var swC = Stopwatch.StartNew(); StepAll(coarse, 200); double msC = swC.Elapsed.TotalMilliseconds / 200 * 2;
+            Check("coarse distant ropes (30 blocks) use <= 20 pieces and cost less than half of fine ropes",
+                coarse[0][0].Pieces <= 20 && fine[0][0].Pieces > 30 && msC < msF * 0.55 && coarse[0][0].P.All(p => p.Sound),
+                $"fine {fine[0][0].Pieces} pcs {msF:0.00} ms/tick vs coarse {coarse[0][0].Pieces} pcs {msC:0.00} ms/tick ({msC / Math.Max(1e-6, msF) * 100:0}%)");
+
+            var rc0 = coarse[0][0]; double arcBefore = 0; for (int i = 1; i < rc0.P.Length; i++) arcBefore += (rc0.P[i] - rc0.P[i - 1]).Length;
+            rc0.Resize(30, coarse: false);
+            double arcAfter = 0; for (int i = 1; i < rc0.P.Length; i++) arcAfter += (rc0.P[i] - rc0.P[i - 1]).Length;
+            Check("coarse-to-fine resize restores full piece count and preserves full arc length",
+                rc0.Pieces == RopeLine.PiecesFor(30, false) && Math.Abs(arcAfter - arcBefore) < 0.2 && (rc0.P[^1] - rc0.P[0]).Length > 25,
+                $"pcs={rc0.Pieces}, arc {arcBefore:0.00} -> {arcAfter:0.00}, span {(rc0.P[^1] - rc0.P[0]).Length:0.00}");
+
+            var lying = Rope(new V3(5, .1, 0), new V3(15, .1, 0), 10);
+            int sleepTicks = 0;
+            for (int k = 0; k < 200 && !lying.Asleep; k++) { RopeLine.Step(new[] { lying }, Array.Empty<RopeWeight>(), Dt, null, Floor, null); sleepTicks++; }
+            var drumR = Rope(new V3(5, 10, 0), new V3(5, 20, 0), 10); drumR.A = Fix(5, 10, 0); drumR.B = Fix(5, 20, 0); drumR.Drum = new RopeDrum { Drag = 60, Out = 0, Pull = 9810, Speed = .5, Most = 20 };
+            for (int k = 0; k < 120; k++) RopeLine.Step(new[] { drumR }, Array.Empty<RopeWeight>(), Dt, null, null, null);
+            Check("calm lying ropes fall asleep sooner (< 1.5 s) while an active drum stays awake",
+                lying.Asleep && sleepTicks * Dt < 1.5 && !drumR.Asleep,
+                $"lying slept in {sleepTicks * Dt:0.00} s, active drum asleep={drumR.Asleep}");
+        }
         Console.WriteLine($"failures {bad}");
     }
 }

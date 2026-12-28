@@ -150,8 +150,15 @@ namespace AtlasCore.Client
                 else if (a.At.SquareDistanceTo(b.At) > 64) (at, v, w, rot) = (b.At, b.V, b.W, b.Rot);
                 else
                 {
-                    double s2 = s * s, s3 = s2 * s;
-                    at = a.At * (2 * s3 - 3 * s2 + 1) + a.V * ((s3 - 2 * s2 + s) * h) + b.At * (3 * s2 - 2 * s3) + b.V * ((s3 - s2) * h);
+                    if (a.V.LengthSq() < 1e-8 && b.V.LengthSq() < 1e-8)
+                    {
+                        at = SubGridBody.Lerp(a.At, b.At, s);
+                    }
+                    else
+                    {
+                        double s2 = s * s, s3 = s2 * s;
+                        at = a.At * (2 * s3 - 3 * s2 + 1) + a.V * ((s3 - 2 * s2 + s) * h) + b.At * (3 * s2 - 2 * s3) + b.V * ((s3 - s2) * h);
+                    }
                     v = SubGridBody.Lerp(a.V, b.V, s); w = SubGridBody.Lerp(a.W, b.W, s);
                     rot = QuaternionD.Slerp(a.Rot, b.Rot, s);
                 }

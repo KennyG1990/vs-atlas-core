@@ -47,11 +47,83 @@ namespace AtlasCore.Physics
             if (d <= 0 && !named.TryGetValue(b.FirstCodePart(), out d) && table != null && b.Variant != null) foreach (var v in b.Variant.Values) if (v != null && table.TryGetValue(v, out d)) break;
             if (d <= 0) d = Usual(b.BlockMaterial); lock (known) known[b.Id] = d; return d;
         }
+        /// <summary>Bending strength (modulus of rupture) of dry woods, in MPa (N/mm²).</summary>
+        static readonly Dictionary<string, double> woodStrength = new()
+        {
+            ["kapok"] = 35, ["redwood"] = 52, ["baldcypress"] = 66, ["pine"] = 60, ["larch"] = 75, ["walnut"] = 90, ["birch"] = 86, ["maple"] = 95, ["acacia"] = 105, ["oak"] = 90, ["purpleheart"] = 125, ["ebony"] = 130,
+            ["aged"] = 50, ["agedebony"] = 115, ["veryaged"] = 35, ["rotten"] = 20, ["veryagedrotten"] = 12, ["bamboo"] = 80
+        };
+        static readonly Dictionary<string, double> metalStrength = new()
+        {
+            ["bismuth"] = 15, ["bismuthbronze"] = 260, ["blackbronze"] = 280, ["brass"] = 240, ["chromium"] = 250, ["copper"] = 220, ["cupronickel"] = 260, ["electrum"] = 160, ["gold"] = 130, ["iron"] = 250, ["meteoriciron"] = 300, ["lead"] = 18, ["molybdochalkos"] = 200, ["nickel"] = 310, ["platinum"] = 180, ["silver"] = 140,
+            ["stainlesssteel"] = 450, ["steel"] = 400, ["tin"] = 25, ["tinbronze"] = 280, ["titanium"] = 430, ["uranium"] = 300, ["zinc"] = 110
+        };
+
         /// <summary>What a square metre of it bears when it is bent, in newtons. A block can say it itself, in millions of them.</summary>
         public static double Strength(Block b)
         {
             double own = b?.Attributes?["atlasStrength"].AsDouble(0) ?? 0; if (own > 0) return own * 1e6;
+            if (b?.Variant != null)
+            {
+                var table = b.BlockMaterial switch { EnumBlockMaterial.Wood => woodStrength, EnumBlockMaterial.Metal => metalStrength, _ => null };
+                if (table != null) foreach (var v in b.Variant.Values) if (v != null && table.TryGetValue(v, out double mpa)) return mpa * 1e6;
+            }
             return b?.BlockMaterial switch { EnumBlockMaterial.Wood => 60e6, EnumBlockMaterial.Metal => 250e6, EnumBlockMaterial.Stone or EnumBlockMaterial.Ore or EnumBlockMaterial.Brick or EnumBlockMaterial.Ceramic => 5e6, EnumBlockMaterial.Ice or EnumBlockMaterial.Glass => 2e6, _ => .5e6 };
+        }
+
+        /// <summary>
+        /// Bending moment a single 1 m × 1 m block-to-block joint carries before snapping, in N·m.
+        /// Derived from real bending/mortar strengths: timber carpentry joints carry ~0.004 m³ of wood MOR (oak ~360 kN·m, ~10 blocks),
+        /// lime-mortar brickwork ~0.35 MPa across the full masonry face (~58 kN·m, ~2.5 blocks), natural jointed rock ~1.0 MPa (~167 kN·m, ~3.5 blocks).
+        /// </summary>
+        public static double JointMoment(Block b)
+        {
+            if (b == null || b.Id == 0) return 0;
+            string code = b.FirstCodePart();
+            if (code.StartsWith("slantedroofing")) return 35e3;
+            if (code.StartsWith("rock") || code.StartsWith("ore")) return 1.0e6 / 6.0;
+            if (code.StartsWith("crackedrock")) return .35e6 / 6.0;
+            if (code is "mudbrick" or "mudbrickslab" or "rammed" or "packeddirt" or "drypackeddirt" or "daub" or "cob" or "plaster") return .22e6 / 6.0;
+            if (code is "drystone" or "drystonefence") return .30e6 / 6.0;
+            if (code is "hay" or "strawbedding") return .04e6 / 6.0;
+            return b.BlockMaterial switch
+            {
+                EnumBlockMaterial.Wood => Strength(b) * .004,
+                EnumBlockMaterial.Metal => Strength(b) * .004,
+                EnumBlockMaterial.Stone or EnumBlockMaterial.Ore => .42e6 / 6.0,
+                EnumBlockMaterial.Brick or EnumBlockMaterial.Ceramic => .35e6 / 6.0,
+                EnumBlockMaterial.Glass => .25e6 / 6.0,
+                EnumBlockMaterial.Ice => .30e6 / 6.0,
+                EnumBlockMaterial.Soil or EnumBlockMaterial.Sand or EnumBlockMaterial.Gravel => .08e6 / 6.0,
+                _ => .15e6 / 6.0
+            };
+        }
+
+        /// <summary>
+        /// Kinetic energy required to smash through a single world block on impact, in Joules.
+        /// A falling tree (~40–450 kJ) smashes through thatch (~5 kJ) and glass (~2 kJ) but stays on stone (~750 kJ).
+        /// </summary>
+        public static double ImpactEnergy(Block b, double kg)
+        {
+            if (b == null || b.Id == 0) return 0;
+            string path = b.Code?.Path ?? "";
+            if (path.StartsWith("slantedroofing-thatch") || path.StartsWith("slantedroofing-agedthatch") || path.StartsWith("slantedroofing-bamboo") || path.StartsWith("slantedroofing-sod")) return 5e3;
+            if (path.StartsWith("slantedroofing-slate")) return 750e3;
+            if (path.StartsWith("slantedroofing-copper")) return 150e3;
+            if (path.StartsWith("slantedroofing-")) return b.BlockMaterial == EnumBlockMaterial.Ceramic ? 40e3 : 25e3;
+            return b.BlockMaterial switch
+            {
+                EnumBlockMaterial.Glass => 2e3,
+                EnumBlockMaterial.Plant or EnumBlockMaterial.Cloth or EnumBlockMaterial.Snow or EnumBlockMaterial.Leaves => 5e3,
+                EnumBlockMaterial.Ice => 15e3,
+                EnumBlockMaterial.Wood => kg < 250 ? 25e3 : 80e3,
+                EnumBlockMaterial.Ceramic => kg < 300 ? 40e3 : 200e3,
+                EnumBlockMaterial.Soil or EnumBlockMaterial.Sand or EnumBlockMaterial.Gravel => 120e3,
+                EnumBlockMaterial.Brick => 300e3,
+                EnumBlockMaterial.Stone or EnumBlockMaterial.Ore => 750e3,
+                EnumBlockMaterial.Metal => kg < 500 ? 150e3 : 2000e3,
+                _ => 30e3
+            };
         }
 
         /// <summary>Is it one of the woods, metals or rocks in the table?</summary>

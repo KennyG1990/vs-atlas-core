@@ -28,6 +28,8 @@ namespace AtlasCore.Runtime
         /// <summary>Which body lies in which berth.</summary>
         internal ConcurrentDictionary<int, Guid> Berthed { get; } = new();
         public ConcurrentDictionary<long, CarrierState> EntityCarriers { get; } = new();
+        internal ConcurrentDictionary<long, Guid> CrossingOnto { get; } = new();
+        internal ConcurrentDictionary<long, Guid> CrossingOff { get; } = new();
         internal JointSolver Joints { get; }
         internal ConcurrentDictionary<Guid, Rope> Ropes { get; } = new();
         internal ConcurrentDictionary<Guid, Cloth> Cloths { get; } = new();
@@ -43,6 +45,8 @@ namespace AtlasCore.Runtime
             Bodies.Clear();
             Berthed.Clear();
             EntityCarriers.Clear();
+            CrossingOnto.Clear();
+            CrossingOff.Clear();
             Joints.Clear();
             Ropes.Clear(); Cloths.Clear();
         }

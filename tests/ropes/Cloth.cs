@@ -92,11 +92,199 @@ static class ClothBench
             lean = Math.Abs(s.P.Where(p => p.X > m.X + half * .8).Select(p => p.Y).DefaultIfEmpty().Average() - s.P.Where(p => p.X < m.X - half * .8).Select(p => p.Y).DefaultIfEmpty().Average());
             Check($"a {what} balloon on a ship's deck fills as time goes by, and stands at the end", s.Room() > .9 * full && Math.Abs(s.P.Max(p => p.Y) - m.Y - mid - wide) < 3 && worst < .8 && lean < 2 && !s.Torn && s.P.All(p => p.Sound), $"room {s.Room():0} of {full:0}, {s.Whole.Count(w => !w)} cells torn, furthest jump {worst:0.00} blocks ({when}, {fasts} times), one end {lean:0.0} higher than the other, a second takes {took.Elapsed.TotalMilliseconds / 60:0} ms; {string.Join(", ", tale)}");
         }
-        // what it costs
-        foreach (var (each, most, what, limit) in new[] { (1.0, 6, "coarse, as the server has it", 50.0), (.4, 24, "fine, as a player sees it", 600.0) })
+        // parachute with 4 shroud tethers: cost and force balance
         {
-            var s = Sheet.Between(new V3(0, 0, 0), new V3(8, 0, 0), new V3(8, 8, 0), new V3(0, 8, 0), .03, each, most); s.Hold(Keep(s, Corners(s))); for (int i = 0; i < 400; i++) s.Step(Dt, new V3(2, 0, 8)); var all = new List<double>(); for (int i = 0; i < 600; i++) { var w = Stopwatch.StartNew(); s.Step(Dt, new V3(2, 0, 8)); all.Add(w.Elapsed.TotalMilliseconds * 1000); } all.Sort();
-            Check($"a sail of 8 by 8, {what}: a step costs little", all[60] < limit, $"{s.U} by {s.V} cells, {all[60]:0} microseconds when nothing else is in the way, {all[300]:0} as a rule, the slowest in a hundred {all[594]:0}");
+            var s = Sheet.Between(new V3(-3, 4, -3), new V3(3, 4, -3), new V3(3, 4, 3), new V3(-3, 4, 3), .04, 1.0, 6, .4, 20000, .08);
+            s.Leaks = .03; s.Hold(new List<(int, V3, V3)>());
+            var cs = Corners(s);
+            double mass = 120.0, shroudLen = 6.8, soft = shroudLen / (15000.0 / .06);
+            var anchors = new[] { new V3(-.4, 0, -.4), new V3(.4, 0, -.4), new V3(.4, 0, .4), new V3(-.4, 0, .4) };
+            V3 bPos = new V3(0, 0, 0), bVel = new V3(0, -10.5, 0);
+            var tethers = new List<Sheet.Tether>(4); var tbodies = new List<Sheet.TetherBody>(1);
+            for (int i = 0; i < 320; i++)
+            {
+                tethers.Clear(); tbodies.Clear();
+                tbodies.Add(new Sheet.TetherBody { Vel = bVel, InvMass = 1.0 / mass, Gravity = true });
+                for (int k = 0; k < 4; k++) tethers.Add(new Sheet.Tether { Point = cs[k], Anchor = bPos + anchors[k], Vel = default, Length = shroudLen, Soft = soft, RopeHalfKg = .5 * shroudLen * .12, BodyGroup = 0 });
+                s.SetTethers(tethers, tbodies);
+                s.Step(Dt, new V3(), 1.225);
+                V3 pullSum = default; for (int k = 0; k < 4; k++) pullSum += s.TetherPull[k];
+                bVel += (pullSum * (1.0 / mass) + new V3(0, -G, 0)) * Dt;
+                bPos += bVel * Dt;
+            }
+            var allP = new List<double>();
+            for (int i = 0; i < 400; i++)
+            {
+                tethers.Clear(); tbodies.Clear();
+                tbodies.Add(new Sheet.TetherBody { Vel = bVel, InvMass = 1.0 / mass, Gravity = true });
+                for (int k = 0; k < 4; k++) tethers.Add(new Sheet.Tether { Point = cs[k], Anchor = bPos + anchors[k], Vel = default, Length = shroudLen, Soft = soft, RopeHalfKg = .5 * shroudLen * .12, BodyGroup = 0 });
+                s.SetTethers(tethers, tbodies);
+                var w = Stopwatch.StartNew(); s.Step(Dt, new V3(), 1.225); allP.Add(w.Elapsed.TotalMilliseconds * 1000);
+                V3 pullSum = default; for (int k = 0; k < 4; k++) pullSum += s.TetherPull[k];
+                bVel += (pullSum * (1.0 / mass) + new V3(0, -G, 0)) * Dt;
+                bPos += bVel * Dt;
+            }
+            allP.Sort();
+            double vt = -bVel.Y, weight = (mass + s.Area * .4 + 4 * shroudLen * .12) * G;
+            Check("a 6 by 6 parachute with 4 shroud tethers: steady descent matches weight and costs under 60 microseconds", s.P.All(p => p.Sound) && vt is > 7 and < 13 && Math.Abs(s.Blown.Y / weight - 1) < .10 && allP[40] < 60, $"vt {vt:0.00} b/s, blownY {s.Blown.Y:0} N vs weight {weight:0} N, {allP[40]:0} us p10, {allP[200]:0} us median");
+        }
+        // cloth dropped on a tilted, moving & rotating ship deck (RopeHull) with a cargo crate in the middle (#77)
+        {
+            double tilt = 15 * Math.PI / 180, ct = Math.Cos(tilt), st = Math.Sin(tilt);
+            V3 hx = new(1, 0, 0), hy = new(0, ct, st), hz = new(0, -st, ct);
+            V3 shipV = new(6.0, 0, 0), shipW = new(0, 0.8, 0), shipPos = new(0, 10, 0);
+            void DeckSolids(V3 lo, V3 hi, List<RopeWall> into)
+            {
+                bool S(int x, int y, int z) => (y == 0 && x is >= -4 and <= 4 && z is >= -4 and <= 4) || (x == 0 && z == 0 && y is 1 or 2);
+                for (int x = (int)Math.Floor(lo.X); x <= hi.X; x++)
+                    for (int y = (int)Math.Floor(lo.Y); y <= hi.Y; y++)
+                        for (int z = (int)Math.Floor(lo.Z); z <= hi.Z; z++)
+                            if (S(x, y, z))
+                                into.Add(new RopeWall
+                                {
+                                    Min = new V3(x, y, z), Max = new V3(x + 1, y + 1, z + 1),
+                                    Shut = (S(x - 1, y, z) ? 1 : 0) | (S(x + 1, y, z) ? 2 : 0) | (S(x, y - 1, z) ? 4 : 0) | (S(x, y + 1, z) ? 8 : 0) | (S(x, y, z - 1) ? 16 : 0) | (S(x, y, z + 1) ? 32 : 0)
+                                });
+            }
+            V3 ToWorld(V3 pos, V3 ex, V3 ey, V3 ez, V3 lp) => pos + ex * lp.X + ey * lp.Y + ez * lp.Z;
+            V3 ToLocal(V3 pos, V3 ex, V3 ey, V3 ez, V3 wp) { var d = wp - pos; return new V3(d.Dot(ex), d.Dot(ey), d.Dot(ez)); }
+            var localPosts = new[] { new V3(-2, 1.05, -2), new V3(3, 1.05, -2), new V3(3, 1.05, 3), new V3(-2, 1.05, 3) };
+            var s = Sheet.Between(ToWorld(shipPos, hx, hy, hz, localPosts[0]), ToWorld(shipPos, hx, hy, hz, localPosts[1]), ToWorld(shipPos, hx, hy, hz, localPosts[2]), ToWorld(shipPos, hx, hy, hz, localPosts[3]), .38, .5, 24);
+            s.Spread(ToWorld(shipPos, hx, hy, hz, localPosts[0]), ToWorld(shipPos, hx, hy, hz, localPosts[1]), ToWorld(shipPos, hx, hy, hz, localPosts[2]), ToWorld(shipPos, hx, hy, hz, localPosts[3]), .38);
+            var cs = Corners(s);
+            for (int pi = 0; pi < s.Points; pi++) s.Speed[pi] = shipV + shipW.Cross(s.P[pi] - shipPos);
+            int inside = 0; var hullList = new List<RopeHull>(1);
+            var deckTimes = new List<double>();
+            for (int i = 0; i < 400; i++)
+            {
+                Sheet.RotateBasis(shipW, Dt, hx, hy, hz, out var nx, out var ny, out var nz);
+                var nextPos = shipPos + shipV * Dt;
+                var holds = new List<(int, V3, V3)>(4);
+                for (int k = 0; k < 4; k++)
+                {
+                    var p0 = ToWorld(shipPos, hx, hy, hz, localPosts[k]);
+                    var p1 = ToWorld(nextPos, nx, ny, nz, localPosts[k]);
+                    holds.Add((cs[k], p0, (p1 - p0) * (1.0 / Dt)));
+                }
+                s.Hold(holds);
+                hullList.Clear();
+                hullList.Add(new RopeHull { Key = "deck", On = new RopeWeight { V = shipV, W = shipW }, Reach = 10, Middle = shipPos, X = hx, Y = hy, Z = hz, Solids = DeckSolids });
+                var sw = Stopwatch.StartNew();
+                s.Step(Dt, new V3(), 1.225, null, hullList);
+                if (i >= 200) deckTimes.Add(sw.Elapsed.TotalMilliseconds * 1000);
+                shipPos = nextPos; hx = nx; hy = ny; hz = nz;
+                if (i >= 120)
+                {
+                    foreach (var p in s.P)
+                    {
+                        var l = ToLocal(shipPos, hx, hy, hz, p);
+                        bool inDeck = l.X is > -3.95 and < 4.95 && l.Z is > -3.95 and < 4.95 && l.Y is > 0.05 and < 0.95;
+                        bool inCrate = l.X is > 0.05 and < 0.95 && l.Z is > 0.05 and < 0.95 && l.Y is > 1.05 and < 2.95;
+                        if (inDeck || inCrate) inside++;
+                    }
+                }
+            }
+            deckTimes.Sort();
+            double maxLocalY = s.P.Max(p => ToLocal(shipPos, hx, hy, hz, p).Y);
+            double minLocalY = s.P.Min(p => ToLocal(shipPos, hx, hy, hz, p).Y);
+            double driftX = Math.Abs(s.P.Average(p => ToLocal(shipPos, hx, hy, hz, p).X) - 0.5);
+            double driftZ = Math.Abs(s.P.Average(p => ToLocal(shipPos, hx, hy, hz, p).Z) - 0.5);
+            Check("a cloth on a 15-degree tilted moving & turning ship deck drapes over a crate, never clips, and shows no centrifugal fling",
+                s.P.All(p => p.Sound) && inside == 0 && maxLocalY > 2.95 && minLocalY > 0.95 && driftX < 0.8 && driftZ < 0.8,
+                $"maxY {maxLocalY:0.00}, minY {minLocalY:0.00}, inside {inside}, drift ({driftX:0.00},{driftZ:0.00}), {deckTimes[20]:0} us p10, {deckTimes[100]:0} us median");
+            // Verify negative-dt Rodrigues rewind used by RopeYard.CollectHulls is exact inverse of forward rotation
+            var rwOmega = new V3(0.4, 1.1, -0.3);
+            Sheet.RotateBasis(rwOmega, 0.1, hx, hy, hz, out var fwX, out var fwY, out var fwZ);
+            Sheet.RotateBasis(rwOmega, -0.1, fwX, fwY, fwZ, out var bkX, out var bkY, out var bkZ);
+            double rwErr = (bkX - hx).Length + (bkY - hy).Length + (bkZ - hz).Length;
+            double fwdDiff = (fwX - hx).Length + (fwY - hy).Length + (fwZ - hz).Length;
+            Check("RotateBasis negative-dt rewind exactly inverts forward angular rotation (CollectHulls rewind)",
+                fwdDiff > 0.1 && rwErr < 1e-12, $"fwdDiff={fwdDiff:0.000}, err={rwErr:e2}");
+        }
+        // Newton's 3rd law conservation: asymmetric draping tarp on a tilted hull with an off-center crate in zero wind produces zero net horizontal thrust and exact cloth weight vertically (#77)
+        {
+            double tilt = 12 * Math.PI / 180, ct = Math.Cos(tilt), st = Math.Sin(tilt);
+            V3 hx = new(1, 0, 0), hy = new(0, ct, st), hz = new(0, -st, ct);
+            V3 shipPos = new(0, 10, 0);
+            void AsymSolids(V3 lo, V3 hi, List<RopeWall> into)
+            {
+                bool S(int x, int y, int z) => (y == 0 && x is >= -4 and <= 5 && z is >= -4 and <= 5) || (x is 1 or 2 && z is 0 or 1 && y is 1 or 2);
+                for (int x = (int)Math.Floor(lo.X); x <= hi.X; x++)
+                    for (int y = (int)Math.Floor(lo.Y); y <= hi.Y; y++)
+                        for (int z = (int)Math.Floor(lo.Z); z <= hi.Z; z++)
+                            if (S(x, y, z))
+                                into.Add(new RopeWall
+                                {
+                                    Min = new V3(x, y, z), Max = new V3(x + 1, y + 1, z + 1),
+                                    Shut = (S(x - 1, y, z) ? 1 : 0) | (S(x + 1, y, z) ? 2 : 0) | (S(x, y - 1, z) ? 4 : 0) | (S(x, y + 1, z) ? 8 : 0) | (S(x, y, z - 1) ? 16 : 0) | (S(x, y, z + 1) ? 32 : 0)
+                                });
+            }
+            V3 ToW(V3 lp) => shipPos + hx * lp.X + hy * lp.Y + hz * lp.Z;
+            var corners = new[] { ToW(new V3(-2, 1.05, -2)), ToW(new V3(4, 1.05, -2)), ToW(new V3(4, 1.05, 4)), ToW(new V3(-2, 1.05, 4)) };
+            var s = Sheet.Between(corners[0], corners[1], corners[2], corners[3], .35, 1.0, 6);
+            s.Spread(corners[0], corners[1], corners[2], corners[3], .35);
+            var cs = Corners(s);
+            var holds = cs.Select((pt, k) => (pt, corners[k], new V3())).ToList();
+            var hullList = new List<RopeHull> { new() { Key = "asym", On = new RopeWeight(), Reach = 12, Middle = shipPos, X = hx, Y = hy, Z = hz, Solids = AsymSolids } };
+            V3 avgNet = default; int samples = 0;
+            for (int i = 0; i < 400; i++)
+            {
+                s.Hold(holds);
+                s.Step(Dt, new V3(), 1.225, null, hullList);
+                if (i >= 300)
+                {
+                    V3 f = default;
+                    for (int k = 0; k < s.Pull.Length; k++) f += s.Pull[k];
+                    if (s.HullReactionCount > 0) f += s.GetHullReaction(0).Force;
+                    avgNet += f; samples++;
+                }
+            }
+            avgNet *= 1.0 / samples;
+            double clothW = s.Area * s.KgPerArea * G;
+            double horiz = Math.Sqrt(avgNet.X * avgNet.X + avgNet.Z * avgNet.Z);
+            Check("a draping tarp on an asymmetric tilted hull obeys Newton's 3rd law in zero wind (zero phantom thrust, exact cloth weight)",
+                horiz < 1.5 && Math.Abs(avgNet.Y / (-clothW) - 1.0) < 0.05,
+                $"netF=({avgNet.X:0.00},{avgNet.Y:0.00},{avgNet.Z:0.00}) N, horiz={horiz:0.00} N, expected vertical={-clothW:0.00} N");
+        }
+        // what it costs: honest 2-step server tick (50 ms) for coarse 6x6 sail, plus 10 client sheets at ClothView's (0.6, 16) weave
+        {
+            var s = Sheet.Between(new V3(0, 0, 0), new V3(8, 0, 0), new V3(8, 8, 0), new V3(0, 8, 0), .03, 1.0, 6);
+            s.Hold(Keep(s, Corners(s)));
+            for (int i = 0; i < 400; i++) s.Step(Dt, new V3(2, 0, 8));
+            var tickUs = new List<double>();
+            for (int i = 0; i < 300; i++)
+            {
+                var w = Stopwatch.StartNew();
+                s.Step(Dt, new V3(2, 0, 8));
+                s.Step(Dt, new V3(2, 0, 8));
+                tickUs.Add(w.Elapsed.TotalMilliseconds * 1000);
+            }
+            tickUs.Sort();
+            Check("a coarse server sail (6 by 6): one 50 ms server tick (2 steps) costs under 50 microseconds",
+                tickUs[30] < 50.0,
+                $"{s.U} by {s.V} cells, {tickUs[30]:0} us/tick p10, {tickUs[150]:0} us/tick median, {tickUs[297]:0} p99");
+        }
+        {
+            // 10 realistic client sheets in view at ClothView's (0.6, 16) weave (typical 4x3 awnings/flags/sails -> 7x5 cells each)
+            var sheets = new List<Sheet>(10);
+            for (int k = 0; k < 10; k++)
+            {
+                var sh = Sheet.Between(new V3(0, 0, 0), new V3(4, 0, 0), new V3(4, 3, 0), new V3(0, 3, 0), .04, .6, 16);
+                sh.Hold(Keep(sh, Corners(sh)));
+                for (int i = 0; i < 100; i++) sh.Step(Dt, new V3(2, 0, 8));
+                sheets.Add(sh);
+            }
+            var frameUs = new List<double>();
+            for (int i = 0; i < 200; i++)
+            {
+                var w = Stopwatch.StartNew();
+                for (int k = 0; k < 10; k++) sheets[k].Step(Dt, new V3(2, 0, 8));
+                frameUs.Add(w.Elapsed.TotalMilliseconds * 1000);
+            }
+            frameUs.Sort();
+            Check("ten client sheets in view at ClothView (0.6, 16) weave cost under 1 ms a step",
+                frameUs[20] < 1000.0,
+                $"10x ({sheets[0].U}x{sheets[0].V} cells), {frameUs[20]:0} us p10, {frameUs[100]:0} us median, {frameUs[198]:0} p99");
         }
         Console.WriteLine(bad == 0 ? "ALL PASS" : $"{bad} FAILED"); return bad;
     }
