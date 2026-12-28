@@ -8,6 +8,6 @@
   "side": "Universal",
   "iconPath": "modicon.png",
   "dependencies": {
-    "game": "1.22.7"
+    "game": "1.22.8"
   }
 }
