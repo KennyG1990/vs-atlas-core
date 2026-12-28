@@ -15,14 +15,16 @@ namespace AtlasCore.Client
     internal sealed class ClothView : IRenderer
     {
         const double Step = .025, Far = 160;
-        sealed class Track { public double Owed; public V3[] Were; public MeshRef Mesh; public int Room, RoomI; public V3 From; public Vec4f Light = new(1, 1, 1, 1); public double Lit = -9; public bool Fresh, Drawn; public void Drop() => Mesh?.Dispose(); }
+        sealed class Track { public double Owed; public V3[] Were; public readonly Dictionary<Guid, V3> PrevAnchors = new(); public MeshRef Mesh; public int Room, RoomI; public V3 From; public Vec4f Light = new(1, 1, 1, 1); public double Lit = -9; public bool Fresh, Drawn; public void Drop() { Mesh?.Dispose(); Mesh = null; } }
 
         readonly ICoreClientAPI capi; readonly Dictionary<Guid, Track> tracks = new(); readonly float[] model = Mat4f.Create(), mvp = Mat4f.Create(); readonly MeshData mesh = new(1024, 1536, false, true, true, true); readonly Dictionary<string, TextureAtlasPosition> skins = new();
+        readonly List<RopeHull> nearHulls = new(2);
+        readonly V3[] fromBuf = new V3[4];
         Cloth trial; readonly Track trialOn = new();
         /// <summary>For tests only: 1 casts no shadow, 2 lights every cell by itself.</summary>
         internal static int Shade;
 
-        public double RenderOrder => .461; public int RenderRange => 256;
+        public double RenderOrder => .455; public int RenderRange => 256;
         public ClothView(ICoreClientAPI capi) { this.capi = capi; foreach (var s in new[] { EnumRenderStage.Opaque, EnumRenderStage.ShadowFar, EnumRenderStage.ShadowNear }) capi.Event.RegisterRenderer(this, s, "atlasphysics-cloth"); }
         static SideRegistry Reg => AtlasGridRegistry.ForSide(EnumAppSide.Client);
 
@@ -58,17 +60,37 @@ namespace AtlasCore.Client
 
         sealed class Bag : IDisposable
         {
-            public ClothSpec Spec; public Sheet S; public V3 Mouth; public double Room, High, Was; public System.Func<double> Share; public List<(int, V3, V3)> Foot; public readonly Track T = new(); public List<Bag> From;
+            public ClothSpec Spec; public Sheet S; public V3 Mouth; public double Room, High, Was, ThroatLift, CurLift; public System.Func<double> Share; public V3[] FootFull, FootLow; public List<(int, V3, V3)> Foot; public readonly Track T = new(); public List<Bag> From;
             public void Dispose() { From.Remove(this); T.Drop(); }
         }
         readonly List<Bag> bags = new();
+
+        static double Smoothstep(double t) { t = System.Math.Clamp(t, 0, 1); return t * t * (3 - 2 * t); }
 
         public IDisposable Show(ClothSpec spec, Vec3d mouth, IReadOnlyList<Vec3d> rings, double turn, System.Func<double> share, bool full)
         {
             if (spec == null || rings == null || rings.Count < 3) return null; var m = Rope.Of(mouth); double far = rings.Max(r => System.Math.Max(r.X, r.Z)); int around = System.Math.Clamp((int)(far * 2), 16, 36);
             var s = Sheet.Bag(m, around, rings.Select(r => (r.Y, r.X, r.Z)).ToList(), spec.KgPerArea, spec.Breaks, spec.Stretch); double c = System.Math.Cos(turn), q = System.Math.Sin(turn); if (turn != 0) for (int i = 0; i < s.Points; i++) { var d = s.P[i] - m; s.P[i] = m + new V3(d.X * c - d.Z * q, d.Y, d.X * q + d.Z * c); }
-            var b = new Bag { Spec = spec, S = s, Mouth = m, Room = System.Math.Max(1, s.Room()), High = rings[^1].Y, Share = share, From = bags, Was = full ? 1 : 0 }; b.Foot = Enumerable.Range(0, around).Select(u => (s.At(u, 0), s.P[s.At(u, 0)], new V3())).ToList(); s.Hold(b.Foot);
-            if (full) s.Stands(m); else { s.Heap(m, (int)(m.X * 31 + m.Z), new V3(-c, 0, -q)); b.T.Owed = 2; b.T.Fresh = true; }
+            double throatLift = rings[0].Y;
+            var footFull = new V3[around]; var footLow = new V3[around];
+            for (int u = 0; u < around; u++)
+            {
+                var fp = s.P[s.At(u, 0)];
+                footFull[u] = fp;
+                double shrink = throatLift > .5 ? .35 : 1.0;
+                footLow[u] = new V3(m.X + (fp.X - m.X) * shrink, m.Y + (throatLift > .5 ? .10 : fp.Y - m.Y), m.Z + (fp.Z - m.Z) * shrink);
+            }
+            double startLift = full || throatLift <= .5 ? 1.0 : 0.0;
+            var b = new Bag { Spec = spec, S = s, Mouth = m, Room = System.Math.Max(1, s.Room()), High = rings[^1].Y, ThroatLift = throatLift, CurLift = startLift, Share = share, FootFull = footFull, FootLow = footLow, From = bags, Was = full ? 1 : 0 };
+            b.Foot = Enumerable.Range(0, around).Select(u => (s.At(u, 0), startLift >= .99 ? footFull[u] : footLow[u], new V3())).ToList();
+            if (full) { s.Hold(b.Foot); s.Stands(m); }
+            else
+            {
+                s.Heap(m, (int)(m.X * 31 + m.Z), new V3(-c, 0, -q));
+                if (throatLift > .5) for (int u = 0; u < around; u++) s.P[s.At(u, 0)] = footLow[u];
+                s.Hold(b.Foot);
+                b.T.Owed = 2; b.T.Fresh = true;
+            }
             bags.Add(b); return b;
         }
 
@@ -76,8 +98,38 @@ namespace AtlasCore.Client
         {
             var t = b.T; var s = b.S; t.Owed = System.Math.Min(t.Owed + dt, t.Fresh ? 2 : .1); int steps = (int)(t.Owed / Step); if (steps == 0) return; t.Owed -= steps * Step; t.Fresh = false;
             double share = System.Math.Clamp(b.Share?.Invoke() ?? 0, 0, 1); var w = capi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(b.Mouth.X, b.Mouth.Y + 4, b.Mouth.Z)); var wind = new V3(w.X, 0, w.Z) * Air.StiffWind; if (wind.Length > 7) wind *= 7 / wind.Length;      // a crew holds it by its ropes, and does not try in a storm
-            if (share < .02 && s.Rest > 3 && wind.Length < 2) { t.Owed = 0; return; } s.Fill(share);
-            for (int i = 0; i < steps; i++) s.Step(Step, wind, 1.2, Solids); if (!s.P.All(p => p.Sound)) { b.Dispose(); return; } t.Drawn = false;
+            double targetLift = b.ThroatLift > .5 ? Smoothstep(share / .35) : 1.0;
+            bool lifting = System.Math.Abs(targetLift - b.CurLift) > 1e-4;
+            if (!lifting && share < .02 && s.Rest > 3 && wind.Length < 2) { t.Owed = 0; return; }
+            s.Fill(share);
+            V3 bLo = s.P[0], bHi = s.P[0];
+            for (int pi = 1; pi < s.P.Length; pi++) { var p = s.P[pi]; bLo = new V3(System.Math.Min(bLo.X, p.X), System.Math.Min(bLo.Y, p.Y), System.Math.Min(bLo.Z, p.Z)); bHi = new V3(System.Math.Max(bHi.X, p.X), System.Math.Max(bHi.Y, p.Y), System.Math.Max(bHi.Z, p.Z)); }
+            RopeYard.CollectHulls(Reg, bLo, bHi, nearHulls);
+            var bagHulls = nearHulls.Count > 0 ? nearHulls : null;
+            double startLift = b.CurLift, stepSpan = (targetLift - startLift) / steps;
+            for (int i = 0; i < steps; i++)
+            {
+                if (lifting)
+                {
+                    double l0 = startLift + stepSpan * i, l1 = startLift + stepSpan * (i + 1);
+                    for (int u = 0; u < b.Foot.Count; u++)
+                    {
+                        var p0 = b.FootLow[u] + (b.FootFull[u] - b.FootLow[u]) * l0;
+                        var p1 = b.FootLow[u] + (b.FootFull[u] - b.FootLow[u]) * l1;
+                        b.Foot[u] = (b.Foot[u].Item1, p0, (p1 - p0) * (1.0 / Step));
+                    }
+                    s.Hold(b.Foot);
+                }
+                else if (i == 0 && b.Foot.Count > 0 && b.Foot[0].Item3.Length > 1e-5)
+                {
+                    for (int u = 0; u < b.Foot.Count; u++)
+                        b.Foot[u] = (b.Foot[u].Item1, b.FootLow[u] + (b.FootFull[u] - b.FootLow[u]) * targetLift, new V3());
+                    s.Hold(b.Foot);
+                }
+                s.Step(Step, wind, 1.2, Solids, bagHulls);
+            }
+            b.CurLift = targetLift;
+            if (!s.P.All(p => p.Sound)) { b.Dispose(); return; } t.Drawn = false;
         }
 
         V3? Knot(RopeEnd e) => e.Tie switch
@@ -88,27 +140,154 @@ namespace AtlasCore.Client
             _ => null
         };
 
+        V3? TetherCentroid(Cloth c)
+        {
+            if (Reg == null || Reg.Ropes.IsEmpty) return null;
+            V3 sum = default; int n = 0;
+            foreach (var r in Reg.Ropes.Values)
+            {
+                RopeEnd other = null;
+                if (r.A.Tie == RopeTie.Cloth && r.A.ClothId == c.Id) other = r.B;
+                else if (r.B.Tie == RopeTie.Cloth && r.B.ClothId == c.Id) other = r.A;
+                if (other != null && Knot(other) is { } a) { sum += a; n++; }
+            }
+            return n > 0 ? sum * (1.0 / n) : null;
+        }
+
         // ------------------------------------------------------------ how it moves
 
         void Move(Cloth c, Track t, double dt, double away)
         {
             var now = new V3?[4]; for (int k = 0; k < 4; k++) now[k] = Knot(c.Ends[k]);
+            List<(Rope R, int Corner, V3 Anchor, bool ClothAtB)> shrouds = null;
+            if (Reg != null && !Reg.Ropes.IsEmpty)
+            {
+                foreach (var r in Reg.Ropes.Values)
+                {
+                    bool aC = r.A.Tie == RopeTie.Cloth && r.A.ClothId == c.Id;
+                    bool bC = r.B.Tie == RopeTie.Cloth && r.B.ClothId == c.Id;
+                    if (aC == bC) continue;
+                    var ce = bC ? r.B : r.A; var other = bC ? r.A : r.B;
+                    if (Knot(other) is not { } anchor) continue;
+                    (shrouds ??= new List<(Rope, int, V3, bool)>(4)).Add((r, System.Math.Clamp(ce.Corner, 0, 3), anchor, bC));
+                }
+            }
+            bool hasShrouds = shrouds is { Count: > 0 };
             if (c.Seen == null) { c.Seen = c.Weave(.6, 16); Rip(c); t.Were = null; }
             if (t.Were != null && Enumerable.Range(0, 4).Any(k => now[k] is { } p && (p - t.Were[k]).Length > 12)) t.Were = null;
+            if (t.Were != null && hasShrouds && !now.Any(p => p != null))
+            {
+                for (int m = 0; m < shrouds.Count; m++)
+                    if (t.PrevAnchors.TryGetValue(shrouds[m].R.Id, out var pa) && (shrouds[m].Anchor - pa).Length > 12) { t.Were = null; break; }
+            }
             if (t.Were == null)
             {
                 // It comes into sight hanging, not falling: a second and a half of its life goes by at once.
-                t.Were = new V3[4]; for (int k = 0; k < 4; k++) t.Were[k] = c.First(k, now); if (now.Any(p => p != null)) c.Seen.Spread(t.Were[0], t.Were[1], t.Were[2], t.Were[3], c.Slack); t.Owed = 1.5; t.Fresh = true;
+                t.Were = new V3[4];
+                if (hasShrouds && !now.Any(p => p != null))
+                {
+                    V3 anchorSum = default; double minLen = double.MaxValue; var saved = new V3?[4];
+                    foreach (var (r, corner, anchor, clothAtB) in shrouds)
+                    {
+                        anchorSum += anchor; minLen = System.Math.Min(minLen, r.Length);
+                        if (r.Line.P is { Length: > 1 })
+                        {
+                            var tip = clothAtB ? r.Line.P[^1] : r.Line.P[0];
+                            if (tip.Sound && (tip - anchor).Length <= r.Length + 2.5 && (tip - anchor).Length > .2) saved[corner] = tip;
+                        }
+                    }
+                    var midA = anchorSum * (1.0 / shrouds.Count);
+                    var cutMid = (c.Cut[0] + c.Cut[1] + c.Cut[2] + c.Cut[3]) * .25;
+                    double lift = System.Math.Clamp(minLen * .75, 1.2, 6.0);
+                    for (int k = 0; k < 4; k++) t.Were[k] = saved[k] ?? new V3(midA.X + (c.Cut[k].X - cutMid.X), midA.Y + lift + (c.Cut[k].Y - cutMid.Y) * .1, midA.Z + (c.Cut[k].Z - cutMid.Z));
+                    c.Seen.Spread(t.Were[0], t.Were[1], t.Were[2], t.Were[3], c.Slack);
+                    t.Owed = Step; t.Fresh = false;
+                }
+                else
+                {
+                    for (int k = 0; k < 4; k++) t.Were[k] = c.First(k, now);
+                    if (now.Any(p => p != null)) c.Seen.Spread(t.Were[0], t.Were[1], t.Were[2], t.Were[3], c.Slack);
+                    t.Owed = 1.5; t.Fresh = true;
+                }
+                t.PrevAnchors.Clear();
+                if (hasShrouds) for (int m = 0; m < shrouds.Count; m++) t.PrevAnchors[shrouds[m].R.Id] = shrouds[m].Anchor;
             }
             bool moved = Enumerable.Range(0, 4).Any(k => now[k] is { } p && (p - t.Were[k]).Length > .001);
+            if (!moved && hasShrouds)
+            {
+                if (t.PrevAnchors.Count != shrouds.Count) moved = true;
+                else for (int m = 0; m < shrouds.Count && !moved; m++)
+                    if (!t.PrevAnchors.TryGetValue(shrouds[m].R.Id, out var pa) || (shrouds[m].Anchor - pa).Length > .001) moved = true;
+            }
             t.Owed = System.Math.Min(t.Owed + dt, t.Fresh ? 1.5 : .1); double wait = away > 60 ? .1 : Step; if (t.Owed < wait) return;
+            bool wasFresh = t.Fresh;
             int steps = (int)(t.Owed / Step); t.Owed -= steps * Step; t.Fresh = false; var mid = c.Seen.P[c.Seen.At(c.Seen.U / 2, c.Seen.V / 2)]; var w = capi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(mid.X, mid.Y, mid.Z)); double clock = capi.ElapsedMilliseconds / 1000.0;
             // What the game calls wind is even. Real wind comes in puffs, and those are what cloth shows.
             double puff = 1 + .18 * System.Math.Sin(clock * 2.1 + mid.X * .3) + .1 * System.Math.Sin(clock * 5.3 + mid.Z * .5), turn = .12 * System.Math.Sin(clock * 1.3 + mid.X * .2); var wind = new V3((w.X - w.Z * turn) * Air.StiffWind * puff, 0, (w.Z + w.X * turn) * Air.StiffWind * puff);
             if (!moved && c.Seen.Rest > 2 && wind.Length < 1) { t.Owed = 0; return; }
             double density = Air.Density(15, mid.Y - capi.World.SeaLevel); V3 At(int k, int i) => now[k] is { } p ? t.Were[k] + (p - t.Were[k]) * ((double)i / steps) : c.Seen.P[Cloth.Corner(c.Seen, k)];
-            for (int i = 0; i < steps; i++) { int j = i; var from = Enumerable.Range(0, 4).Select(k => At(k, j)).ToArray(); c.Hold(c.Seen, k => now[k] == null ? null : At(k, j + 1), from, Step); c.Seen.Step(Step, wind, density, Solids); }
-            for (int k = 0; k < 4; k++) if (now[k] is { } p) t.Were[k] = p; if (!c.Seen.P.All(p => p.Sound)) t.Were = null; t.Drawn = false;
+            var tList = hasShrouds ? new List<Sheet.Tether>(shrouds.Count) : null;
+            V3 lo = c.Seen.P[0], hi = c.Seen.P[0];
+            for (int pi = 1; pi < c.Seen.P.Length; pi++)
+            {
+                var p = c.Seen.P[pi];
+                lo = new V3(System.Math.Min(lo.X, p.X), System.Math.Min(lo.Y, p.Y), System.Math.Min(lo.Z, p.Z));
+                hi = new V3(System.Math.Max(hi.X, p.X), System.Math.Max(hi.Y, p.Y), System.Math.Max(hi.Z, p.Z));
+            }
+            for (int k = 0; k < 4; k++) if (now[k] is { } np)
+            {
+                lo = new V3(System.Math.Min(lo.X, np.X), System.Math.Min(lo.Y, np.Y), System.Math.Min(lo.Z, np.Z));
+                hi = new V3(System.Math.Max(hi.X, np.X), System.Math.Max(hi.Y, np.Y), System.Math.Max(hi.Z, np.Z));
+            }
+            System.Action<V3, V3, List<RopeWall>> stepSolids = NearTerrain(lo, hi) ? Solids : null;
+            bool anyBody = false; for (int k = 0; k < 4; k++) if (c.Ends[k].Tie == RopeTie.Body) { anyBody = true; break; }
+            // Collect nearby hulls once per frame: static current pose during fresh warm-up (no 1.5 s rewind sweep), exact quaternion rewind otherwise.
+            IReadOnlyList<RopeHull> stepHulls = null;
+            if (Reg != null && !Reg.Bodies.IsEmpty)
+            {
+                RopeYard.CollectHulls(Reg, lo, hi, nearHulls, rewindSec: wasFresh ? 0 : (anyBody ? steps * Step : 0), staticPose: wasFresh);
+                if (nearHulls.Count > 0) stepHulls = nearHulls;
+            }
+            for (int i = 0; i < steps; i++)
+            {
+                int j = i;
+                for (int k = 0; k < 4; k++) fromBuf[k] = At(k, j);
+                c.Hold(c.Seen, k => now[k] == null ? null : At(k, j + 1), fromBuf, Step);
+                if (hasShrouds)
+                {
+                    tList.Clear();
+                    for (int m = 0; m < shrouds.Count; m++)
+                    {
+                        var (r, corner, curA, _) = shrouds[m];
+                        var pa = t.PrevAnchors.TryGetValue(r.Id, out var prevV) ? prevV : curA;
+                        var a0 = pa + (curA - pa) * ((double)j / steps);
+                        var a1 = pa + (curA - pa) * ((double)(j + 1) / steps);
+                        double soft = r.Length / System.Math.Max(1.0, r.Spec.Breaks / System.Math.Max(1e-4, r.Spec.Stretch));
+                        tList.Add(new Sheet.Tether { Point = Cloth.Corner(c.Seen, corner), Anchor = a0, Vel = (a1 - a0) * (1 / Step), Length = r.Length, Soft = soft, RopeHalfKg = .5 * r.Length * r.Spec.KgPerBlock, BodyGroup = -1 });
+                    }
+                    c.Seen.SetTethers(tList, null);
+                }
+                else c.Seen.SetTethers(null, null);
+                c.Seen.Step(Step, wind, density, stepSolids, stepHulls);
+                if (!wasFresh && stepHulls != null && i + 1 < steps)
+                    for (int hiIdx = 0; hiIdx < nearHulls.Count; hiIdx++) Sheet.AdvanceHull(nearHulls[hiIdx], Step);
+            }
+            for (int k = 0; k < 4; k++) if (now[k] is { } p) t.Were[k] = p;
+            t.PrevAnchors.Clear();
+            if (hasShrouds) for (int m = 0; m < shrouds.Count; m++) t.PrevAnchors[shrouds[m].R.Id] = shrouds[m].Anchor;
+            if (!c.Seen.P.All(p => p.Sound)) t.Were = null; t.Drawn = false;
+        }
+
+        bool NearTerrain(V3 lo, V3 hi)
+        {
+            var ba = capi.World.BlockAccessor;
+            int x0 = (int)System.Math.Floor(lo.X - 1), x1 = (int)System.Math.Floor(hi.X + 1);
+            int z0 = (int)System.Math.Floor(lo.Z - 1), z1 = (int)System.Math.Floor(hi.Z + 1);
+            int mx = (x0 + x1) >> 1, mz = (z0 + z1) >> 1;
+            int floorY = (int)System.Math.Floor(lo.Y) - 2;
+            if (ba.GetRainMapHeightAt(mx, mz) >= floorY) return true;
+            if (ba.GetRainMapHeightAt(x0, z0) >= floorY || ba.GetRainMapHeightAt(x1, z0) >= floorY || ba.GetRainMapHeightAt(x0, z1) >= floorY || ba.GetRainMapHeightAt(x1, z1) >= floorY) return true;
+            return false;
         }
 
         readonly BlockPos at = new(0), beside = new(0);
@@ -182,10 +361,19 @@ namespace AtlasCore.Client
             var draw = new List<(Track T, string Texture, V3 At)>();
             foreach (var (c, t) in all)
             {
-                var at = Knot(c.Ends[0]) ?? Knot(c.Ends[1]) ?? c.Seen?.P[0] ?? c.Cut[0]; double away = (at - eye).Length; if (away > view + 20) continue;
-                if (first) Move(c, t, passed, away); if (c.Seen == null) continue; if (!t.Drawn) Build(c, t, eye); if (t.Mesh != null) draw.Add((t, c.Spec.Texture, at));
+                var atOpt = Knot(c.Ends[0]) ?? Knot(c.Ends[1]) ?? c.Seen?.P[0] ?? TetherCentroid(c);
+                if (atOpt is not { } at) continue;
+                double away = (at - eye).Length; if (away > view + 20) continue;
+                if (first) Move(c, t, passed, away); if (c.Seen == null) continue; if (!t.Drawn) Build(c, t, eye); if (t.Mesh != null && !t.Mesh.Disposed) draw.Add((t, c.Spec.Texture, at));
             }
-            foreach (var b in bags.ToArray()) { if ((b.Mouth - eye).Length > view + 40) continue; if (first) Move(b, passed); if (!bags.Contains(b)) continue; if (!b.T.Drawn) Build(b.S, b.Spec.Texture, 1, 1, b.T, eye); if (b.T.Mesh != null) draw.Add((b.T, b.Spec.Texture, b.Mouth)); }
+            foreach (var b in bags.ToArray())
+            {
+                if ((b.Mouth - eye).Length > view + 40) continue;
+                if (first) Move(b, passed);
+                if (!bags.Contains(b)) continue;
+                if (!b.T.Drawn) Build(b.S, b.Spec.Texture, 1, 1, b.T, eye);
+                if (b.T.Mesh != null && !b.T.Mesh.Disposed) draw.Add((b.T, b.Spec.Texture, b.Mouth));
+            }
             foreach (var (t, texture, at) in draw)
             {
                 if (shadow && Shade == 1) continue;

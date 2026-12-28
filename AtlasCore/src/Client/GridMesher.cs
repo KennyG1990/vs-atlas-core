@@ -22,18 +22,20 @@ namespace AtlasCore.Client
         const double Budget = 5;                                    // milliseconds a frame, for what can wait a frame
 
         public sealed class Lamp : IPointLight { public Vec3f Color { get; init; } public Vec3d Pos { get; } = new(); public Vec3d Local; }
-        sealed class Section { public MultiTextureMeshRef Mesh; public List<(Vec3d At, Vec3f Colour)> Lights = new(); }
+        sealed class Section { public MultiTextureMeshRef Mesh, NoCull; public List<(Vec3d At, Vec3f Colour)> Lights = new(); }
 
         readonly ICoreClientAPI capi;
         readonly SubGridBody body;
         readonly Dictionary<(int X, int Y, int Z), Section> sections = new();
-        readonly HashSet<(int, int, int)> urgent = new(), later = new();
+        readonly HashSet<(int, int, int)> urgent = new(), later = new(), pendingPartSet = new();
+        readonly Queue<(int X, int Y, int Z)> pendingPartQ = new();
         readonly Dictionary<(int X, int Y, int Z), List<GridPart>> parts = new();
         Dictionary<(int, int, int), Block> blocks = new();
         Dictionary<(int, int, int), VoxelCell> cells = new();
         HashSet<(int, int, int)> dark = new();
         Daylight day;
-        long seen = -1; double wholeIn = -1;
+        long seen = -1; double wholeIn = -1; bool firstBuild; ulong drawnHullHash; bool hasDrawnHull; bool mapReady;
+        ((int X, int Y, int Z) Key, Block Block, IEnumerator<GridPart> Enum, List<GridPart> Built)? activeWhole;
 
         public SubGridBody Of => body;
         public ISubGridBody Body => body;
@@ -41,6 +43,7 @@ namespace AtlasCore.Client
         public readonly Dictionary<GridPart, Lamp> PartLamps = new();
         public IEnumerable<GridPart> Parts => parts.Values.SelectMany(p => p);
         public IEnumerable<MultiTextureMeshRef> Meshes => sections.Values.Select(s => s.Mesh);
+        public IEnumerable<MultiTextureMeshRef> NoCullMeshes => sections.Values.Select(s => s.NoCull);
 
         public Block GetBlock(int x, int y, int z) => blocks.TryGetValue((x, y, z), out var b) ? b : capi.World.Blocks[0];
 
@@ -56,33 +59,151 @@ namespace AtlasCore.Client
         /// <summary>These cells look different although their blocks are the same: a lid opened, a fire burned down.</summary>
         public void Redraw(IEnumerable<(int X, int Y, int Z)> changed) { foreach (var (x, y, z) in changed) urgent.Add(Key(x, y, z)); }
 
-        /// <summary>Once a frame. The first time everything is made at once, later only what changed.</summary>
-        public void Refresh(float dt)
+        void EnqueuePart((int X, int Y, int Z) k) { if (pendingPartSet.Add(k)) pendingPartQ.Enqueue(k); }
+
+        void CancelActiveWhole()
         {
-            if (seen != body.MeshVersion) Compare();
-            if (wholeIn >= 0 && (wholeIn -= dt) < 0)
+            if (activeWhole is not { } aw) return;
+            aw.Enum.Dispose();
+            foreach (var p in aw.Built) { p.Ref?.Dispose(); if (PartLamps.Remove(p, out var l)) capi.Render.RemovePointLight(l); }
+            activeWhole = null;
+        }
+
+        /// <summary>Once a frame. Spreads both initial builds and later edits across frames within a tight frame-time budget so opening an overview or launching a large ship never stalls.</summary>
+        public bool Refresh(float dt, double budgetMs = -1, bool allowZero = false)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            bool isFirst = firstBuild || seen < 0;
+            double cap = budgetMs >= 0 ? budgetMs : (isFirst ? 8.0 : Budget);
+            if (allowZero && (cap <= 0 || (seen != body.MeshVersion && cap < 4.0))) return false;
+            bool compared = false;
+            if (seen != body.MeshVersion) { Compare(); compared = true; }
+            mapReady = body.TryGetMap(out var curMap);
+            var curHull = curMap?.Hull;
+            bool curHasHull = curHull != null;
+            ulong curHash = curHasHull ? curHull.FootprintHash : 0UL;
+            if (curHasHull != hasDrawnHull || (curHasHull && curHash != drawnHullHash))
+            {
+                hasDrawnHull = curHasHull;
+                drawnHullHash = curHash;
+                foreach (var c in cells.Values)
+                    if (c.Hull != HullProfile.None) urgent.Add(Key(c.X, c.Y, c.Z));
+            }
+            if (pendingPartSet.Count == 0 && activeWhole == null && wholeIn >= 0 && (wholeIn -= dt) < 0)
             {
                 foreach (var k in parts.Keys.Where(k => GridLooks.Of(GetBlock(k.X, k.Y, k.Z)) is not { WholeBody: false }).ToList()) Drop(k);
-                foreach (var (k, b) in blocks) if (GridLooks.Of(b) is { WholeBody: true } maker) Make(k, b, maker);
+                foreach (var (k, b) in blocks) if (GridLooks.Of(b) is { WholeBody: true }) EnqueuePart(k);
             }
-            if (urgent.Count + later.Count == 0) return;
-            var clock = System.Diagnostics.Stopwatch.StartNew(); bool all = sections.Count == 0, lamps = false;
+            if (urgent.Count + later.Count + pendingPartSet.Count == 0 && activeWhole == null) { firstBuild = false; return compared; }
+            if (compared && clock.Elapsed.TotalMilliseconds >= cap) return true;
+            bool lamps = false;
+            int did = 0;
+            bool Over() => (did > 0 || compared || allowZero) && clock.Elapsed.TotalMilliseconds >= cap;
             foreach (var set in new[] { urgent, later })
+            {
+                if (Over()) break;
                 foreach (var key in set.ToList())
                 {
-                    if (!all && clock.Elapsed.TotalMilliseconds > Budget) return;
+                    if (Over()) break;
                     set.Remove(key);
                     later.Remove(key);
                     lamps |= Build(key);
+                    did++;
                 }
+            }
+            if (!Over() && activeWhole is { } aw)
+            {
+                try
+                {
+                    bool finished = false;
+                    while (!Over())
+                    {
+                        if (!aw.Enum.MoveNext()) { finished = true; break; }
+                        var p = aw.Enum.Current;
+                        did++;
+                        if (p == null) continue;
+                        if (p.Mesh == null || p.Mesh.VerticesCount == 0) { if (p.Renew != null) aw.Built.Add(p); }
+                        else { Paint(p.Mesh); Shade(p.Mesh, false, p.OpenAir); p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh); aw.Built.Add(p); }
+                    }
+                    if (finished)
+                    {
+                        Drop(aw.Key);
+                        if (aw.Built.Count > 0) parts[aw.Key] = aw.Built;
+                        aw.Enum.Dispose();
+                        activeWhole = null;
+                    }
+                }
+                catch (Exception e)
+                {
+                    capi.Logger.Warning($"[atlasphysics] could not draw the moving parts of {aw.Block.Code} aboard: {e.Message}");
+                    CancelActiveWhole();
+                }
+            }
+            if (!Over() && activeWhole == null && pendingPartQ.Count > 0)
+            {
+                while (!Over() && pendingPartQ.Count > 0)
+                {
+                    var k = pendingPartQ.Peek();
+                    if (!pendingPartSet.Contains(k)) { pendingPartQ.Dequeue(); continue; }
+                    if (!blocks.TryGetValue(k, out var b) || GridLooks.Of(b) is not { } maker) { pendingPartQ.Dequeue(); pendingPartSet.Remove(k); continue; }
+                    if (maker.WholeBody)
+                    {
+                        if (!mapReady) break;
+                        if (did > 0 || (allowZero && clock.Elapsed.TotalMilliseconds > 1.0)) break;
+                        pendingPartQ.Dequeue(); pendingPartSet.Remove(k);
+                        IEnumerator<GridPart> en = null;
+                        List<GridPart> built = null;
+                        try
+                        {
+                            en = maker.CreateParts(capi, this, k.X, k.Y, k.Z).GetEnumerator();
+                            if (!en.MoveNext()) { en.Dispose(); continue; }
+                            built = new List<GridPart>();
+                            var first = en.Current;
+                            if (first != null)
+                            {
+                                if (first.Mesh == null || first.Mesh.VerticesCount == 0) { if (first.Renew != null) built.Add(first); }
+                                else { Paint(first.Mesh); Shade(first.Mesh, false, first.OpenAir); first.Ref = capi.Render.UploadMultiTextureMesh(first.Mesh); built.Add(first); }
+                            }
+                            did++;
+                            bool finished = false;
+                            while (!Over())
+                            {
+                                if (!en.MoveNext()) { finished = true; break; }
+                                var p = en.Current;
+                                did++;
+                                if (p == null) continue;
+                                if (p.Mesh == null || p.Mesh.VerticesCount == 0) { if (p.Renew != null) built.Add(p); }
+                                else { Paint(p.Mesh); Shade(p.Mesh, false, p.OpenAir); p.Ref = capi.Render.UploadMultiTextureMesh(p.Mesh); built.Add(p); }
+                            }
+                            if (!finished) { activeWhole = (k, b, en, built); break; }
+                            Drop(k);
+                            if (built.Count > 0) parts[k] = built;
+                            en.Dispose();
+                        }
+                        catch (Exception e)
+                        {
+                            capi.Logger.Warning($"[atlasphysics] could not draw the moving parts of {b.Code} aboard: {e.Message}");
+                            en?.Dispose();
+                            if (built != null) foreach (var p in built) { p.Ref?.Dispose(); if (PartLamps.Remove(p, out var l)) capi.Render.RemovePointLight(l); }
+                        }
+                        continue;
+                    }
+                    pendingPartQ.Dequeue(); pendingPartSet.Remove(k);
+                    Make(k, b, maker);
+                    did++;
+                }
+            }
+            if (urgent.Count == 0 && later.Count == 0 && pendingPartSet.Count == 0 && activeWhole == null && mapReady) firstBuild = false;
             if (lamps) Light();
+            return compared || did > 0;
         }
 
         /// <summary>Nothing that changed is still waiting to be drawn.</summary>
-        public bool UpToDate => urgent.Count == 0 && seen == body.MeshVersion;
+        public bool UpToDate => urgent.Count == 0 && later.Count == 0 && pendingPartSet.Count == 0 && activeWhole == null && wholeIn < 0 && seen == body.MeshVersion && mapReady;
 
         void Compare()
         {
+            CancelActiveWhole();
             bool first = seen < 0;
             seen = body.MeshVersion;
             var (wasBlocks, wasDark, wasDay) = (blocks, dark, day);
@@ -97,11 +218,12 @@ namespace AtlasCore.Client
             }
             if (first)
             {
+                firstBuild = true;
                 day = new Daylight(dark, body.LocalMin, body.LocalMax);
                 foreach (var ((x, y, z), b) in blocks)
                 {
                     urgent.Add(Key(x, y, z));
-                    if (GridLooks.Of(b) is { } maker) Make((x, y, z), b, maker);
+                    if (GridLooks.Of(b) != null) EnqueuePart((x, y, z));
                 }
                 return;
             }
@@ -123,9 +245,10 @@ namespace AtlasCore.Client
                 bool there = blocks.TryGetValue(k, out var b); var maker = there ? GridLooks.Of(b) : null;
                 if (maker is { WholeBody: true }) continue;
                 if (parts.ContainsKey(k) && !(wasBlocks.TryGetValue(k, out var old) && GridLooks.Of(old) is { WholeBody: true })) Drop(k);
-                if (maker != null) Make(k, b, maker);
+                if (maker != null) EnqueuePart(k); else pendingPartSet.Remove(k);
             }
-            wholeIn = .3;                                           // a balloon with all its ropes takes a while to draw. Not again for every single plank
+            if (blocks.Values.Any(b => GridLooks.Of(b) is { WholeBody: true }) || parts.Keys.Any(k => GridLooks.Of(GetBlock(k.X, k.Y, k.Z)) is not { WholeBody: false }))
+                wholeIn = .3;                                       // a balloon with all its ropes takes a while to draw. Not again for every single plank
         }
 
         /// <summary>Chiselled blocks leave their colour out, for in the landscape the game paints it in later. Without one they would be there and nobody could see them.</summary>
@@ -167,20 +290,22 @@ namespace AtlasCore.Client
 
         bool Build((int X, int Y, int Z) key)
         {
-            MeshData whole = null; var made = new Section();
+            MeshData whole = null, noCull = null; var made = new Section();
             for (int y = key.Y * Side; y < key.Y * Side + Side; y++)
                 for (int z = key.Z * Side; z < key.Z * Side + Side; z++)
                     for (int x = key.X * Side; x < key.X * Side + Side; x++)
                     {
                         if (!cells.TryGetValue((x, y, z), out var c)) continue;
                         var block = blocks[(x, y, z)];
-                        try { One(c, block, ref whole, made.Lights); }
+                        try { if (block.RenderPass == EnumChunkRenderPass.OpaqueNoCull) One(c, block, ref noCull, made.Lights); else One(c, block, ref whole, made.Lights); }
                         catch (Exception e) { capi.Logger.Warning($"[atlasphysics] could not draw {block.Code} aboard: {e.Message}"); }
                     }
             if (whole is { VerticesCount: > 0 }) made.Mesh = capi.Render.UploadMultiTextureMesh(whole);
+            if (noCull is { VerticesCount: > 0 }) made.NoCull = capi.Render.UploadMultiTextureMesh(noCull);
             sections.Remove(key, out var old);
             old?.Mesh?.Dispose();
-            if (made.Mesh != null || made.Lights.Count > 0) sections[key] = made;
+            old?.NoCull?.Dispose();
+            if (made.Mesh != null || made.NoCull != null || made.Lights.Count > 0) sections[key] = made;
             return made.Lights.Count > 0 || old?.Lights.Count > 0;
         }
 
@@ -199,10 +324,11 @@ namespace AtlasCore.Client
 
         public void Dispose()
         {
-            foreach (var s in sections.Values) s.Mesh?.Dispose();
+            CancelActiveWhole();
+            foreach (var s in sections.Values) { s.Mesh?.Dispose(); s.NoCull?.Dispose(); }
             foreach (var k in parts.Keys.ToList()) Drop(k);
             foreach (var l in Lamps) capi.Render.RemovePointLight(l);
-            sections.Clear(); Lamps.Clear();
+            sections.Clear(); Lamps.Clear(); urgent.Clear(); later.Clear(); pendingPartSet.Clear(); pendingPartQ.Clear();
         }
 
         // ------------------------------------------------------------ one block
@@ -249,26 +375,47 @@ namespace AtlasCore.Client
 
         /// <summary>
         /// Leaves come in several shapes, and the game picks one by where the block stands. Whatever was taken out of the landscape keeps the shapes it had there, if it says where that was (the tag atlasStood, x y z of its cell 0 0 0).
-        /// Close by, the game also draws them finer than what it calls the usual shape.
+        /// Close by, the game draws both the fine Lod0 mesh and the usual crossed leaf mesh together.
         /// </summary>
         MeshData Usual(VoxelCell c, Block block)
         {
             if (block.BlockMaterial != EnumBlockMaterial.Leaves || capi.TesselatorManager is not Vintagestory.Client.NoObf.ShapeTesselatorManager t) return capi.TesselatorManager.GetDefaultBlockMesh(block);
             if (stood == null) { stood = new Vec3i(); if (body.Tags.TryGetValue("atlasStood", out var s) && s.Split(' ') is { Length: 3 } p && int.TryParse(p[0], out int a) && int.TryParse(p[1], out int b) && int.TryParse(p[2], out int d)) stood = new Vec3i(a, b, d); }
-            var all = (block.Lod0Mesh != null ? t.altblockModelDatasLod0 : t.altblockModelDatasLod1)?[block.Id]; if (all is not { Length: > 0 }) return block.Lod0Mesh ?? t.GetDefaultBlockMesh(block);
-            return all[GameMath.MurmurHash3Mod(stood.X + c.X, block.RandomizeAxes == EnumRandomizeAxes.XYZ ? stood.Y + c.Y : 0, stood.Z + c.Z, all.Length)];
+            int sx = stood.X + c.X, sy = block.RandomizeAxes == EnumRandomizeAxes.XYZ ? stood.Y + c.Y : 0, sz = stood.Z + c.Z;
+            MeshData Pick(MeshData[][] alts, MeshData fallback) => alts?[block.Id] is { Length: > 0 } arr ? arr[GameMath.MurmurHash3Mod(sx, sy, sz, arr.Length)] : fallback;
+            var lod1 = Pick(t.altblockModelDatasLod1, t.GetDefaultBlockMesh(block));
+            if (block.Lod0Shape == null && block.Lod0Mesh == null) return lod1;
+            var lod0 = Pick(t.altblockModelDatasLod0, block.Lod0Mesh);
+            if (lod0 == null) return lod1;
+            if (lod1 == null) return lod0;
+            var combined = lod0.Clone();
+            combined.AddMeshData(lod1);
+            return combined;
         }
         Vec3i stood;
 
-        /// <summary>Leaves and grass get their green from where they grow and from the season. In the landscape the game sees to that while it draws; here they are painted once.</summary>
+        /// <summary>Leaves and grass get their green from where they grow and from the season. In the landscape the game sees to that while it draws; here each tinted quad is painted once using its own color map IDs.</summary>
         void Tint(MeshData mesh, VoxelCell c, Block block)
         {
-            if (block.ClimateColorMapResolved == null && block.SeasonColorMapResolved == null || mesh.Rgba == null) return;
-            var at = body.LocalToWorld(new Vec3d(c.X + .5, c.Y + .5, c.Z + .5)); int rgb = capi.World.ApplyColorMapOnRgba(block.ClimateColorMapResolved, block.SeasonColorMapResolved, ColorUtil.WhiteArgb, (int)at.X, (int)System.Math.Clamp(at.Y, 1, capi.World.BlockAccessor.MapSizeY - 1), (int)at.Z);
+            if (mesh.Rgba == null || mesh.ColorMapIdsCount == 0 || (mesh.ClimateColorMapIds == null && mesh.SeasonColorMapIds == null)) return;
+            var maps = (capi.World as Vintagestory.Client.NoObf.ClientMain)?.ColorMaps;
+            var at = body.LocalToWorld(new Vec3d(c.X + .5, c.Y + .5, c.Z + .5));
+            int ax = (int)at.X, ay = (int)System.Math.Clamp(at.Y, 1, capi.World.BlockAccessor.MapSizeY - 1), az = (int)at.Z;
+            int lastKey = -1, lastRgb = -1;
             for (int q = 0; q < mesh.VerticesCount / 4; q++)
             {
-                if (!(mesh.ClimateColorMapIds != null && q < mesh.ColorMapIdsCount && mesh.ClimateColorMapIds[q] > 0 || mesh.SeasonColorMapIds != null && q < mesh.ColorMapIdsCount && mesh.SeasonColorMapIds[q] > 0)) continue;
-                for (int v = q * 16; v < q * 16 + 16; v += 4) for (int k = 0; k < 3; k++) mesh.Rgba[v + k] = (byte)(mesh.Rgba[v + k] * (rgb >> 8 * k & 255) / 255);
+                byte cid = mesh.ClimateColorMapIds != null && q < mesh.ColorMapIdsCount ? mesh.ClimateColorMapIds[q] : (byte)0;
+                byte sid = mesh.SeasonColorMapIds != null && q < mesh.ColorMapIdsCount ? mesh.SeasonColorMapIds[q] : (byte)0;
+                if (cid == 0 && sid == 0) continue;
+                int key = cid | (sid << 8);
+                if (key != lastKey)
+                {
+                    var cm = cid > 0 && maps != null && cid <= maps.Count ? maps.GetValueAtIndex(cid - 1) : block.ClimateColorMapResolved;
+                    var sm = sid > 0 && maps != null && sid <= maps.Count ? maps.GetValueAtIndex(sid - 1) : block.SeasonColorMapResolved;
+                    lastRgb = capi.World.ApplyColorMapOnRgba(cm, sm, ColorUtil.WhiteArgb, ax, ay, az, false);
+                    lastKey = key;
+                }
+                for (int v = q * 16; v < q * 16 + 16; v += 4) for (int k = 0; k < 3; k++) mesh.Rgba[v + k] = (byte)(mesh.Rgba[v + k] * (lastRgb >> 8 * k & 255) / 255);
             }
         }
 

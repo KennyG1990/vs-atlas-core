@@ -17,6 +17,7 @@ namespace AtlasCore.Physics
         {
             new(0.15, 0.2, 0.15), new(0.85, 0.2, 0.15), new(0.15, 0.2, 0.85), new(0.85, 0.2, 0.85), new(0.5, 0.8, 0.5)
         };
+        static readonly V3[] SimpleSamples = { new(0.5, 0.5, 0.5) };
 
         struct Hits
         {
@@ -61,7 +62,7 @@ namespace AtlasCore.Physics
                 // A body lying against something pivots around the point it touches: turning needs a little room to step back.
                 var stepBack = new Vec3d(0, 0, 0);
                 double away = System.Math.Sqrt(wanted.Nx * wanted.Nx + wanted.Nz * wanted.Nz);
-                if (!keepRot && away > 1e-6)
+                if (!keepRot && !body.Simple && away > 1e-6)
                     foreach (double d in new[] { 0.02, 0.06 })
                     {
                         var p = new Vec3d(fromPos.X + wanted.Nx / away * d, toPos.Y, fromPos.Z + wanted.Nz / away * d);
@@ -81,7 +82,7 @@ namespace AtlasCore.Physics
                 else body.LinearVelocity = new Vec3d(keepX ? v.X : -0.1 * v.X, v.Y, keepZ ? v.Z : -0.1 * v.Z);
             }
 
-            if (before.Total > 0) EaseOut(body, world, land, near);
+            if (before.Total > 0 && !body.Simple) EaseOut(body, world, land, near);
         }
 
         /// <summary>A body that starts inside something (built touching a wall, say) is eased out sideways.</summary>
@@ -101,10 +102,11 @@ namespace AtlasCore.Physics
             nx /= len; nz /= len;                                   // from b towards a
             double closing = (a.LinearVelocity.X - b.LinearVelocity.X) * nx + (a.LinearVelocity.Z - b.LinearVelocity.Z) * nz;
             if (closing >= 0) return;
-            double ia = 1.0 / a.Moves, ib = b.IsAnchored ? 0.0 : 1.0 / b.Moves;
+            bool fixedB = b.IsAnchored || b.Axle != null;
+            double ia = 1.0 / a.Moves, ib = fixedB ? 0.0 : 1.0 / b.Moves;
             double j = -1.1 * closing / (ia + ib);
             a.LinearVelocity = new Vec3d(a.LinearVelocity.X + j * ia * nx, a.LinearVelocity.Y, a.LinearVelocity.Z + j * ia * nz);
-            if (b.IsAnchored) return;
+            if (fixedB) return;
             b.LinearVelocity = new Vec3d(b.LinearVelocity.X - j * ib * nx, b.LinearVelocity.Y, b.LinearVelocity.Z - j * ib * nz);
             b.Wake();
         }
@@ -121,10 +123,12 @@ namespace AtlasCore.Physics
                 var mid = turn.Out(chunk.Mid - com); var room = turn.Room(chunk.Half); bool ground = land.Any(at + mid - room, at + mid + room); List<SubGridBody> by = null;
                 if (near != null) foreach (var o in near) if (o.Map.Near(o.Turn.In(at + mid - Rope.Of(o.Position)) + Rope.Of(o.LocalCenterOfMass), o.Turn.RoomIn(room + new V3(.1, .1, .1)))) (by ??= new()).Add(o);
                 if (!ground && by == null) continue;
-                for (int i = chunk.Outer; i < chunk.OuterEnd; i++)
+                var samples = body.Simple ? SimpleSamples : Samples;
+                int outerStep = body.Simple && map.Outer.Length > 48 ? System.Math.Max(1, map.Outer.Length / 48) : 1;
+                for (int i = chunk.Outer; i < chunk.OuterEnd; i += outerStep)
                 {
                     var c = map.Outer[i];
-                    foreach (var s in Samples)
+                    foreach (var s in samples)
                     {
                         var r = turn.Out(c.X + s.X - com.X, c.Y + s.Y - com.Y, c.Z + s.Z - com.Z); var w = at + r;
                         if (ground)
@@ -143,7 +147,7 @@ namespace AtlasCore.Physics
                             double reach = other.BoundingRadius + 1.0; var o = w - Rope.Of(other.Position);
                             if (o.Dot(o) > reach * reach) continue;
                             var l = other.Turn.In(o) + Rope.Of(other.LocalCenterOfMass);
-                            if (!other.HasCell((int)System.Math.Floor(l.X), (int)System.Math.Floor(l.Y), (int)System.Math.Floor(l.Z))) continue;
+                            if (!other.Map.HasHard((int)System.Math.Floor(l.X), (int)System.Math.Floor(l.Y), (int)System.Math.Floor(l.Z))) continue;
                             hits.Bodies++;
                             hits.Other = other;
                             hits.Nx -= r.X; hits.Nz -= r.Z;

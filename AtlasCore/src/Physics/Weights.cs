@@ -65,7 +65,7 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>A plain cube, a slab, stairs: its boxes are what it is.</summary>
-        static bool Whole(Block b) => b.DrawType is EnumDrawType.Cube or EnumDrawType.TopSoil || b.Shape?.Base?.Path is "block/basic/cube" && b.Attributes?["shape"].Exists != true;
+        static bool Whole(Block b) => b.DrawType is EnumDrawType.Cube or EnumDrawType.TopSoil || (b.Shape?.Base?.Path is "block/basic/cube" or "block/basic/cube-masonry" || b.SideSolid.All && b.EntityClass == null) && b.Attributes?["shape"].Exists != true;
 
         static readonly Dictionary<int, bool> hollow = new();
         static bool Hollow(Block b)

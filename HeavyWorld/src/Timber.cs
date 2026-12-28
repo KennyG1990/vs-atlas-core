@@ -41,6 +41,9 @@ namespace HeavyWorld
 
             var all = new List<BlockPos> { seed }; all.AddRange(tree.All.Where(p => !p.Equals(seed)));
             var body = atlas.Assemble("tree", all, new Dictionary<string, string> { [Is] = "1", ["atlasBrushes"] = "1", ["atlasStood"] = FormattableString.Invariant($"{seed.X} {seed.Y} {seed.Z}") }); if (body == null) return null;
+            // Anything built onto the tree (a treehouse, say) loses its anchor when the tree goes.
+            if (HeavyWorldSystem.Structures is { } st && HeavyWorldSystem.BuildingsOn(api.World))
+                foreach (var p in tree.Wood) foreach (var f in BlockFacing.ALLFACES) { var n = p.AddCopy(f); var nb = Ba.GetBlock(n, BlockLayersAccess.Solid); if (!Buildings.IsVoid(nb) && !Buildings.IsNatural(nb)) { st.OnRemoved(p, 0, (by as EntityPlayer)?.Player); break; } }
             // It turns about the edge of its foot on the side it falls to.
             double reach = tree.Foot.Max(p => Math.Max((p.X - x) * dx, (p.X + 1 - x) * dx) + Math.Max((p.Z - z) * dz, (p.Z + 1 - z) * dz)); Vec3d edge = new(x + dx * reach, low, z + dz * reach), axis = new(dz, 0, -dx);
             Vec3d com = body.LocalToWorld(body.LocalCenterOfMass) - edge; double out_ = com.X * dx + com.Z * dz, up = Math.Max(.5, com.Y), arm = Math.Sqrt(out_ * out_ + up * up), about = body.Inertia.X * axis.X * axis.X + body.Inertia.Z * axis.Z * axis.Z + body.Mass * arm * arm;
