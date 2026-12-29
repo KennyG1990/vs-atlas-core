@@ -19,7 +19,7 @@ namespace AtlasCore.Physics
         /// <summary>A tree digs its twigs into the ground, and stays on a slope where a smooth hull would slide.</summary>
         const double Twigs = 0.65;
         internal static System.Action<string> Trace;
-        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; public byte RollAxis; public byte SurfaceKind; public double SurfaceMu; }
+        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; public int SurfaceId; public byte RollAxis; public byte SurfaceKind; public double SurfaceMu; }
 
         const byte SurfGround = 0, SurfRoad = 1, SurfSnow = 2, SurfIce = 3;
 
@@ -119,7 +119,7 @@ namespace AtlasCore.Physics
                     double qx = p.X - System.Math.Sign(r.X) * .1, qz = p.Z - System.Math.Sign(r.Z) * .1;
                     if (ground)
                     {
-                        double top = double.NegativeInfinity, topMu = 1.0; byte topKind = SurfGround; var topMat = EnumBlockMaterial.Air; int y0 = (int)System.Math.Floor(p.Y - .02), wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz);
+                        int topId = 0; double top = double.NegativeInfinity, topMu = 1.0; byte topKind = SurfGround; var topMat = EnumBlockMaterial.Air; int y0 = (int)System.Math.Floor(p.Y - .02), wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz);
                         for (int y = y0; y <= y0 + 1; y++)
                         {
                             if (!land.Solid(wx, y, wz)) break;
@@ -131,13 +131,13 @@ namespace AtlasCore.Physics
                                     if (x != null && qx - bp.X >= x.X1 && qx - bp.X <= x.X2 && qz - bp.Z >= x.Z1 && qz - bp.Z <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01))
                                     {
                                         double cand = y + x.Y2;
-                                        if (cand > top) { top = cand; ClassifySurface(b, ba, snowProbe, wx, y, wz, out topMu, out topKind); topMat = b.BlockMaterial; }
+                                        if (cand > top) { topId = b.Id; top = cand; ClassifySurface(b, ba, snowProbe, wx, y, wz, out topMu, out topKind); topMat = b.BlockMaterial; }
                                     }
                             if (top == was) break;
                         }
                         if (top - p.Y > -.02 && top - p.Y < 1.35)
                         {
-                            (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, RollAxis = fRoll, SurfaceKind = topKind, SurfaceMu = topMu });
+                            (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, RollAxis = fRoll, SurfaceId = topId, SurfaceKind = topKind, SurfaceMu = topMu });
                             double approach = -(lin + ang.Cross(r)).Y;
                             if (approach >= 0.5) RecordLand(p, f, new V3(0, 1, 0), approach, topMat);
                         }
@@ -202,7 +202,7 @@ namespace AtlasCore.Physics
                             {
                                 double rimMu = 1.0; byte rimKind = SurfGround;
                                 if (n.Y > .5) ClassifySurface(b, ba, snowProbe, bx, by1, bz, out rimMu, out rimKind);
-                                (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt, SurfaceKind = rimKind, SurfaceMu = rimMu });
+                                (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt, SurfaceId = b.Id, SurfaceKind = rimKind, SurfaceMu = rimMu });
                                 double approach = -v.Dot(n);
                                 if (approach >= 0.5) RecordLand(p, f, n, approach, b.BlockMaterial);
                             }
@@ -382,6 +382,40 @@ namespace AtlasCore.Physics
                 if (support && c[i].On == null) onWorld = true;
                 if (others[i] is not { Fixed: false } o) continue;
                 o.Tell(); if (c[i].Push > 0 && o.Body.IsSleeping) o.Body.Wake();
+            }
+            if (onWorld && Impact.TreeLanding.Pending(body))
+            {
+                double best = 0;
+                int surface = 0;
+                V3 point = default;
+                foreach (var h in c)
+                {
+                    if (h.On != null || h.N.Y <= .5 || h.Push <= 0) continue;
+                    double closing = -(lin + ang.Cross(h.R)).Dot(h.N);
+                    double work = .5 * h.Push * closing;
+                    if (closing <= 1 || work <= best) continue;
+                    // For an inverted edge contact R already lies on the terrain.
+                    V3 q = at + h.R;
+                    int id = h.SurfaceId;
+                    if (id == 0)
+                    {
+                        for (int k = 0; k < 4; k++)
+                        {
+                            bp.Set((int)System.Math.Floor(q.X - (k & 1) * .001),
+                                (int)System.Math.Floor(q.Y - .001), (int)System.Math.Floor(q.Z - (k >> 1) * .001));
+                            var edge = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
+                            if (edge.Id == 0 || edge.IsLiquid() || edge.BlockMaterial == EnumBlockMaterial.Leaves) continue;
+                            id = edge.Id;
+                            break;
+                        }
+                    }
+                    else q += h.N * h.Depth;
+                    if (id <= 0) continue;
+                    surface = id;
+                    point = q;
+                    best = work;
+                }
+                if (surface > 0) Impact.TreeLanding.Strike(body, surface, Rope.Of(point), best);
             }
             return held;
         }

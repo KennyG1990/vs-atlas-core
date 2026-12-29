@@ -12,7 +12,9 @@ def stone_sounds():
     bank=root/'AtlasCore/assets/atlasphysics/sounds/impact'
     for path in sorted(bank.glob('*.ogg')):
         pair=path.stem.split('-')
-        if pair[0]=='stone' or pair[1:] == ['stone']:
+        if pair[-1].isdigit():
+            pair.pop()
+        if 'axe' not in pair and (pair[0]=='stone' or pair[1:] == ['stone']):
             yield path
 
 def build(name, sources, refs=(), folder=None, rig_version=None):

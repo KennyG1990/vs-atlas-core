@@ -1,5 +1,7 @@
 using System;
 using System.Reflection;
+using System.Collections.Generic;
+using System.Linq;
 using AtlasCore.Impact;
 using Material=Vintagestory.API.Common.EnumBlockMaterial;
 
@@ -7,6 +9,25 @@ public sealed partial class FieldChecks
 {
     void Audio()
     {
+        var takes=new[]{typeof(KineticImpacts),typeof(Trebuchet.Machine)}.Select(owner=>
+            owner.Assembly.GetType(owner.Namespace+".ImpactSound",true)
+                .GetMethod("Take",BindingFlags.NonPublic|BindingFlags.Static)).ToArray();
+        bool distinct=true;
+        string[] keys={"stone-wood","stone-wood-break","stone-body","metal-wood-axe","slide"};
+        foreach(var key in keys)
+        {
+            var set=new HashSet<string>();
+            var previous=new Queue<string>();
+            for(int i=0;i<120;i++)
+            {
+                string name=(string)takes[i%2].Invoke(null,new object[]{api,"test-"+key});
+                distinct&=set.Add(name) && !previous.Contains(name);
+                previous.Enqueue(name);
+                if(previous.Count==5)previous.Dequeue();
+                if(i%6==5)set.Clear();
+            }
+        }
+        Check(distinct,"shared shuffle across both assemblies and five distinct takes across boundaries");
         var metals=Material.Metal;
         var families=new (Material id,string name)[] {
             (Material.Glass,"glass"),(Material.Gravel,"gravel"),(metals,"metal"),
