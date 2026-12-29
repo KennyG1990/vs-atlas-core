@@ -57,6 +57,8 @@ namespace AtlasCore.Net
         [ProtoMember(26)] public bool Corner;
         /// <summary>Breathable cabin air fraction [0..1] for each hull basin.</summary>
         [ProtoMember(27)] public double[] BasinAir;
+        /// <summary>True when the body was supported by water or terrain when saved, so reload holds it safely until chunks load.</summary>
+        [ProtoMember(28)] public bool Supported;
 
         /// <summary>Puts plain blocks away. A place is told by its distance from the one before.</summary>
         public void Pack(IEnumerable<(int X, int Y, int Z, string Code)> blocks)

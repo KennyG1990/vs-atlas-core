@@ -169,7 +169,8 @@ namespace AtlasCore.Physics
             double dt,
             IWorldAccessor world,
             System.Func<Guid, SubGridBody> getBody,
-            IReadOnlyCollection<SubGridBody> allBodies)
+            IReadOnlyCollection<SubGridBody> allBodies,
+            IReadOnlySet<Guid> deferred = null)
         {
             var active = new List<JointState>();
             lock (gate) foreach (var j in joints.Values) if (j.Turns == null) active.Add(j);       // what hangs on an axle needs no solving
@@ -186,6 +187,7 @@ namespace AtlasCore.Physics
                     var bodyA = getBody(j.Spec.BodyAId);
                     if (bodyA == null) continue;
                     var bodyB = j.Spec.BodyBId != Guid.Empty ? getBody(j.Spec.BodyBId) : null;
+                    if (deferred != null && (deferred.Contains(bodyA.Id) || (bodyB != null && deferred.Contains(bodyB.Id)))) continue;
 
                     switch (j.Spec.Type)
                     {
@@ -386,6 +388,7 @@ namespace AtlasCore.Physics
             double comp = restLen - hitDist;
             j.Handle.LastStrain = comp;
             if (carrierHit != null) a.CarrierBodyId = carrierHit.Id;
+            else a.WheelOnWorld = true;
 
             var upW = new Vec3d(0, 1, 0);
             var ptVel = a.LinearVelocity + SubGridBody.Cross(a.AngularVelocity, mountW - a.Position);
