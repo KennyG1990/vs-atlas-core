@@ -599,14 +599,28 @@ namespace AtlasCore.Physics
                 else if (!b.IsTank && !Leak(b)) b.Water = System.Math.Max(0, b.Water - 0.05 * dt);                    // the crew bails non-tank hulls
                 bool Leak(Basin b)
                 {
-                    if (b.Leaks.Count == 0) return false; bool runs = false; double inside = b.Water > 0 ? b.Level : double.MinValue;
-                    foreach (var (hole, area) in b.Leaks)
+                    if (b.Leaks.Count == 0 && b.DynamicLeaks.Count == 0) return false;
+                    bool runs = false;
+                    double inside = b.Water > 0 ? b.Level : double.MinValue;
+                    void Flow(List<(V3 At, double Area)> holes)
                     {
-                        // What stands above the hole on either side pushes through it, as out of a barrel.
-                        var p = at + turn.Out(hole - com); double surf = sea.Dry ? double.NegativeInfinity : SurfAt(p.X, p.Z);
-                        double head = (sea.Dry || double.IsNegativeInfinity(surf) ? 0 : System.Math.Max(0, surf - p.Y)) - System.Math.Max(0, inside - hole.Y); if (System.Math.Abs(head) < .002) { runs |= b.Water > 0; continue; }
-                        b.Water = System.Math.Clamp(b.Water + System.Math.Sign(head) * .6 * area * System.Math.Sqrt(2 * G * System.Math.Abs(head)) * dt, 0, b.Volume); runs |= head > 0;
+                        for (int hi = 0; hi < holes.Count; hi++)
+                        {
+                            var (hole, area) = holes[hi];
+                            // What stands above the hole on either side pushes through it, as out of a barrel.
+                            var p = at + turn.Out(hole - com); double surf = sea.Dry ? double.NegativeInfinity : SurfAt(p.X, p.Z);
+                            double outsideHead = (sea.Dry || double.IsNegativeInfinity(surf)) ? 0 : System.Math.Max(0, surf - p.Y);
+                            // For orifices in a 1-block-thick bottom slab below b.Floor, interior back-pressure is the interior fluid depth above b.Floor (not counting solid floor thickness as fluid); for side openings at or above b.Floor, use hole.Y directly.
+                            double insideRefY = System.Math.Max(hole.Y, b.Floor);
+                            double insideHead = b.Water > 0 ? System.Math.Max(0, inside - insideRefY) : 0;
+                            double head = outsideHead - insideHead;
+                            if (System.Math.Abs(head) < .002) { runs |= b.Water > 0; continue; }
+                            b.Water = System.Math.Clamp(b.Water + System.Math.Sign(head) * .6 * area * System.Math.Sqrt(2 * G * System.Math.Abs(head)) * dt, 0, b.Volume);
+                            runs |= head > 0;
+                        }
                     }
+                    if (b.Leaks.Count > 0) Flow(b.Leaks);
+                    if (b.DynamicLeaks.Count > 0) Flow(b.DynamicLeaks);
                     return runs;
                 }
                 if (System.Math.Abs(b.Water - had) > 1e-5 * dt) body.Wake();          // while water comes or goes it does not lie still, however still it lies

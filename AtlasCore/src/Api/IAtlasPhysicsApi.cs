@@ -319,6 +319,9 @@ namespace AtlasCore.Api
         public double Distance { get; init; }
     }
 
+    /// <summary>Single solid-terrain impact reported by Layer-0 contact resolution (Cell in body-local coordinates, blocked closing speed in blocks/s).</summary>
+    public readonly record struct TerrainStrike(BlockPos Cell, Vec3d WorldPos, double Speed, double MassKg, EnumBlockMaterial TerrainMaterial);
+
     public interface ISubGridBody
     {
         Guid Id { get; }
@@ -389,6 +392,8 @@ namespace AtlasCore.Api
         /// <summary>Numbers that change all the time (a shaft's speed, a rudder's angle). Set on the server, they reach every player's game smoothly, in step with the movement.</summary>
         void SetSignal(string key, double value);
         double GetSignal(string key);
+        /// <summary>Consumes and returns solid-terrain strikes recorded since the previous call (empty when none occurred).</summary>
+        IReadOnlyList<TerrainStrike> PopTerrainStrikes();
     }
 
     /// <summary>Cloth that keeps hot air from rising away. What it carries follows from its size and from how hot it is, nothing else.</summary>
@@ -436,6 +441,16 @@ namespace AtlasCore.Api
         double Level { get; }
         bool Contains(int x, int y, int z);
         bool Borders(int x, int y, int z);
+        /// <summary>Active dynamic orifice leaks (body-local position and area in m^2) simulated via Torricelli orifice flow.</summary>
+        IReadOnlyList<(Vec3d LocalPos, double Area)> Leaks { get; }
+        /// <summary>Total active dynamic orifice leak area on this cavity in m^2.</summary>
+        double LeakArea { get; }
+        /// <summary>Adds or enlarges a localized dynamic orifice leak on this cavity (area clamped to [0.002, 0.25] m^2, capped at 16 per cavity).</summary>
+        bool AddLeak(Vec3d localPos, double areaSqM);
+        /// <summary>Seals the nearest dynamic leak within <paramref name="radius"/> blocks of <paramref name="localPos"/> (or the largest leak when <paramref name="localPos"/> is null).</summary>
+        bool PatchLeak(Vec3d localPos, double radius = 2.0);
+        /// <summary>Clears all dynamic orifice leaks on this cavity.</summary>
+        void ClearLeaks();
     }
 
     /// <summary>The blocks around a block, whether it stands in the world or sails on a body.</summary>
