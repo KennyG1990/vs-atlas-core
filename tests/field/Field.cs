@@ -159,6 +159,7 @@ public sealed partial class FieldChecks : ModSystem
         unloaded.Disturb(new BlockPos(1,20,1,0)); Check(unloaded.Pending==0,"unloaded snow ignored");
         if(part=="snow")
         {
+            SnowSounds();
             // Independent active fronts across the same hill. Measure warm queue time
             // including terrain writes without permanently changing the reload fixture.
             List<int> prior=null;
@@ -246,6 +247,37 @@ public sealed partial class FieldChecks : ModSystem
                 Done();
             });
         },50);
+    }
+
+    void SnowSounds()
+    {
+        var assembly=typeof(Avalanche).Assembly;
+        var type=assembly.GetType("AtlasCore.Snow.SnowAudio",true);
+        var step=assembly.GetType("AtlasCore.Snow.SnowTravel",true);
+        var binding=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var sound=Activator.CreateInstance(type);
+        var track=type.GetMethod("Track",binding);
+        var take=type.GetMethod("Take",binding);
+        int Move(long at,int x)
+        {
+            var s=Activator.CreateInstance(step);
+            foreach(var field in new[]{"Amount","Depth","Dx"})step.GetField(field).SetValue(s,1);
+            step.GetField("Seconds").SetValue(s,.25f);
+            step.GetField("X").SetValue(s,x);
+            return (int)track.Invoke(sound,new object[]{at,s});
+        }
+        bool Emit(long at,int i)=>(bool)take.Invoke(sound,new object[]{i,at,null});
+        int near=Move(100,0);
+        Check(!Emit(100,near),"one isolated snow transfer is quiet");
+        Check(Move(110,1)==near && Emit(110,near) && !Emit(110,near),"one avalanche cue for adjacent transfers");
+        for(int k=0;k<64;k++)Move(140,2);
+        Check(!Emit(140,near) && !Emit(5000,near),"no per-cell echo or scheduled sound at rest");
+        int far=Move(140,90);
+        Check(far!=near && Move(140,91)==far && Emit(140,far),"distant moving snow has a separate voice");
+        bool stable=true;
+        for(long t=440;t<3910;t+=300)
+            stable&=Move(t,3)==near && !Emit(t,near);
+        Check(stable && Move(3910,4)==near && Emit(3910,near),"continued snow can play a fresh take after the previous clip");
     }
 
     void RigChecks()

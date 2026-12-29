@@ -108,6 +108,19 @@ namespace AtlasCore.Physics
                     foreach (var (s, _) in leans) if (Solid(world, near, Spot(s, a), out _)) { hit = true; break; }
                     if (hit) hi = mid; else lo = mid;
                 }
+                // A leaning tree can meet a hillside before its hinge releases.
+                // Use the first blocked angle, never a joint limit or another body.
+                if (Impact.TreeLanding.Pending(b))
+                {
+                    foreach (var (s, _) in leans)
+                    {
+                        var point = Spot(s, a0 + (a1 - a0) * hi);
+                        double closing = -Speed * SubGridBody.Cross(Along, point - At).Y;
+                        if (closing <= 1 || !Solid(world, null, point, out _)) continue;
+                        var ground = world.BlockAccessor.GetBlock(point.AsBlockPos, BlockLayersAccess.MostSolid);
+                        if (Impact.TreeLanding.Strike(b, ground.Id, point, .5 * Inertia(b) * Speed * Speed)) break;
+                    }
+                }
                 double stop = a0 + (a1 - a0) * lo; Shove(b, stop);
                 // Flat on the ledge or upright against the wall it is exactly that, flush with what it was built to fit.
                 double square = System.Math.Round(stop / Quarter) * Quarter; return Stopped != 0 && System.Math.Abs(square - stop) * Reach(b) < .03 ? square : stop;
