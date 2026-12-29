@@ -134,6 +134,34 @@ public sealed partial class FieldChecks
         Check(k.Detached==0 && cells.All(e=>ba.GetBlock(e.Key).Id==e.Value),"protected roof vetoes the whole detachment");
         Clear();
         at=unclaimed;
+        // Keep the original placed-log fixture with its leafy crown as a
+        // negative control. Only a grown trunk should consume a variation.
+        const string key="atlasphysics.treefall.v1";
+        var play=(System.Func<Vec3d,int,int>)api.ObjectCache[key];
+        var calls=new List<int>();
+        api.ObjectCache[key]=(System.Func<Vec3d,int,int>)((at,n)=>{
+            int id=play(at,n);
+            calls.Add(id);
+            return id;
+        });
+        try
+        {
+            Make(true);Place();Strike();process(.033f);
+            var post=sim.GetAllBodies().Single(b=>b.Tags.ContainsKey("atlasImpactOrigin"));
+            Check(calls.Count==0 && sim.RemoveBody(post.Id),"placed log post with leaves has no tree sound");
+            int grown=Id("log-grown-pine-ud");
+            for(int n=0;n<12;n++)
+            {
+                Make(true);
+                for(int y=1;y<=10;y++)Add(0,y,0,grown);
+                Place();Strike();process(.033f);
+                var fallen=sim.GetAllBodies().Single(b=>b.Tags.ContainsKey("atlasImpactOrigin"));
+                if(calls.Count!=n+1 || !sim.RemoveBody(fallen.Id))throw new Exception("expected one sound per tree");
+            }
+            Check(calls.All(id=>id>=1 && id<=6) && calls.Take(6).Distinct().Count()==6 &&
+                calls.Skip(6).Distinct().Count()==6 && calls[5]!=calls[6],"two shuffled sets without adjacent repeats");
+        }
+        finally { api.ObjectCache[key]=play; }
         int sample=0;
         var shapes=new string[2];
         ISubGridBody last=null;
