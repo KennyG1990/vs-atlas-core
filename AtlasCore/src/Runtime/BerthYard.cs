@@ -213,8 +213,8 @@ namespace AtlasCore.Runtime
                 return tree;
             }
 
-            /// <summary>What is left of a chiselled block, and of what. Nothing for any other.</summary>
-            double? Weight(int x, int y, int z) => Weights.Of(Ba.GetBlockEntity(Pos(x, y, z)));
+            /// <summary>What a chiselled block, custom IWeighs block, or container plus its cargo weighs. Nothing for plain blocks.</summary>
+            (double Kg, double Cargo)? Weight(int x, int y, int z) => Weights.Of(Ba.GetBlockEntity(Pos(x, y, z)), out double cargo) is { } kg ? (kg, cargo) : null;
 
             Cuboidf[] Shape(int x, int y, int z)
             {

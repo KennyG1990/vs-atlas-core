@@ -17,7 +17,7 @@ namespace AtlasCore.Physics
         };
         static readonly Dictionary<string, double> rocks = new()
         {
-            ["andesite"] = 2770, ["basalt"] = 2900, ["bauxite"] = 2400, ["chalk"] = 2350, ["chert"] = 2560, ["claystone"] = 2070, ["conglomerate"] = 2570, ["granite"] = 2700, ["greenmarble"] = 2700, ["redmarble"] = 2700, ["whitemarble"] = 2700, ["halite"] = 2170, ["kimberlite"] = 2470, ["limestone"] = 2650, ["obsidian"] = 2400,
+            ["andesite"] = 2770, ["basalt"] = 2900, ["bauxite"] = 2400, ["chalk"] = 2350, ["chert"] = 2560, ["claystone"] = 2070, ["conglomerate"] = 2570, ["flint"] = 2600, ["granite"] = 2700, ["greenmarble"] = 2700, ["redmarble"] = 2700, ["whitemarble"] = 2700, ["halite"] = 2170, ["kimberlite"] = 2470, ["limestone"] = 2650, ["obsidian"] = 2400,
             ["peridotite"] = 3090, ["phyllite"] = 2740, ["sandstone"] = 2250, ["scoria"] = 1250, ["shale"] = 2500, ["slate"] = 2800, ["suevite"] = 2220, ["travertine"] = 2310, ["tuff"] = 2110, ["anthracite"] = 1550, ["quartz"] = 2650
         };
         static readonly Dictionary<string, double> metals = new()
@@ -38,6 +38,7 @@ namespace AtlasCore.Physics
         };
 
         static readonly Dictionary<int, double> known = new();
+        static readonly Dictionary<int, double> knownItems = new();
         /// <summary>Kilograms in a cubic metre of what this block is made of.</summary>
         public static double Density(Block b)
         {
@@ -46,6 +47,58 @@ namespace AtlasCore.Physics
             d = b.Attributes?["atlasDensity"].AsDouble(0) ?? 0;          // a block that is not solid through and through says so itself
             if (d <= 0 && !named.TryGetValue(b.FirstCodePart(), out d) && table != null && b.Variant != null) foreach (var v in b.Variant.Values) if (v != null && table.TryGetValue(v, out d)) break;
             if (d <= 0) d = Usual(b.BlockMaterial); lock (known) known[b.Id] = d; return d;
+        }
+
+        static bool LookupVariant(IDictionary<string, string> variant, Dictionary<string, double> table, out double d)
+        {
+            d = 0;
+            if (variant == null) return false;
+            foreach (var v in variant.Values)
+            {
+                if (string.IsNullOrEmpty(v)) continue;
+                if (table.TryGetValue(v, out d)) return true;
+                if (v.StartsWith("native", System.StringComparison.Ordinal) && table.TryGetValue(v.Substring(6), out d)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Kilograms in a cubic metre of the material an item or block collectible is made of.</summary>
+        public static double Density(CollectibleObject item)
+        {
+            if (item == null) return 600;
+            if (item is Block b) return Density(b);
+            if (item.Id > 0) lock (knownItems) if (knownItems.TryGetValue(item.Id, out double was)) return was;
+            double d = item.Attributes?["atlasDensity"].AsDouble(0) ?? 0;
+            string part = item.FirstCodePart() ?? "";
+            if (d <= 0 && named.TryGetValue(part, out double nd)) d = nd;
+            if (d <= 0)
+            {
+                if (part is "ingot" or "plate" or "metalrod" or "metalchain" or "metalnailsandstrips" or "metalbit" or "nugget" or "anvil" or "anvilpart" or "pickaxe" or "axe" or "shovel" or "sword" or "blade" or "falx" or "armor" or "gear" or "chisel" or "hammer" or "saw" or "scythe" or "shears" or "spear" or "cleaver" or "knife" or "wrench" or "prospectingpick" or "adze" or "helvehammer" or "metalplate" or "metalscale" or "chain")
+                    d = LookupVariant(item.Variant, metals, out double md) ? md : LookupVariant(item.Variant, rocks, out double rd) ? rd : 7850;
+                else if (part is "stone" or "ore" or "crushed" or "flint" or "clearquartz" or "gem" or "salt" or "lime" or "quicklime" or "slakedlime" or "borax" or "alum" or "sulfur" or "potash" or "cinnabar" or "lapis" or "sylvite" or "halite" or "powdered" or "mortar")
+                    d = LookupVariant(item.Variant, rocks, out double rd) ? rd : LookupVariant(item.Variant, metals, out double md) ? System.Math.Min(md, 4500) : 2600;
+                else if (part is "clay" or "fireclay" or "redclay" or "blueclay" or "brick" or "rawclay" or "compost" or "rot" or "ash" or "bonemeal")
+                    d = part.Contains("clay") ? 1760 : 1600;
+                else if (part is "charcoal") d = 400;
+                else if (part is "coal" or "coke" or "lignite" or "bituminous") d = 1350;
+                else if (part is "anthracite") d = 1550;
+                else if (part is "peat" or "peatbrick") d = 850;
+                else if (part is "plank" or "firewood" or "stick" or "bark" or "board" or "beam" or "handle" or "haft" or "axle" or "hoop")
+                    d = LookupVariant(item.Variant, woods, out double wd) ? wd : 600;
+                else if (part is "leather" or "hide" or "pelt" or "fat" or "beeswax" or "resin" or "tallow" or "candle")
+                    d = 860;
+                else if (part is "linen" or "cloth" or "flax" or "flaxfibers" or "flaxtwine" or "twine" or "rope" or "coil" or "canvas" or "wool" or "feather" or "paper" or "parchment" or "drygrass" or "cattailtops" or "cattailroot" or "papyrus" or "hay" or "straw" or "reed")
+                    d = 300;
+                else if (item.NutritionProps != null || part is "grain" or "flour" or "dough" or "bread" or "vegetable" or "fruit" or "legume" or "redmeat" or "poultry" or "bushmeat" or "cheese" or "egg" or "honeycomb" or "berry" or "mushroom" or "seeds" or "pie" or "stew" or "porridge" or "soup" or "jam")
+                    d = 500;
+                else if (LookupVariant(item.Variant, metals, out double md2)) d = md2;
+                else if (LookupVariant(item.Variant, rocks, out double rd2)) d = rd2;
+                else if (LookupVariant(item.Variant, woods, out double wd2)) d = wd2;
+                else if (item.MaterialDensity > 0) d = System.Math.Clamp(item.MaterialDensity, 150, 3000);
+                else d = 600;
+            }
+            if (item.Id > 0) lock (knownItems) knownItems[item.Id] = d;
+            return d;
         }
         /// <summary>Bending strength (modulus of rupture) of dry woods, in MPa (N/mm²).</summary>
         static readonly Dictionary<string, double> woodStrength = new()
