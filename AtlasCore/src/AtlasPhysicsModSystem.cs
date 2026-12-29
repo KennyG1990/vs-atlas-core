@@ -211,6 +211,7 @@ namespace AtlasCore
                 BerthPatches.ServerAboard = null;
                 // Whoever left the world while on a rope would hang on nothing in the next one.
                 RopeHands.Server.Clear();
+                chunkReqAt.Clear();
                 WayFinder.Reset();
                 sapi.Event.SaveGameLoaded -= OnSaveGameLoaded;
                 sapi.Event.GameWorldSave -= OnGameWorldSave; sapi.Event.OnEntitySpawn -= CollisionPatches.Appears; sapi.Event.OnEntityLoaded -= CollisionPatches.Appears; sapi.Event.OnEntityDespawn -= OnEntityDespawn;
@@ -281,6 +282,8 @@ namespace AtlasCore
         readonly HashSet<Guid> jointedBuf = new(), tiedBodiesBuf = new(), deferredBuf = new();
         readonly Dictionary<Guid, double> bodyStepDtBuf = new();
         readonly List<Vec3d> observerBuf = new();
+        readonly Dictionary<Guid, double> chunkReqAt = new();
+        readonly HashSet<Guid> loadedFootprintBuf = new();
         readonly Dictionary<long, (double At, double Exp)> swimmerExpCache = new();
         double swimmerCachePruneAt;
         static readonly List<SubGridBody> emptyBodies = new();
@@ -366,6 +369,7 @@ namespace AtlasCore
             jointedBuf.Clear();
             tiedBodiesBuf.Clear();
             deferredBuf.Clear();
+            loadedFootprintBuf.Clear();
             bodyStepDtBuf.Clear();
             observerBuf.Clear();
 
@@ -422,6 +426,9 @@ namespace AtlasCore
                 return true;
             }
 
+            // Pass 1a: Distant half-rate deferral and unloaded-chunk safety checks (before applying forces or solving coupled constraints).
+            var streamWanted = new HashSet<Guid>();
+            var chunkBounds = new Dictionary<Guid, (int Cx0, int Cz0, int Cx1, int Cz1)>();
             foreach (var body in list)
             {
                 if (ShouldDeferDistant(body))
@@ -431,6 +438,78 @@ namespace AtlasCore
                     DistantStepsSkipped++;
                     continue;
                 }
+                if (!body.IsAnchored && !body.IsSleeping && body.Axle == null && body.BlockCount > 0)
+                {
+                    bool loaded = FootprintLoaded(body, simDt, out int cx0, out int cz0, out int cx1, out int cz1);
+                    chunkBounds[body.Id] = (cx0, cz0, cx1, cz1);
+                    bool hasRiders = ridersOf.TryGetValue(body.Id, out var rList) && rList.Count > 0;
+                    bool keepChunks = body.Tags.ContainsKey("atlas.keepChunks");
+                    bool activeVessel = !body.Simple && !body.Loose && (keepChunks || hasRiders);
+                    if (activeVessel) streamWanted.Add(body.Id);
+                    if (!loaded && (body.SupportedByWorld || keepChunks))
+                    {
+                        body.AccumulatedForce.Set(0, 0, 0);
+                        body.AccumulatedTorque.Set(0, 0, 0);
+                        deferredBuf.Add(body.Id);
+                        continue;
+                    }
+                    if (loaded) loadedFootprintBuf.Add(body.Id);
+                }
+            }
+
+            // Pass 1b: Transitively propagate unloaded-chunk deferrals and active chunk streaming across joint- and rope-coupled body clusters
+            // (so e.g. a roped-balloon airship or articulated carriage pauses and streams chunks in exact lockstep without tearing stays/joints).
+            if (deferredBuf.Count > 0 || streamWanted.Count > 0)
+            {
+                var jointSpecs = reg.Joints.SnapshotSpecs();
+                bool changed = true;
+                while (changed)
+                {
+                    changed = false;
+                    foreach (var js in jointSpecs)
+                    {
+                        if (js.BodyBId == Guid.Empty) continue;
+                        if (deferredBuf.Contains(js.BodyAId) && deferredBuf.Add(js.BodyBId)) changed = true;
+                        else if (deferredBuf.Contains(js.BodyBId) && deferredBuf.Add(js.BodyAId)) changed = true;
+                        if (streamWanted.Contains(js.BodyAId) && streamWanted.Add(js.BodyBId)) changed = true;
+                        else if (streamWanted.Contains(js.BodyBId) && streamWanted.Add(js.BodyAId)) changed = true;
+                    }
+                    if (!reg.Ropes.IsEmpty)
+                        foreach (var r in reg.Ropes.Values)
+                        {
+                            if (r.A.Tie != RopeTie.Body || r.B.Tie != RopeTie.Body) continue;
+                            if (deferredBuf.Contains(r.A.BodyId) && deferredBuf.Add(r.B.BodyId)) changed = true;
+                            else if (deferredBuf.Contains(r.B.BodyId) && deferredBuf.Add(r.A.BodyId)) changed = true;
+                            if (streamWanted.Contains(r.A.BodyId) && streamWanted.Add(r.B.BodyId)) changed = true;
+                            else if (streamWanted.Contains(r.B.BodyId) && streamWanted.Add(r.A.BodyId)) changed = true;
+                        }
+                }
+                foreach (var sid in streamWanted)
+                {
+                    if (!reg.Bodies.TryGetValue(sid, out var sb) || sb.IsAnchored || sb.IsSleeping || sb.Axle != null || sb.BlockCount <= 0) continue;
+                    if (!chunkBounds.TryGetValue(sid, out var cb))
+                    {
+                        FootprintLoaded(sb, simDt, out int cx0, out int cz0, out int cx1, out int cz1);
+                        cb = (cx0, cz0, cx1, cz1);
+                    }
+                    RequestVesselChunks(sb, cb.Cx0, cb.Cz0, cb.Cx1, cb.Cz1);
+                }
+                foreach (var did in deferredBuf)
+                {
+                    loadedFootprintBuf.Remove(did);
+                    if (reg.Bodies.TryGetValue(did, out var db))
+                    {
+                        db.AccumulatedForce.Set(0, 0, 0);
+                        db.AccumulatedTorque.Set(0, 0, 0);
+                    }
+                }
+            }
+
+            // Pass 1c: Forces & ambient loads for non-deferred bodies.
+            foreach (var body in list)
+            {
+                if (deferredBuf.Contains(body.Id)) continue;
+                body.WheelOnWorld = false;
                 double bDt = simDt + body.SkippedDt;
                 body.SkippedDt = 0.0;
                 bodyStepDtBuf[body.Id] = bDt;
@@ -464,8 +543,8 @@ namespace AtlasCore
                 if (tiltAxis.LengthSq() > 1e-8) body.AccumulatedTorque.Add(tiltAxis * (body.Mass * (body.Tags.ContainsKey("wheelChassis") ? 20.0 : 12.0)));
             }
 
-            reg.Joints.SolveStep(simDt, sapi.World, id => reg.Bodies.TryGetValue(id, out var b) ? b : null, list);
-            cloths.Step(simDt); spans.Step(simDt); ropes.Step(simDt);
+            reg.Joints.SolveStep(simDt, sapi.World, id => reg.Bodies.TryGetValue(id, out var b) ? b : null, list, deferredBuf);
+            cloths.Step(simDt); spans.Step(simDt); ropes.Step(simDt, deferredBuf);
 
             foreach (var body in list)
             {
@@ -511,8 +590,12 @@ namespace AtlasCore
                 body.LastStepDeltaYaw += dYaw;
 
                 // Terrain & larger-carrier deck support so wheeled carriages never sink through solid rock or moving decks.
-                body.Grounded = Wheeled(body) ? ApplyBodyTerrainFloor(body, sapi.World, reg) : held;
-                body.GroundedOnWorld = !Wheeled(body) && heldWorld;
+                bool worldFloorHit = false;
+                bool wheeledFloor = Wheeled(body) && ApplyBodyTerrainFloor(body, sapi.World, reg, out worldFloorHit);
+                body.Grounded = Wheeled(body) ? (wheeledFloor || body.WheelOnWorld || body.CarrierBodyId != null) : held;
+                body.GroundedOnWorld = Wheeled(body) ? (worldFloorHit || body.WheelOnWorld) : heldWorld;
+                if (loadedFootprintBuf.Contains(body.Id))
+                    body.SupportedByWorld = body.SubmergedBlocks > 0 || body.GroundedOnWorld;
 
                 bool hanging = !body.Grounded && body.SubmergedBlocks <= 0;    // in the air nothing ever lies still by itself
                 // What lies on its side rests on a dozen corners at once, and the sums never quite settle between them. A tree lies in its own twigs, and they take the rocking out of it.
@@ -578,6 +661,68 @@ namespace AtlasCore
 
             // #60 / ROPE-3: Auto-settle loose weights & cargo baskets (<= 72 blocks) back into world blocks once resting quietly on level ground with slack lines.
             AutoSettleLoose(reg, list, simDt);
+        }
+
+        bool FootprintLoaded(SubGridBody body, double dt, out int cx0, out int cz0, out int cx1, out int cz1)
+        {
+            var ba = sapi.World.BlockAccessor;
+            int maxCx = System.Math.Max(0, (ba.MapSizeX >> 5) - 1);
+            int maxCy = System.Math.Max(0, (ba.MapSizeY >> 5) - 1);
+            int maxCz = System.Math.Max(0, (ba.MapSizeZ >> 5) - 1);
+            var map = body.Map; var turn = body.Turn; var com = Rope.Of(body.LocalCenterOfMass);
+            var mid = Rope.Of(body.Position) + turn.Out(map.Mid - com);
+            var room = turn.Room(map.Half);
+            double dvx = System.Math.Clamp(body.LinearVelocity.X * dt, -4.0, 4.0);
+            double dvz = System.Math.Clamp(body.LinearVelocity.Z * dt, -4.0, 4.0);
+            double minX = mid.X - room.X + System.Math.Min(0.0, dvx) - 1.0;
+            double maxX = mid.X + room.X + System.Math.Max(0.0, dvx) + 1.0;
+            double minZ = mid.Z - room.Z + System.Math.Min(0.0, dvz) - 1.0;
+            double maxZ = mid.Z + room.Z + System.Math.Max(0.0, dvz) + 1.0;
+            cx0 = System.Math.Clamp((int)System.Math.Floor(minX) >> 5, 0, maxCx);
+            cx1 = System.Math.Clamp((int)System.Math.Floor(maxX) >> 5, 0, maxCx);
+            cz0 = System.Math.Clamp((int)System.Math.Floor(minZ) >> 5, 0, maxCz);
+            cz1 = System.Math.Clamp((int)System.Math.Floor(maxZ) >> 5, 0, maxCz);
+            int cyLo = System.Math.Clamp((int)System.Math.Floor(mid.Y - room.Y) >> 5, 0, maxCy);
+            int cyMid = System.Math.Clamp((int)System.Math.Floor(mid.Y) >> 5, 0, maxCy);
+            for (int cz = cz0; cz <= cz1; cz++)
+                for (int cx = cx0; cx <= cx1; cx++)
+                {
+                    if (ba.GetChunk(cx, cyLo, cz) == null) return false;
+                    if (cyMid != cyLo && ba.GetChunk(cx, cyMid, cz) == null) return false;
+                }
+            return true;
+        }
+
+        void RequestVesselChunks(SubGridBody body, int cx0, int cz0, int cx1, int cz1)
+        {
+            if (chunkReqAt.TryGetValue(body.Id, out double lastAt) && simTime - lastAt < 0.35) return;
+            var ba = sapi.World.BlockAccessor;
+            int maxCx = System.Math.Max(0, (ba.MapSizeX >> 5) - 1);
+            int maxCy = System.Math.Max(0, (ba.MapSizeY >> 5) - 1);
+            int maxCz = System.Math.Max(0, (ba.MapSizeZ >> 5) - 1);
+            // Center bounds on the geometric footprint center with +-3 chunk radius (up to 7x7) so legal Reach=64 / asymmetric vessels never deadlock between FootprintLoaded and RequestVesselChunks.
+            int midCx = (cx0 + cx1) >> 1;
+            int midCz = (cz0 + cz1) >> 1;
+            int rx0 = System.Math.Max(cx0, midCx - 3), rx1 = System.Math.Min(cx1, midCx + 3);
+            int rz0 = System.Math.Max(cz0, midCz - 3), rz1 = System.Math.Min(cz1, midCz + 3);
+            if (body.LinearVelocity.X > 0.25) rx1 = System.Math.Min(System.Math.Min(maxCx, midCx + 3), rx1 + 1);
+            else if (body.LinearVelocity.X < -0.25) rx0 = System.Math.Max(System.Math.Max(0, midCx - 3), rx0 - 1);
+            if (body.LinearVelocity.Z > 0.25) rz1 = System.Math.Min(System.Math.Min(maxCz, midCz + 3), rz1 + 1);
+            else if (body.LinearVelocity.Z < -0.25) rz0 = System.Math.Max(System.Math.Max(0, midCz - 3), rz0 - 1);
+            rx0 = System.Math.Clamp(rx0, 0, maxCx); rx1 = System.Math.Clamp(rx1, 0, maxCx);
+            rz0 = System.Math.Clamp(rz0, 0, maxCz); rz1 = System.Math.Clamp(rz1, 0, maxCz);
+            var map = body.Map; var turn = body.Turn; var com = Rope.Of(body.LocalCenterOfMass);
+            var mid = Rope.Of(body.Position) + turn.Out(map.Mid - com);
+            var room = turn.Room(map.Half);
+            int cyLo = System.Math.Clamp((int)System.Math.Floor(mid.Y - room.Y) >> 5, 0, maxCy);
+            int cyMid = System.Math.Clamp((int)System.Math.Floor(mid.Y) >> 5, 0, maxCy);
+            bool missing = false;
+            for (int cz = rz0; cz <= rz1 && !missing; cz++)
+                for (int cx = rx0; cx <= rx1 && !missing; cx++)
+                    if (ba.GetChunk(cx, cyLo, cz) == null || (cyMid != cyLo && ba.GetChunk(cx, cyMid, cz) == null)) missing = true;
+            if (!missing) return;
+            chunkReqAt[body.Id] = simTime;
+            sapi.WorldManager.LoadChunkColumnPriority(rx0, rz0, rx1, rz1, new ChunkLoadOptions { KeepLoaded = false });
         }
 
         const int MaxLooseBlocks = 72;
@@ -794,7 +939,7 @@ namespace AtlasCore
             }
         }
 
-        static bool ApplyBodyTerrainFloor(SubGridBody body, IWorldAccessor world, SideRegistry reg)
+        static bool ApplyBodyTerrainFloor(SubGridBody body, IWorldAccessor world, SideRegistry reg, out bool worldFloorHit)
         {
             var min = body.LocalMin;
             double maxPen = 0.0;
@@ -847,6 +992,7 @@ namespace AtlasCore
                 if (deckHit != null)
                     body.CarrierBodyId ??= deckHit.Id;
             }
+            worldFloorHit = maxPen > 0.0 && deckHit == null;
             return maxPen > 0.0;
         }
 
@@ -1515,7 +1661,7 @@ namespace AtlasCore
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (reg == null || cells == null || !reg.Bodies.TryGetValue(id, out var body)) return null;
             var want = new HashSet<(int, int, int)>(cells.Select(c => (c.X, c.Y, c.Z))); var mine = body.SnapshotCells().Where(c => want.Contains((c.X, c.Y, c.Z))).ToList(); if (mine.Count == 0 || mine.Count >= body.BlockCount) return null;
-            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) made.SetTag(k, v);
+            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) if (k != "atlas.keepChunks") made.SetTag(k, v);
             made.SetBlocks(mine.Select(c => (c.X, c.Y, c.Z, c.BlockCode, c.BlockEntityNbt))); made.Draw();
             // Every block keeps its own place in the body, and with it its place in the world and its speed.
             (made.RotationQuat, made.PrevRotationQuat) = (body.RotationQuat, body.PrevRotationQuat); made.Position = body.LocalToWorld(made.LocalCenterOfMass); made.PrevPosition = body.PrevLocalToWorld(made.LocalCenterOfMass);
@@ -1750,6 +1896,7 @@ namespace AtlasCore
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null || !reg.Bodies.TryRemove(id, out var gone)) return false;
             trodden.Remove(id);
+            chunkReqAt.Remove(id);
             yard?.Clear(reg, gone);
             foreach (var j in reg.Joints.GetAllHandles().Where(x => x.BodyAId == id || x.BodyBId == id).ToList())
                 reg.Joints.Remove(j.Id);

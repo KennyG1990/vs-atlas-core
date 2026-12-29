@@ -46,7 +46,8 @@ namespace AtlasCore.Persistence
                 Az = body.AngularVelocity.Z,
                 Anchored = body.IsAnchored,
                 Sleeping = body.IsSleeping,
-                Berth = body.Berth
+                Berth = body.Berth,
+                Supported = body.SupportedByWorld || body.SubmergedBlocks > 0 || body.GroundedOnWorld
             };
             var cells = body.SnapshotCells(); var plain = new List<(int, int, int, string)>(cells.Count);
             foreach (var c in cells)
@@ -71,7 +72,8 @@ namespace AtlasCore.Persistence
                 LinearVelocity = new Vec3d(dto.Vx, dto.Vy, dto.Vz),
                 AngularVelocity = new Vec3d(dto.Ax, dto.Ay, dto.Az),
                 IsAnchored = dto.Anchored,
-                IsSleeping = dto.Sleeping
+                IsSleeping = dto.Sleeping,
+                SupportedByWorld = dto.Supported
             };
             body.SetBlocks(dto.Blocks());
             foreach (var t in dto.Tags)
