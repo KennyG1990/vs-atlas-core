@@ -40,6 +40,82 @@ namespace AtlasCore.Physics
         internal readonly List<(int X, int Y, int Z, double Share, Cuboidf Box)> Parts = new();
         /// <summary>Holes too small to drown it at once: where, and how many square metres. Water comes in through them as long as it stands higher outside, and runs out again when it does not.</summary>
         internal readonly List<(V3 At, double Area)> Leaks = new();
+        /// <summary>Runtime dynamic orifice leaks (e.g. hull breaches) simulated via Torricelli orifice flow and preserved across HullMap rebuilds and restarts.</summary>
+        internal readonly List<(V3 At, double Area)> DynamicLeaks = new();
+        public const int MaxDynamicLeaks = 16;
+        public const double MinLeakArea = 0.002;
+        public const double MaxLeakArea = 0.25;
+
+        IReadOnlyList<(Vec3d LocalPos, double Area)> IHullCavity.Leaks
+        {
+            get
+            {
+                if (DynamicLeaks.Count == 0) return Array.Empty<(Vec3d, double)>();
+                var arr = new (Vec3d, double)[DynamicLeaks.Count];
+                for (int i = 0; i < DynamicLeaks.Count; i++) arr[i] = (Rope.Of(DynamicLeaks[i].At), DynamicLeaks[i].Area);
+                return arr;
+            }
+        }
+
+        public double LeakArea
+        {
+            get
+            {
+                double sum = 0;
+                for (int i = 0; i < DynamicLeaks.Count; i++) sum += DynamicLeaks[i].Area;
+                return sum;
+            }
+        }
+
+        public bool AddLeak(Vec3d localPos, double areaSqM)
+        {
+            if (localPos == null || !double.IsFinite(localPos.X) || !double.IsFinite(localPos.Y) || !double.IsFinite(localPos.Z) || !double.IsFinite(areaSqM) || areaSqM <= 0)
+                return false;
+            double a = System.Math.Clamp(areaSqM, MinLeakArea, MaxLeakArea);
+            var v = Rope.Of(localPos);
+            for (int i = 0; i < DynamicLeaks.Count; i++)
+            {
+                var d = DynamicLeaks[i].At - v;
+                if (d.Dot(d) <= 0.6 * 0.6)
+                {
+                    double next = System.Math.Min(MaxLeakArea, DynamicLeaks[i].Area + a * 0.5);
+                    if (next <= DynamicLeaks[i].Area + 1e-6) return false;
+                    DynamicLeaks[i] = (DynamicLeaks[i].At, next);
+                    return true;
+                }
+            }
+            if (DynamicLeaks.Count >= MaxDynamicLeaks) return false;
+            DynamicLeaks.Add((v, a));
+            return true;
+        }
+
+        public bool PatchLeak(Vec3d localPos, double radius = 2.0)
+        {
+            if (DynamicLeaks.Count == 0) return false;
+            if (localPos == null)
+            {
+                int best = 0;
+                for (int i = 1; i < DynamicLeaks.Count; i++)
+                    if (DynamicLeaks[i].Area > DynamicLeaks[best].Area) best = i;
+                DynamicLeaks.RemoveAt(best);
+                return true;
+            }
+            if (!double.IsFinite(localPos.X) || !double.IsFinite(localPos.Y) || !double.IsFinite(localPos.Z) || !double.IsFinite(radius) || radius < 0)
+                return false;
+            var v = Rope.Of(localPos);
+            double bestD2 = radius * radius;
+            int idx = -1;
+            for (int i = 0; i < DynamicLeaks.Count; i++)
+            {
+                double d2 = (DynamicLeaks[i].At - v).Dot(DynamicLeaks[i].At - v);
+                if (d2 <= bestD2) { bestD2 = d2; idx = i; }
+            }
+            if (idx < 0) return false;
+            DynamicLeaks.RemoveAt(idx);
+            return true;
+        }
+
+        public void ClearLeaks() => DynamicLeaks.Clear();
         /// <summary>How much of a cell the water would leave dry that comes over the rim: those right at the rim, where that is not all of it.</summary>
         internal readonly Dictionary<(int, int, int), double> Brim = new();
         /// <summary>How far above the bottom of its cell the lowest point of the rim is.</summary>
@@ -549,12 +625,111 @@ namespace AtlasCore.Physics
         }
         internal int SlimCount;
 
-        /// <summary>A bag that was only patched keeps its heat, a hull its water.</summary>
+        /// <summary>A bag that was only patched keeps its heat, a hull its water and localized dynamic leaks (never duplicated or dropped across bulkhead splits).</summary>
         internal void Inherit(HullMap old)
         {
             if (old == null) return;
             foreach (var b in Bags) if (Nearest(old.Bags, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea) = (was.Celsius, was.Outside, was.AboveSea);
-            foreach (var b in Basins) if (Nearest(old.Basins, o => o.Centre, b.Centre) is { } was) { b.Water = System.Math.Min(was.Water, b.Volume); b.Air = was.Air; b.IsTank = was.IsTank; }
+            if (Basins.Count == 0 || old.Basins.Count == 0) return;
+
+            // 1. Match each old basin to new basins by CellSet overlap so bulkhead splits preserve total floodwater without wiping or duplicating it.
+            var bestOldForNew = new (Basin Old, int Overlap)[Basins.Count];
+            var overlaps = new int[Basins.Count];
+            foreach (var was in old.Basins)
+            {
+                int totalOv = 0;
+                Array.Clear(overlaps, 0, overlaps.Length);
+                if (was.CellSet != null && was.CellSet.Count > 0)
+                {
+                    for (int ni = 0; ni < Basins.Count; ni++)
+                    {
+                        var nb = Basins[ni];
+                        if (nb.CellSet == null || nb.CellSet.Count == 0) continue;
+                        int ov = 0;
+                        if (was.CellSet.Count <= nb.CellSet.Count)
+                        {
+                            foreach (var c in was.CellSet) if (nb.CellSet.Contains(c)) ov++;
+                        }
+                        else
+                        {
+                            foreach (var c in nb.CellSet) if (was.CellSet.Contains(c)) ov++;
+                        }
+                        overlaps[ni] = ov;
+                        totalOv += ov;
+                        if (ov > bestOldForNew[ni].Overlap) bestOldForNew[ni] = (was, ov);
+                    }
+                }
+                if (totalOv > 0 && was.Water > 0)
+                {
+                    for (int ni = 0; ni < Basins.Count; ni++)
+                    {
+                        if (overlaps[ni] <= 0) continue;
+                        var nb = Basins[ni];
+                        double share = was.Water * ((double)overlaps[ni] / totalOv);
+                        nb.Water = System.Math.Min(nb.Volume, nb.Water + share);
+                    }
+                }
+            }
+            for (int ni = 0; ni < Basins.Count; ni++)
+            {
+                var b = Basins[ni];
+                bool carvedOnly = b.CellSet == null || b.CellSet.Count == 0;
+                var was = bestOldForNew[ni].Old ?? (carvedOnly ? Nearest(old.Basins, o => o.Centre, b.Centre) : null);
+                if (was == null) continue;
+                if (carvedOnly) b.Water = System.Math.Min(was.Water, b.Volume);
+                b.Air = was.Air;
+                b.IsTank = was.IsTank;
+            }
+
+            // 2. Re-home each dynamic leak individually to AT MOST ONE new basin by spatial containment/adjacency (never duplicated on split, never wiped on centroid shift).
+            foreach (var was in old.Basins)
+            {
+                for (int li = 0; li < was.DynamicLeaks.Count; li++)
+                {
+                    var (at, area) = was.DynamicLeaks[li];
+                    int lx = (int)System.Math.Floor(at.X), ly = (int)System.Math.Floor(at.Y), lz = (int)System.Math.Floor(at.Z);
+                    var atVec = Rope.Of(at);
+                    Basin target = null;
+                    double bestD2 = double.MaxValue;
+
+                    // Pass A: exact cell containment or direct 6-neighbor wall adjacency.
+                    for (int ni = 0; ni < Basins.Count; ni++)
+                    {
+                        var nb = Basins[ni];
+                        if (!nb.Contains(lx, ly, lz) && !nb.Borders(lx, ly, lz)) continue;
+                        double d2 = nb.Centre.SquareDistanceTo(atVec);
+                        if (d2 < bestD2) { bestD2 = d2; target = nb; }
+                    }
+                    // Pass B: 26-neighbor wall adjacency (for outer-corner / bottom-slab breaches).
+                    if (target == null)
+                    {
+                        for (int ni = 0; ni < Basins.Count; ni++)
+                        {
+                            var nb = Basins[ni];
+                            bool adj = false;
+                            for (int dx = -1; dx <= 1 && !adj; dx++)
+                                for (int dy = -1; dy <= 1 && !adj; dy++)
+                                    for (int dz = -1; dz <= 1 && !adj; dz++)
+                                        if (nb.Borders(lx + dx, ly + dy, lz + dz)) adj = true;
+                            if (!adj) continue;
+                            double d2 = nb.Centre.SquareDistanceTo(atVec);
+                            if (d2 < bestD2) { bestD2 = d2; target = nb; }
+                        }
+                    }
+                    // Pass C: single nearest basin within 6 blocks.
+                    if (target == null)
+                    {
+                        double maxD2 = 36.0;
+                        for (int ni = 0; ni < Basins.Count; ni++)
+                        {
+                            double d2 = Basins[ni].Centre.SquareDistanceTo(atVec);
+                            if (d2 < maxD2) { maxD2 = d2; target = Basins[ni]; }
+                        }
+                    }
+                    if (target != null && target.DynamicLeaks.Count < Basin.MaxDynamicLeaks)
+                        target.DynamicLeaks.Add((at, area));
+                }
+            }
         }
 
         /// <summary>Does any piece of the hull reach into this box in its own space?</summary>

@@ -26,6 +26,11 @@ namespace AtlasCore.Physics
             public double Nx, Nz;
             public V3 Point, Local;
             public (int X,int Y,int Z) Cell;
+            public V3 LandPoint;
+            public (int X, int Y, int Z) LandCell;
+            public EnumBlockMaterial LandMaterial;
+            public double LandLead;
+            public bool LandWetBand;
             public readonly int Total => Land + Bodies;
         }
 
@@ -43,7 +48,7 @@ namespace AtlasCore.Physics
                     world.Api.ModLoader.GetModSystem<Impact.KineticImpacts>()?.Pair(body, wanted.Other, wanted.Point, wanted.Local, wanted.Cell) == true;
                 double dx = toPos.X - fromPos.X, dz = toPos.Z - fromPos.Z;
                 bool xFirst = System.Math.Abs(dx) >= System.Math.Abs(dz);
-                bool keepX = false, keepZ = false, keepRot = false;
+                bool keepX = false, keepZ = false, keepRot = false, blockedY = false;
                 // Only the rise or fall may be what is blocked: then everything else goes on.
                 if (System.Math.Abs(toPos.Y - fromPos.Y) > 1e-9)
                 {
@@ -51,11 +56,21 @@ namespace AtlasCore.Physics
                     bool upright = !level && Count(body, new Vec3d(fromPos.X, toPos.Y, fromPos.Z), fromRot, world, land, near).Total <= before.Total;
                     if (!upright)
                     {
+                        blockedY = true;
+                        double vyBefore = body.LinearVelocity.Y;
                         toPos = new Vec3d(toPos.X, fromPos.Y, toPos.Z);
                         if (!pair) body.LinearVelocity = new Vec3d(body.LinearVelocity.X, 0.0, body.LinearVelocity.Z);
-                        if (level) { body.Position = toPos; if (before.Total > 0) EaseOut(body, world, land, near); return; }
+                        if (level)
+                        {
+                            if (wanted.Land > before.Land && System.Math.Abs(vyBefore) >= 0.5)
+                                body.RecordTerrainStrike(new Api.TerrainStrike(new BlockPos(wanted.LandCell.X, wanted.LandCell.Y, wanted.LandCell.Z, 0), Rope.Of(wanted.LandPoint), System.Math.Abs(vyBefore), body.Mass, wanted.LandMaterial));
+                            body.Position = toPos;
+                            if (before.Total > 0) EaseOut(body, world, land, near);
+                            return;
+                        }
                     }
                 }
+                var vBeforeHit = wanted.Land > before.Land ? body.VelocityAt(Rope.Of(wanted.LandPoint)) : null;
                 foreach (var (x, z, rot) in new[] { (xFirst, !xFirst, true), (!xFirst, xFirst, true), (true, true, false), (xFirst, !xFirst, false), (!xFirst, xFirst, false), (false, false, true) })
                 {
                     var p = new Vec3d(x ? toPos.X : fromPos.X, toPos.Y, z ? toPos.Z : fromPos.Z);
@@ -82,6 +97,15 @@ namespace AtlasCore.Physics
                     if (!pair) body.AngularVelocity = new Vec3d(body.AngularVelocity.X, -0.1 * body.AngularVelocity.Y, body.AngularVelocity.Z);
                 }
                 var v = body.LinearVelocity;
+                if (wanted.Land > before.Land && vBeforeHit != null)
+                {
+                    double bx = keepX ? 0.0 : vBeforeHit.X;
+                    double by = blockedY ? vBeforeHit.Y : 0.0;
+                    double bz = keepZ ? 0.0 : vBeforeHit.Z;
+                    double impactSpeed = System.Math.Sqrt(bx * bx + by * by + bz * bz);
+                    if (impactSpeed >= 0.5)
+                        body.RecordTerrainStrike(new Api.TerrainStrike(new BlockPos(wanted.LandCell.X, wanted.LandCell.Y, wanted.LandCell.Z, 0), Rope.Of(wanted.LandPoint), impactSpeed, body.Mass, wanted.LandMaterial));
+                }
                 if (pair) return;
                 if (wanted.Other != null && wanted.Bodies > before.Bodies) Bump(body, wanted.Other, wanted.Nx, wanted.Nz);
                 else body.LinearVelocity = new Vec3d(keepX ? v.X : -0.1 * v.X, v.Y, keepZ ? v.Z : -0.1 * v.Z);
@@ -143,7 +167,21 @@ namespace AtlasCore.Physics
                             {
                                 bp.Set(bx, y, bz);
                                 var blk = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                                if (blk != null && blk.Id != 0 && !blk.IsLiquid() && !(body.Brushes && blk.BlockMaterial == EnumBlockMaterial.Leaves) && Inside(blk.GetCollisionBoxes(ba, bp), w.X - bx, w.Y - y, w.Z - bz)) { hits.Land++; hits.Nx -= r.X; hits.Nz -= r.Z; }
+                                if (blk != null && blk.Id != 0 && !blk.IsLiquid() && !(body.Brushes && blk.BlockMaterial == EnumBlockMaterial.Leaves) && Inside(blk.GetCollisionBoxes(ba, bp), w.X - bx, w.Y - y, w.Z - bz))
+                                {
+                                    hits.Land++; hits.Nx -= r.X; hits.Nz -= r.Z;
+                                    // For floating/submerged bodies, prioritize underwater/waterline contacts over upper-rail contacts; otherwise pick forward-most along velocity.
+                                    bool wetBand = body.SubmergedBlocks > 0 && double.IsFinite(body.WaterSurfaceY) && w.Y <= body.WaterSurfaceY + 0.85;
+                                    double lead = r.X * body.LinearVelocity.X + r.Y * body.LinearVelocity.Y + r.Z * body.LinearVelocity.Z - r.Y * 0.02;
+                                    if (hits.Land == 1 || (wetBand && !hits.LandWetBand) || (wetBand == hits.LandWetBand && lead > hits.LandLead))
+                                    {
+                                        hits.LandWetBand = wetBand;
+                                        hits.LandLead = lead;
+                                        hits.LandPoint = w;
+                                        hits.LandCell = (c.X, c.Y, c.Z);
+                                        hits.LandMaterial = blk.BlockMaterial;
+                                    }
+                                }
                             }
                         }
                         if (by == null) continue;

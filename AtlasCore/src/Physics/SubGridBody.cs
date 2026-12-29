@@ -174,9 +174,9 @@ namespace AtlasCore.Physics
                 lock (gate)
                 {
                     if (map != null && mapVersion == MeshVersion) return map;
-                    if (map == null && making != null) { try { making.Wait(); } catch { } if (making.IsCompletedSuccessfully) { ApplySavedLocked(making.Result); (map, mapVersion) = (making.Result, makingVersion); } making = null; if (mapVersion == MeshVersion && savedCelsius == null && savedBasinWater == null && savedBasinAir == null) return map; }
+                    if (map == null && making != null) { try { making.Wait(); } catch { } if (making.IsCompletedSuccessfully) { ApplySavedLocked(making.Result); (map, mapVersion) = (making.Result, makingVersion); } making = null; if (mapVersion == MeshVersion && savedCelsius == null && savedBasinWater == null && savedBasinAir == null && savedBasinLeaks == null) return map; }
                     bool simple = Simple;
-                    if (map != null && savedCelsius == null && savedBasinWater == null && savedBasinAir == null && voxels.Count > Large)
+                    if (map != null && savedCelsius == null && savedBasinWater == null && savedBasinAir == null && savedBasinLeaks == null && voxels.Count > Large)
                     {
                         if (making == null) { var cells = ShapeLocked(); makingVersion = MeshVersion; making = System.Threading.Tasks.Task.Run(() => HullMap.Build(cells, simple)); return map; }
                         if (!making.IsCompleted) return map;
@@ -236,6 +236,17 @@ namespace AtlasCore.Physics
             if (savedCelsius != null) { for (int i = 0; i < System.Math.Min(savedCelsius.Length, m.Bags.Count); i++) m.Bags[i].Celsius = savedCelsius[i]; savedCelsius = null; }
             if (savedBasinWater != null) { for (int i = 0; i < System.Math.Min(savedBasinWater.Length, m.Basins.Count); i++) m.Basins[i].Water = System.Math.Clamp(savedBasinWater[i], 0, m.Basins[i].Volume); savedBasinWater = null; }
             if (savedBasinAir != null) { for (int i = 0; i < System.Math.Min(savedBasinAir.Length, m.Basins.Count); i++) m.Basins[i].Air = savedBasinAir[i]; savedBasinAir = null; }
+            if (savedBasinLeaks != null)
+            {
+                for (int i = 0; i + 4 < savedBasinLeaks.Length; i += 5)
+                {
+                    if (!double.IsFinite(savedBasinLeaks[i])) continue;
+                    int bi = (int)System.Math.Round(savedBasinLeaks[i]);
+                    if (bi < 0 || bi >= m.Basins.Count) continue;
+                    m.Basins[bi].AddLeak(new Vec3d(savedBasinLeaks[i + 1], savedBasinLeaks[i + 2], savedBasinLeaks[i + 3]), savedBasinLeaks[i + 4]);
+                }
+                savedBasinLeaks = null;
+            }
         }
         /// <summary>Its map has been needed before: there may be heat in its bags or water in its hull.</summary>
         internal bool Drawn { get { lock (gate) return map != null; } }
@@ -251,10 +262,61 @@ namespace AtlasCore.Physics
         public void SetOwnWind(IReadOnlyCollection<(int X, int Y, int Z)> cells) { lock (gate) { if (ownWind.SetEquals(cells)) return; ownWind = new(cells); MeshVersion++; } }
         /// <summary>The way it lies, as nine numbers.</summary>
         internal M3 Turn => new(RotationQuat);
-        double[] savedCelsius, savedBasinWater, savedBasinAir;
+        double[] savedCelsius, savedBasinWater, savedBasinAir, savedBasinLeaks;
         internal double[] BagCelsius { get => Map.Bags.ConvertAll(b => b.Celsius).ToArray(); set => savedCelsius = value; }
         internal double[] BasinWater { get => Map.Basins.ConvertAll(b => b.Water).ToArray(); set => savedBasinWater = value; }
         internal double[] BasinAir { get => Map.Basins.ConvertAll(b => b.Air).ToArray(); set => savedBasinAir = value; }
+        internal double[] BasinLeaks
+        {
+            get
+            {
+                if (!Drawn) return savedBasinLeaks;
+                var basins = Map.Basins;
+                int total = 0;
+                for (int i = 0; i < basins.Count; i++) total += basins[i].DynamicLeaks.Count;
+                if (total == 0) return null;
+                var packed = new double[total * 5];
+                int k = 0;
+                for (int bi = 0; bi < basins.Count; bi++)
+                {
+                    var dl = basins[bi].DynamicLeaks;
+                    for (int li = 0; li < dl.Count; li++)
+                    {
+                        packed[k++] = bi;
+                        packed[k++] = dl[li].At.X;
+                        packed[k++] = dl[li].At.Y;
+                        packed[k++] = dl[li].At.Z;
+                        packed[k++] = dl[li].Area;
+                    }
+                }
+                return packed;
+            }
+            set => savedBasinLeaks = value;
+        }
+
+        readonly List<TerrainStrike> terrainStrikes = new();
+        internal void RecordTerrainStrike(TerrainStrike strike)
+        {
+            if (strike.Cell == null || strike.WorldPos == null || !double.IsFinite(strike.Speed) || strike.Speed <= 0) return;
+            lock (gate)
+            {
+                if (terrainStrikes.Count < 8) { terrainStrikes.Add(strike); return; }
+                int weak = 0;
+                for (int i = 1; i < terrainStrikes.Count; i++)
+                    if (terrainStrikes[i].Speed < terrainStrikes[weak].Speed) weak = i;
+                if (strike.Speed > terrainStrikes[weak].Speed) terrainStrikes[weak] = strike;
+            }
+        }
+        public IReadOnlyList<TerrainStrike> PopTerrainStrikes()
+        {
+            lock (gate)
+            {
+                if (terrainStrikes.Count == 0) return Array.Empty<TerrainStrike>();
+                var copy = terrainStrikes.ToArray();
+                terrainStrikes.Clear();
+                return copy;
+            }
+        }
         public IReadOnlyList<IGasBag> Bags => Map.Bags;
         public IReadOnlyList<IHullCavity> Cavities => Map.Basins;
         public double AirDensity { get; internal set; } = Air.Density(15, 0);
@@ -413,13 +475,15 @@ namespace AtlasCore.Physics
         public void SetTag(string key, string value)
         {
             if (string.IsNullOrWhiteSpace(key)) return;
+            bool changed;
             lock (gate)
             {
-                if (value == null) tags.Remove(key);
-                else tags[key] = value;
-                RefreshTagFlagsLocked();
+                if (value == null) changed = tags.Remove(key);
+                else if (tags.TryGetValue(key, out var cur) && cur == value) changed = false;
+                else { tags[key] = value; changed = true; }
+                if (changed) RefreshTagFlagsLocked();
             }
-            Version++;
+            if (changed) Version++;
         }
 
         /// <summary>Client: what the server says its tags are.</summary>

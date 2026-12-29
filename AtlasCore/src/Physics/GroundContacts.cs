@@ -59,6 +59,26 @@ namespace AtlasCore.Physics
             Contact strike = default;
             (int X, int Y, int Z) cell = default;
             double speedIn = 0;
+            bool hasLandStrike = false, landWetBand = false;
+            double landSpeed = 0;
+            V3 landPos = default, landNormal = default;
+            (int X, int Y, int Z) landCorner = default;
+            EnumBlockMaterial landMat = EnumBlockMaterial.Air;
+            void RecordLand(V3 worldPt, (int X, int Y, int Z) corner, V3 normal, double approach, EnumBlockMaterial mat)
+            {
+                if (approach < 0.5) return;
+                bool wet = body.SubmergedBlocks > 0 && double.IsFinite(body.WaterSurfaceY) && worldPt.Y <= body.WaterSurfaceY + 0.85;
+                if (!hasLandStrike || (wet && !landWetBand) || (wet == landWetBand && approach > landSpeed))
+                {
+                    hasLandStrike = true;
+                    landWetBand = wet;
+                    landSpeed = approach;
+                    landPos = worldPt;
+                    landNormal = normal;
+                    landCorner = corner;
+                    landMat = mat;
+                }
+            }
             void MovingContact(Contact hit, int x, int y, int z)
             {
                 (hits ??= new()).Add(hit);
@@ -88,7 +108,7 @@ namespace AtlasCore.Physics
                     double qx = p.X - System.Math.Sign(r.X) * .1, qz = p.Z - System.Math.Sign(r.Z) * .1;
                     if (ground)
                     {
-                        double top = double.NegativeInfinity, topMu = 1.0; int y0 = (int)System.Math.Floor(p.Y - .02), wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz);
+                        double top = double.NegativeInfinity, topMu = 1.0; var topMat = EnumBlockMaterial.Air; int y0 = (int)System.Math.Floor(p.Y - .02), wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz);
                         for (int y = y0; y <= y0 + 1; y++)
                         {
                             if (!land.Solid(wx, y, wz)) break;
@@ -100,11 +120,16 @@ namespace AtlasCore.Physics
                                     if (x != null && qx - bp.X >= x.X1 && qx - bp.X <= x.X2 && qz - bp.Z >= x.Z1 && qz - bp.Z <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01))
                                     {
                                         double cand = y + x.Y2;
-                                        if (cand > top) { top = cand; topMu = SurfaceFrictionScale(b); }
+                                        if (cand > top) { top = cand; topMu = SurfaceFrictionScale(b); topMat = b.BlockMaterial; }
                                     }
                             if (top == was) break;
                         }
-                        if (top - p.Y > -.02 && top - p.Y < 1.35) (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, RollAxis = fRoll, SurfaceMu = topMu });
+                        if (top - p.Y > -.02 && top - p.Y < 1.35)
+                        {
+                            (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, RollAxis = fRoll, SurfaceMu = topMu });
+                            double approach = -(lin + ang.Cross(r)).Y;
+                            if (approach >= 0.5) RecordLand(p, f, new V3(0, 1, 0), approach, topMat);
+                        }
                     }
                     if (by == null) continue;
                     foreach (var o in by)
@@ -163,7 +188,11 @@ namespace AtlasCore.Physics
                         if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                         {
                             if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over, out var n, out double d))
+                            {
                                 (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt, SurfaceMu = n.Y > .5 ? SurfaceFrictionScale(b) : 1.0 });
+                                double approach = -v.Dot(n);
+                                if (approach >= 0.5) RecordLand(p, f, n, approach, b.BlockMaterial);
+                            }
                         }
                     }
                     if (by == null) continue;
@@ -182,6 +211,40 @@ namespace AtlasCore.Physics
                 }
             }
             if (hits == null) return false;
+            if (hasLandStrike)
+            {
+                // Map the struck grid corner to the outermost solid cell facing the terrain along -nLocal (never bypassing outer armor/sheathing to an inner backing cell).
+                V3 nLocal = turn.In(landNormal);
+                V3 outDir = nLocal * -1.0; // points outward from body toward struck terrain
+                double ax = System.Math.Abs(outDir.X), ay = System.Math.Abs(outDir.Y), az = System.Math.Abs(outDir.Z);
+                int ox = ax >= ay && ax >= az ? System.Math.Sign(outDir.X) : 0;
+                int oy = ay > ax && ay >= az ? System.Math.Sign(outDir.Y) : 0;
+                int oz = az > ax && az > ay ? System.Math.Sign(outDir.Z) : 0;
+                bool horiz = ay < 0.35;
+                var hitCell = new BlockPos(landCorner.X, landCorner.Y, landCorner.Z, 0);
+                double bestScore = double.NegativeInfinity;
+                bool foundCell = false;
+                for (int dy = -1; dy <= 0; dy++)
+                    for (int dx = -1; dx <= 0; dx++)
+                        for (int dz = -1; dz <= 0; dz++)
+                        {
+                            int cx = landCorner.X + dx, cy = landCorner.Y + dy, cz = landCorner.Z + dz;
+                            if (!body.HasCell(cx, cy, cz)) continue;
+                            bool exposed = (ox != 0 || oy != 0 || oz != 0) && !body.HasCell(cx + ox, cy + oy, cz + oz);
+                            double outward = (dx + 0.5) * outDir.X + (dy + 0.5) * outDir.Y + (dz + 0.5) * outDir.Z;
+                            // On horizontal impacts, prefer the struck wall belt (dy == 0) over the floor slab below (dy == -1) when both are equally exposed.
+                            double beltBias = horiz && dy == 0 ? 0.05 : 0.0;
+                            double score = (exposed ? 100.0 : 0.0) + outward + beltBias;
+                            if (!foundCell || score > bestScore)
+                            {
+                                foundCell = true;
+                                bestScore = score;
+                                hitCell = new BlockPos(cx, cy, cz, 0);
+                            }
+                        }
+                if (foundCell)
+                    body.RecordTerrainStrike(new Api.TerrainStrike(hitCell, Rope.Of(landPos), landSpeed, body.Mass, landMat));
+            }
 
             int maxHits = body.Simple ? 24 : 128;
             Contact[] c;
