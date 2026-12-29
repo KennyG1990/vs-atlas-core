@@ -79,13 +79,15 @@ public sealed partial class KineticImpacts
             b.AddImpulse(t*jt,point);
         }
         PairHits++;
+        // Both bodies are intact at contact. Wear may queue a later removal.
+        double lost=energy*(1-returned);
+        BodySound(a,b,left,right.Id,point,lost,false);
         a.Tags.TryGetValue(OwnerTag,out var ownerA);
         b.Tags.TryGetValue(OwnerTag,out var ownerB);
         if(ownerA=="")ownerA=null;
         if(ownerB=="")ownerB=null;
         if(!Shooter(ownerA,out var first) || !Shooter(ownerB,out var second) ||
            !Open(point.AsBlockPos,first) || second!=null && !Open(point.AsBlockPos,second))return true;
-        double lost=energy*(1-returned);
         Wear(a,ca,left,costA,lost*costB/(costA+costB),ownerB);
         Wear(b,(x,y,z),right,costB,lost*costA/(costA+costB),ownerA);
         return true;
