@@ -52,6 +52,14 @@ namespace AtlasCore.Physics
         internal double CrushDepth = double.PositiveInfinity;
         /// <summary>What an entity bumps into.</summary>
         public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
+
+        internal VoxelCell CopyAt(int x, int y, int z, byte[] nbt) => new()
+        {
+            X = x, Y = y, Z = z, BlockCode = BlockCode, ResolvedBlockId = ResolvedBlockId,
+            BlockEntityNbt = nbt, CellMassKg = CellMassKg, Tight = Tight, Cloth = Cloth,
+            Fill = Fill, Wet = Wet, Carved = Carved, Leafy = Leafy, Hull = Hull,
+            Grip = Grip, RollAxis = RollAxis, CrushDepth = CrushDepth, Boxes = Boxes
+        };
     }
 
     /// <summary>The blocks of a body as real blocks of the game, with their contents, somewhere the physics does not need to know.</summary>
@@ -424,14 +432,7 @@ namespace AtlasCore.Physics
             lock (gate)
             {
                 if (!voxels.TryGetValue((lx, ly, lz), out var c)) { copy = null; return false; }
-                copy = new VoxelCell
-                {
-                    X = c.X, Y = c.Y, Z = c.Z,
-                    BlockCode = c.BlockCode,
-                    ResolvedBlockId = c.ResolvedBlockId,
-                    BlockEntityNbt = c.BlockEntityNbt?.Clone() as byte[],
-                    CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, RollAxis = c.RollAxis, CrushDepth = c.CrushDepth, Boxes = c.Boxes
-                };
+                copy = c.CopyAt(c.X, c.Y, c.Z, c.BlockEntityNbt?.Clone() as byte[]);
                 return true;
             }
         }
@@ -457,14 +458,8 @@ namespace AtlasCore.Physics
                 var list = new List<VoxelCell>(voxels.Count);
                 foreach (var c in voxels.Values)
                 {
-                    list.Add(new VoxelCell
-                    {
-                        X = c.X, Y = c.Y, Z = c.Z,
-                        BlockCode = c.BlockCode,
-                        ResolvedBlockId = c.ResolvedBlockId,
-                        BlockEntityNbt = Live?.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt?.Clone() as byte[],
-                        CellMassKg = c.CellMassKg, Tight = c.Tight, Cloth = c.Cloth, Fill = c.Fill, Wet = c.Wet, Carved = c.Carved, Leafy = c.Leafy, Hull = c.Hull, Grip = c.Grip, RollAxis = c.RollAxis, CrushDepth = c.CrushDepth, Boxes = c.Boxes
-                    });
+                    var data = Live?.Data(c.X, c.Y, c.Z) ?? c.BlockEntityNbt?.Clone() as byte[];
+                    list.Add(c.CopyAt(c.X, c.Y, c.Z, data));
                 }
                 return list;
             }
@@ -605,11 +600,20 @@ namespace AtlasCore.Physics
         {
             lock (gate)
             {
+                // Default shape and material depend only on the registered block
+                // during this batch. Each voxel still owns its mutable state.
+                var defaults = new Dictionary<string, VoxelCell>(StringComparer.Ordinal);
                 foreach (var (x, y, z, code, nbt) in blocks)
                 {
                     if (string.IsNullOrWhiteSpace(code) || code == "game:air" || code == "air") continue;
+                    if (nbt == null && defaults.TryGetValue(code, out var resolved))
+                    {
+                        voxels[(x, y, z)] = resolved.CopyAt(x, y, z, null);
+                        continue;
+                    }
                     var cell = new VoxelCell { X = x, Y = y, Z = z, BlockCode = code, BlockEntityNbt = nbt };
-                    ResolveCell(cell);
+                    if (ResolveCell(cell) && nbt == null && cell.Carved == null && world.GetBlock(cell.ResolvedBlockId)?.EntityClass == null)
+                        defaults.Add(code, cell);
                     voxels[(x, y, z)] = cell;
                 }
                 RecomputeMassPropertiesLocked();
