@@ -67,6 +67,10 @@ Add `atlasphysics` to your dependencies and ask for `IAtlasPhysicsApi`. It makes
 
 You may build on it freely, also for mods of your own. That is what it is for.
 
+## Sounds
+
+Sound effects by [ElevenLabs](https://elevenlabs.io), cut and layered for this mod. Every source is listed: [impacts](docs/impact-audio.md), [avalanches](docs/avalanche-sounds.md), [falling trees](docs/tree-sounds.md).
+
 ## Licence
 
 Copyright (c) 2026 Moshine. All rights reserved. Free to use, to run on servers, to film and to build on. Not to be uploaded again or copied from without my agreement. The whole text: [LICENSE](LICENSE).
