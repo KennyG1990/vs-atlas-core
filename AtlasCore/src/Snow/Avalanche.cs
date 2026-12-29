@@ -57,11 +57,9 @@ public sealed class SnowSystem : ModSystem
         if (!cfg.HasAttribute(key)) cfg.SetBool(key,server.WorldManager.SaveGame.IsNew);
         if (!(opt.Enabled ?? cfg.GetBool(key)) || !cfg.GetBool("allowFallingBlocks",true)) return;
         Flow=new Avalanche(server.World,opt.TickBudgetMs);
-        var audio=new SnowAudio();
         tick=server.Event.RegisterGameTickListener(dt=>{
             Flow.Tick(dt);
             SnowBatch.Send(channel,server.World,Flow.Travel);
-            audio.Play(server,Flow.Travel);
         },33);
     }
     public override void Dispose()
@@ -136,42 +134,43 @@ public sealed class Avalanche
     }
     void Wake(Cell c,double? at=null)
     {
-        if (active.Count>=8192 || resting.Contains(c) || moving.ContainsKey(c) || Read(c)<=0) return;
+        if (active.Count>=8192 || resting.Contains(c) || moving.ContainsKey(c) || Read(c,snowOnly:true)<=0) return;
         resting.Add(c);
         active.Enqueue(new(c,0,0,0,0),at ?? clock);
     }
-    // -2 protected/unavailable, -1 other solid, 0 air, 1..8 snow eighths.
-    int Read(Cell c)
+    // -3 no supporting face, -2 protected/unavailable, -1 solid top, 0 air, 1..8 snow eighths.
+    int Read(Cell c,bool snowOnly=false)
     {
         if(c.Y<=0 || c.Y>=ba.MapSizeY || c.X<0 || c.Z<0 || c.X>=ba.MapSizeX || c.Z>=ba.MapSizeZ) return -2;
         p.Set(c.X,c.Y,c.Z);
-        if (ba.GetChunkAtBlockPos(p)==null || ba.GetBlock(p,BlockLayersAccess.Fluid).Id!=0) return -2;
+        if (ba.GetChunkAtBlockPos(p)==null) return -2;
         var b=ba.GetBlock(p,BlockLayersAccess.Solid);
-        if (b.Id!=0 && b.BlockMaterial!=EnumBlockMaterial.Snow) return -1;
+        // Most wake candidates are rock or air. Only actual snow can enter the queue.
+        if (snowOnly && (b.Id==0 || b.BlockMaterial!=EnumBlockMaterial.Snow)) return -2;
+        if (ba.GetBlock(p,BlockLayersAccess.Fluid).Id!=0) return -2;
+        if (b.Id!=0 && b.BlockMaterial!=EnumBlockMaterial.Snow)
+            return b.SideSolid[BlockFacing.UP.Index] ? -1 : -3;
         if (world.Claims?.Get(p) is {Length:>0} || ba.GetBlockEntity(p)!=null) return -2;
         return Array.IndexOf(snow,b.Id);
     }
-    bool Supported(Cell c)
-    {
-        var below=c with { Y=c.Y-1 };
-        int n=Read(below);
-        if(n==8) return true;
-        return n==-1 && ba.GetBlock(p,BlockLayersAccess.Solid).SideSolid[BlockFacing.UP.Index];
-    }
+    bool Supported(Cell c) => Read(c with { Y=c.Y-1 }) is 8 or -1;
+
     bool Find(Cell from,int dx,int dz,out Cell to,out int n)
     {
         to=new(from.X+dx,from.Y,from.Z+dz);
-        n=0;
-        for(int drop=0;drop<=24;drop++,to=to with { Y=to.Y-1 })
+        n=Read(to);
+        if(n<0) return false;
+        if(n==8) { to=to with { Y=to.Y+1 }; n=Read(to); return n is >=0 and <8; }
+        // Within this search only, the cell below is the next candidate. Reuse its
+        // classification, including the supporting face. Never cache across a write.
+        for(int drop=0;drop<=24;drop++)
         {
-            n=Read(to);
-            if(n<0) return false;
-            if (n==8) { to=to with { Y=to.Y+1 }; n=Read(to); return n is >=0 and <8; }
-            if (n>0) return Supported(to);
             var below=to with {Y=to.Y-1};
             int b=Read(below);
-            if(b==-2) return false;
-            if(b==-1 || b==8) return Supported(to);
+            if(b is 8 or -1) return true;
+            if(b<0 || n>0) return false;
+            to=below;
+            n=b;
         }
         return false;
     }
