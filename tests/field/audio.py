@@ -17,7 +17,9 @@ for mod,domain,keys in [('AtlasCore','atlasphysics',hits|breaks),('Trebuchet','t
         assert package.testzip() is None
         assert len(set(package.namelist()))==len(package.namelist())
         prefix='assets/'+domain+'/sounds/impact/'
-        expected={prefix+key+'.ogg' for key in keys|{'stone-body'}}
+        axes={'stone-wood-axe','metal-wood-axe'} if mod=='AtlasCore' else set()
+        expected={prefix+key+suffix+'.ogg' for key in keys|axes|{'stone-body'}
+                  for suffix in ('','-2','-3','-4','-5','-6')}
         actual={name for name in package.namelist() if '/sounds/impact/' in name}
         assert actual==expected,(mod,expected-actual,actual-expected)
         assert b'elevenlabs.io' in package.read('modinfo.json')
@@ -28,4 +30,9 @@ for mod,domain,keys in [('AtlasCore','atlasphysics',hits|breaks),('Trebuchet','t
             assert data.startswith(b'OggS') and b'\x01vorbis\x00\x00\x00\x00\x01' in data[:80]
             hashes.add(hashlib.sha256(data).digest())
         assert len(hashes)==len(expected)
+        if mod=='AtlasCore':
+            for folder,stem in [('avalanche','slide'),('treefall','fall')]:
+                base='assets/atlasphysics/sounds/'+folder+'/'
+                clips=[package.read(base+stem+str(i)+'.ogg') for i in range(1,7)]
+                assert len(set(clips))==6 and all(b'\x01vorbis\x00\x00\x00\x00\x01' in x[:80] for x in clips)
         print(mod,len(hashes),'unique mono effects matched the source bank')

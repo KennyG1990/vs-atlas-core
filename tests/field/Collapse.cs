@@ -156,10 +156,21 @@ public sealed partial class FieldChecks
                 for(int y=1;y<=10;y++)Add(0,y,0,grown);
                 Place();Strike();process(.033f);
                 var fallen=sim.GetAllBodies().Single(b=>b.Tags.ContainsKey("atlasImpactOrigin"));
+                if(n==0)
+                {
+                    var sound=typeof(KineticImpacts).Assembly.GetType("AtlasCore.Impact.TreeLanding",true);
+                    var flags=BindingFlags.NonPublic|BindingFlags.Static;
+                    bool Armed()=>(bool)sound.GetMethod("Pending",flags).Invoke(null,new object[]{fallen});
+                    bool Touch(double height)=>(bool)sound.GetMethod("Strike",flags).Invoke(null,new object[]{
+                        fallen,Id("rock-granite"),fallen.LocalToWorld(fallen.LocalCenterOfMass.AddCopy(0,height,0)),5000d,false});
+                    Check(Armed() && Touch(-2) && Armed() && Touch(2) && !Armed(),
+                        "upright foot strike leaves the crown landing armed");
+                }
                 if(calls.Count!=n+1 || !sim.RemoveBody(fallen.Id))throw new Exception("expected one sound per tree");
             }
             Check(calls.All(id=>id>=1 && id<=6) && calls.Take(6).Distinct().Count()==6 &&
-                calls.Skip(6).Distinct().Count()==6 && calls[5]!=calls[6],"two shuffled sets without adjacent repeats");
+                calls.Skip(6).Distinct().Count()==6 && Enumerable.Range(0,8).All(i=>calls.Skip(i).Take(5).Distinct().Count()==5),
+                "two shuffled sets with five distinct falls across every boundary");
         }
         finally { api.ObjectCache[key]=play; }
         int sample=0;

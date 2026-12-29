@@ -57,9 +57,11 @@ public sealed class SnowSystem : ModSystem
         if (!cfg.HasAttribute(key)) cfg.SetBool(key,server.WorldManager.SaveGame.IsNew);
         if (!(opt.Enabled ?? cfg.GetBool(key)) || !cfg.GetBool("allowFallingBlocks",true)) return;
         Flow=new Avalanche(server.World,opt.TickBudgetMs);
+        var audio=new SnowAudio();
         tick=server.Event.RegisterGameTickListener(dt=>{
             Flow.Tick(dt);
             SnowBatch.Send(channel,server.World,Flow.Travel);
+            audio.Play(server,Flow.Travel);
         },33);
     }
     public override void Dispose()
