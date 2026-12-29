@@ -145,6 +145,7 @@ public sealed partial class KineticImpacts
         var fragment=physics.Assemble("impact debris",component,new Dictionary<string,string>{{"atlasLoose","1"},{OwnerTag,job.Owner??""}});
         if(fragment==null)return;
         Detached+=component.Count;
+        if(trunk)TreeLanding.Arm(api,fragment);
         if(trunk && api.ObjectCache.TryGetValue(TreeFallAudio.Key,out var value) &&
            value is System.Func<Vec3d,int,int> play)
         {

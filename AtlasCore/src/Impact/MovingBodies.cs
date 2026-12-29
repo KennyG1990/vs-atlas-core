@@ -126,7 +126,9 @@ public sealed partial class KineticImpacts
         state.Damage=result.Damage;
         if(state.Damage>=capacity-1e-8)Fractured(body,state,source);
         BodyHits++;
-        BodySound(body,null,source,result.Target,centre-normal*radius,result.Work,result.Count>0);
+        var at=centre-normal*radius;
+        if(!(normal.Y>.5 && closing>1 && TreeLanding.Strike(body,result.Target,at,result.Work,result.Count>0)))
+            BodySound(body,null,source,result.Target,at,result.Work,result.Count>0);
         double after=result.Exit?.Dot(normal)??-M.Sqrt(M.Max(0,closing*closing-2*result.Work/mass));
         double impulse=mass*(closing+after);
         if(!(impulse>0))return;
