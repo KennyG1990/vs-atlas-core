@@ -16,6 +16,7 @@ internal sealed class SnowView : IRenderer
     const int Vertices=(Rows+1)*(Columns+1), Indices=6*Rows*Columns;
     readonly record struct Sheet(SnowTravel Step, long Born, float Phase);
     readonly ICoreClientAPI api;
+    readonly SnowAudio audio;
     readonly List<Sheet> active=new(MaxSheets);
     readonly float[] model=Mat4f.Create();
     readonly bool[] normalMask=new bool[4], positionMask=new bool[4];
@@ -31,6 +32,7 @@ internal sealed class SnowView : IRenderer
     public SnowView(ICoreClientAPI api)
     {
         this.api=api;
+        audio=new SnowAudio(api);
         api.Event.RegisterRenderer(this,EnumRenderStage.Opaque,"atlas-loose-snow");
         api.Event.RegisterRenderer(this,EnumRenderStage.AfterOIT,"atlas-powder");
     }
@@ -45,8 +47,9 @@ internal sealed class SnowView : IRenderer
         lastSpray=now;
         foreach (var step in packet.Steps)
         {
-            if (active.Count==MaxSheets) break;
             if (!step.Valid || !step.Near(p.X,p.Y,p.Z)) continue;
+            audio.Track(now,step);
+            if (active.Count==MaxSheets) continue;
             float phase=(float)((step.X*17L+step.Z*37L+step.Y*7L)%101*.0622);
             active.Add(new Sheet(step,now,phase));
             if (available>=2) Spray(step);
@@ -279,6 +282,7 @@ internal sealed class SnowView : IRenderer
         disposed=true;
         api.Event.UnregisterRenderer(this,EnumRenderStage.Opaque);
         api.Event.UnregisterRenderer(this,EnumRenderStage.AfterOIT);
+        audio.Dispose();
         buffer?.Dispose();
         active.Clear();
     }
