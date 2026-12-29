@@ -6,6 +6,8 @@ New worlds have impacts. A world that was made before Atlas Core had them does n
 
 A hit spends the normal component of kinetic energy, ½ m (v · n)², where the surface normal points outwards and the source must be moving into the surface. A glancing blow keeps most of its energy parallel to the face. Each broken block costs the [material table](../AtlasCore/src/Physics/Matter.cs) value for its type and mass. These are estimated fracture costs for the game. The solver does not calculate peak force, stress waves or crack growth.
 
+A block that breaks this way drops nothing. Its fracture cost is the work of crushing it, and what is left is rubble that nobody builds with. A bombardment would otherwise also leave a heap of items on the ground, each of which the server has to move. Pieces that only lose their support are not broken. They fall as one structure and keep their blocks.
+
 ## Failure, travel and rebound
 
 A projectile carries accumulated crushing work. The game estimates the work to break it from its solid volume (mass divided by material density) and the material table's full-block cost. The target uses its own shape and mass. The estimate splits normal work in inverse proportion to the two resistances and caps further damage to the projectile when the target yields. The strength table is a game approximation, not an experimental law.
