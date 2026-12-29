@@ -32,6 +32,8 @@ namespace AtlasCore.Physics
         internal double Wet = 1;
         /// <summary>Kilograms, when somebody has weighed this very block, because no two of its kind are alike.</summary>
         internal double? Weighed;
+        /// <summary>Portion of CellMassKg coming from cargo stowed inside this container block (0 for non-containers or empty containers).</summary>
+        internal double CargoKg;
         /// <summary>Nothing gets past it: neither water nor hot air.</summary>
         public bool Tight { get; set; }
         /// <summary>Balloon cloth: whatever it encloses can hold hot air.</summary>
@@ -56,7 +58,7 @@ namespace AtlasCore.Physics
         internal VoxelCell CopyAt(int x, int y, int z, byte[] nbt) => new()
         {
             X = x, Y = y, Z = z, BlockCode = BlockCode, ResolvedBlockId = ResolvedBlockId,
-            BlockEntityNbt = nbt, CellMassKg = CellMassKg, Tight = Tight, Cloth = Cloth,
+            BlockEntityNbt = nbt, CellMassKg = CellMassKg, Weighed = Weighed, CargoKg = CargoKg, Tight = Tight, Cloth = Cloth,
             Fill = Fill, Wet = Wet, Carved = Carved, Leafy = Leafy, Hull = Hull,
             Grip = Grip, RollAxis = RollAxis, CrushDepth = CrushDepth, Boxes = Boxes
         };
@@ -553,28 +555,42 @@ namespace AtlasCore.Physics
             LinearVelocity = LinearVelocity + Cross(AngularVelocity, Position - at);        // the same motion, seen from the new centre
         }
 
+        /// <summary>Goes up whenever a block's mass changes without altering collision geometry (such as loading or unloading a chest).</summary>
+        internal long MassVersion { get; private set; } = 1;
+
         /// <summary>Doors swing and chiselled blocks have shapes of their own: asks each block what there is to bump into right now.</summary>
-        internal void Reshape(System.Func<int, int, int, Cuboidf[]> ask, System.Func<int, int, int, bool> where = null, System.Func<int, int, int, double?> weigh = null)
+        internal void Reshape(System.Func<int, int, int, Cuboidf[]> ask, System.Func<int, int, int, bool> where = null, System.Func<int, int, int, (double Kg, double Cargo)?> weigh = null)
         {
-            bool heavier = false; var from = LocalToWorld(new Vec3d()); var prev = PrevLocalToWorld(new Vec3d());
+            bool shaped = false, weighed = false; var from = LocalToWorld(new Vec3d()); var prev = PrevLocalToWorld(new Vec3d());
             lock (gate)
             {
                 foreach (var c in voxels.Values)
                 {
                     if (c.ResolvedBlockId == 0 || where != null && !where(c.X, c.Y, c.Z) || !Bends(c.ResolvedBlockId)) continue;
+                    if (weigh?.Invoke(c.X, c.Y, c.Z) is { } w && double.IsFinite(w.Kg) && w.Kg > 0)
+                    {
+                        double cargo = double.IsFinite(w.Cargo) && w.Cargo > 0 ? w.Cargo : 0;
+                        if (System.Math.Abs(w.Kg - c.CellMassKg) > .01 || System.Math.Abs(cargo - c.CargoKg) > .01)
+                        {
+                            weighed = true;
+                            c.Weighed = w.Kg;
+                            c.CellMassKg = w.Kg;
+                            c.CargoKg = cargo;
+                        }
+                    }
                     if (ask(c.X, c.Y, c.Z) is not { } boxes) continue;
-                    if (weigh?.Invoke(c.X, c.Y, c.Z) is { } kg && System.Math.Abs(kg - c.CellMassKg) > .01) { heavier = true; c.Weighed = kg; c.CellMassKg = kg; }
                     if (ReferenceEquals(boxes, c.Boxes) || Same(boxes, c.Boxes)) continue;
                     var (fill, tight, carved) = (c.Fill, c.Tight, c.Carved);
                     ResolveCell(c, System.Array.FindAll(boxes, b => b != null));
                     swings++;
-                    heavier |= System.Math.Abs(fill - c.Fill) > .02 || tight != c.Tight || !ReferenceEquals(carved, c.Carved);
+                    shaped |= System.Math.Abs(fill - c.Fill) > .02 || tight != c.Tight || !ReferenceEquals(carved, c.Carved);
                 }
-                if (heavier) RecomputeMassPropertiesLocked();
+                if (shaped || weighed) RecomputeMassPropertiesLocked();
             }
-            if (!heavier) return;
+            if (!shaped && !weighed) return;
             StayAt(from, prev);
-            MeshVersion++; Wake();          // lighter, heavier or with a hole in it: either way it lies differently now
+            if (shaped) MeshVersion++; else MassVersion++;
+            Wake();          // lighter, heavier or with a hole in it: either way it lies differently now
         }
 
         static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> bends = new();

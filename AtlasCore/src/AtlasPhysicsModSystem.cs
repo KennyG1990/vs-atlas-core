@@ -1497,6 +1497,7 @@ namespace AtlasCore
             if (o.SquareDistanceTo(ox, oy, oz) > .02 * .02 || System.Math.Abs(q.W) < .999999) return false;
             var ba = sapi.World.BlockAccessor; var cells = body.SnapshotCells(); BlockPos To(int x, int y, int z) => new(ox + x, oy + y, oz + z, 0);
             foreach (var c in cells) if (ba.GetChunkAtBlockPos(To(c.X, c.Y, c.Z)) == null || !Underfoot.GivesWay(ba.GetBlock(To(c.X, c.Y, c.Z), BlockLayersAccess.Solid))) return false;
+            cells.Sort((a, b) => a.Y.CompareTo(b.Y));
             foreach (var c in cells)
             {
                 var to = To(c.X, c.Y, c.Z); ba.SetBlock(c.ResolvedBlockId, to);
@@ -1600,6 +1601,7 @@ namespace AtlasCore
             if (at is not { } o) return false;
             int yawTurns = way[1].Y == 1 ? GameMath.Mod((int)System.Math.Round(System.Math.Atan2(way[0].Z, way[0].X) / (System.Math.PI / 2)), 4) : 0;
             var put = new List<BlockPos>();
+            cells.Sort((a, b) => To(a, o.X, o.Y, o.Z).Y.CompareTo(To(b, o.X, o.Y, o.Z).Y));
             foreach (var c in cells)
             {
                 var to = To(c, o.X, o.Y, o.Z); if (c.Leafy && !Room(to) || sapi.World.GetBlock(c.ResolvedBlockId) is not { } b) continue;
