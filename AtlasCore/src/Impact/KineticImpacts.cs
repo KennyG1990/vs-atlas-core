@@ -53,7 +53,10 @@ public sealed partial class KineticImpacts : ModSystem, IForceProvider
     }
     void StartWorld()
     {
-        if(!api.World.Config.GetBool("atlasKineticImpacts",true)) return;
+        // Nothing that stands in an old world breaks because the mod was updated. Whoever runs the server switches it on there.
+        var cfg=api.World.Config;
+        if(!cfg.HasAttribute("atlasKineticImpacts")) cfg.SetBool("atlasKineticImpacts",api.WorldManager.SaveGame.IsNew);
+        if(!cfg.GetBool("atlasKineticImpacts")) return;
         physics=api.ModLoader.GetModSystem<AtlasPhysicsModSystem>().Api;
         blocks=api.World.BlockAccessor;
         reinforcement=api.ModLoader.GetModSystem<ModSystemBlockReinforcement>();
