@@ -1,10 +1,10 @@
 # Structural collapse on Vintage Story 1.22.8
 
-The server still tests the same six faces, refuses protected or supported sections, and moves at most 72 connected blocks as one body. The change reduces temporary positions, resolves repeated ordinary materials once per assembly, and stores the last observed block IDs in 128-cell pages. Empty areas need no mirror until occupied. Every dirty chunk still gets a full scan, including previously empty pages. A densely filled chunk pays some extra array overhead.
+The server still tests the same six faces, refuses protected or supported sections, and moves at most 72 connected blocks as one body. The change reduces temporary positions, resolves repeated ordinary materials once per assembly, and stores the last observed block IDs in 128-cell pages. Empty areas need no mirror until occupied. Dirty chunks still scan every page, including areas previously full of air. As before, a chunk with no block layer and no known blocks can skip the scan. A densely filled chunk pays some extra array overhead.
 
 ## Field comparison
 
-The [fixture](../tests/field/Collapse.cs) runs 64 alternating tree and tower failures per fresh server. The order was baseline (`52844f1`), candidate, candidate, baseline with identical fixtures and Trebuchet `bf118a2`. Exclude the first four of each shape per server for the warm comparison. Each row covers 56 observations per build. Times are elapsed milliseconds. The 95th percentile uses nearest rank.
+The [fixture](../tests/field/Collapse.cs) runs 64 alternating tree and tower failures per fresh server. The candidate was `87fca48`, before the separate ground-friction change in `962002c`. The order was baseline (`52844f1`), candidate, candidate, baseline with identical fixtures and Trebuchet `bf118a2`. Exclude the first four of each shape per server for the warm comparison. Each row covers 56 observations per build. Times are elapsed milliseconds. The 95th percentile uses nearest rank.
 
 | Detached blocks | Median ms before → after | p95 ms before → after | Maximum ms before → after | Median bytes before → after |
 | --- | ---: | ---: | ---: | ---: |
