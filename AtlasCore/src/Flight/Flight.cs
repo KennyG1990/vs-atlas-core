@@ -134,6 +134,9 @@ public sealed class Terrain(IBlockAccessor blocks)
     // A penetrating shot must be able to slide past an exactly tangent side
     // without registering the same zero-time hit in the adjacent row.
     public bool IgnoreTangencies { get; set; }
+    // An authoritative breach may reach a renderer before the block update.
+    // The renderer needs the floor only. The server still sweeps every face.
+    internal bool SupportOnly { get; set; }
     // Released shots can compact a snow cell without deleting its mass.
     // Only ignore snow during this crossing. A rock or wall replacing the
     // cell still blocks the very next step, as does re-entry after leaving.
@@ -202,6 +205,7 @@ public sealed class Terrain(IBlockAccessor blocks)
             if (block.Id==0 || block.GetCollisionBoxes(blocks,at) is not { } boxes) continue;
             foreach(var box in boxes)
             {
+                if(SupportOnly && M.Abs(start.Y-y-box.Y2-radius)>1e-9)continue;
                 if(IgnoreTangencies && (Grazes(start.X-x,d.X,box.X1-radius,box.X2+radius) ||
                     Grazes(start.Y-y,d.Y,box.Y1-radius,box.Y2+radius) ||
                     Grazes(start.Z-z,d.Z,box.Z1-radius,box.Z2+radius))) continue;

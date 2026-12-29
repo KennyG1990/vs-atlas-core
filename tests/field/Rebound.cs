@@ -44,6 +44,10 @@ public sealed partial class FieldChecks
         var stones=Strike(granite,gravel,20.5);
         var soft=Strike(granite,sand,2,5);
         var reverse=Strike(sand,granite,5);
+        var cut=Strike(granite,sand,20.5,20);
+        var arrested=Strike(granite,sand,20.5,3);
+        Check(cut.count==1 && cut.v!=null && cut.v.Y==0 && Math.Abs(cut.v.X-(20-20.5*2/3))<1e-8 &&
+            arrested.count==1 && arrested.v==null,"a broken sand cell arrests only the slip within its friction impulse");
         var through=Strike(granite,sand,32);
         var worn=Strike(granite,granite,4,0,100000);
         var fresh=Strike(granite,granite,4);
@@ -169,6 +173,12 @@ public sealed partial class FieldChecks
         for(int i=0;i<40 && end==End.Flying;i++)end=ball.Step(ref s,air,terrain);
         Check(end==End.Impact && terrain.HitCell.Equals(wall) && s.Velocity.X>0 &&
             Math.Abs(s.Position.X-wall.X+.5)<1e-7,"a sliding stone still hits the next obstacle");
+        var display=new Terrain(ba){IgnoreTangencies=true};
+        typeof(Terrain).GetProperty("SupportOnly",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(display,true);
+        var replay=initial with {Position=s.Position,Velocity=new(speed,0,0)};
+        Check(ball.Step(ref replay,air,display)==End.Flying && replay.Position.X>s.Position.X &&
+            replay.Position.Y==s.Position.Y && replay.Velocity.X<speed,
+            "visual support follows the floor through a stale client wall");
         ba.SetBlock(0,wall);
         for(int i=-1;i<=7;i++)ba.SetBlock(0,origin.AddCopy(i,0,0));
         s=initial;
