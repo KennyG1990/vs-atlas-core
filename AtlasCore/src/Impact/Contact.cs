@@ -69,6 +69,11 @@ public sealed partial class KineticImpacts
         var block=blocks.GetBlock(cell,BlockLayersAccess.Solid);
         var boxes=block.GetCollisionBoxes(blocks,cell);
         if(boxes is not {Length:>0})return (-1,null,damage,0,0,0);
+        Vec3d Tangent()
+        {
+            double x=velocity.X+normal.X*closing,y=velocity.Y+normal.Y*closing,z=velocity.Z+normal.Z*closing;
+            return x==0 && y==0 && z==0 ? null : new(x,y,z);
+        }
         double normalEnergy=.5*kg*closing*closing;
         double targetMass=Weights.Of(block,boxes);
         double cost=Matter.ImpactEnergy(block,targetMass);
@@ -115,9 +120,7 @@ public sealed partial class KineticImpacts
             if(recovered<=kg*Air.Gravity*.004)
             {
                 // No resolvable lift. A grazing contact can still slide.
-                double x=velocity.X+normal.X*closing,y=velocity.Y+normal.Y*closing,z=velocity.Z+normal.Z*closing;
-                Vec3d tangent=x==0 && y==0 && z==0 ? null : new(x,y,z);
-                return (-1,tangent,damage,block.Id,0,normalEnergy);
+                return (-1,Tangent(),damage,block.Id,0,normalEnergy);
             }
             Rebounds++;
             double rebound=M.Sqrt(2*recovered/kg);
@@ -186,10 +189,16 @@ public sealed partial class KineticImpacts
         remaining-=kick;
         if(Structural(block))QueueSection(high.UpCopy(),owner,normal*(-impulse),kick);
         Vec3d exit=null;
-        if(!shattered && remaining>0 && blocks.GetBlock(cell,BlockLayersAccess.Solid).Id==0)
+        if(!shattered && (remaining>0 || loose) && blocks.GetBlock(cell,BlockLayersAccess.Solid).Id==0)
         {
-            exit=velocity+normal*(closing-M.Sqrt(2*remaining/kg));
-            Breaches++;
+            // Bed drag uses the normal budget only. Let the caller apply the
+            // friction impulse to surviving slip even if a whole cell yielded.
+            if(remaining==0)exit=Tangent();
+            else
+            {
+                exit=velocity+normal*(closing-M.Sqrt(2*remaining/kg));
+                Breaches++;
+            }
         }
         return (-1,exit,damage,block.Id,count,work+kick+internalWork);
     }
