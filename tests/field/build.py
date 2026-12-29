@@ -6,6 +6,15 @@ game = Path(os.environ.get("VINTAGE_STORY") or Path(os.environ['APPDATA'])/'Vint
 out = root/'run'/'field'
 mods = out/'mods'
 mods.mkdir(parents=True,exist_ok=True)
+def stone_sounds():
+    # Standalone shots are granite. Include both orders for intact pairs,
+    # but only the stone-as-source order for terrain fracture.
+    bank=root/'AtlasCore/assets/atlasphysics/sounds/impact'
+    for path in sorted(bank.glob('*.ogg')):
+        pair=path.stem.split('-')
+        if pair[0]=='stone' or pair[1:] == ['stone']:
+            yield path
+
 def build(name, sources, refs=(), folder=None, rig_version=None):
     work=out/name
     work.mkdir(exist_ok=True)
@@ -26,6 +35,9 @@ def build(name, sources, refs=(), folder=None, rig_version=None):
         if folder:
             for p in sorted([folder/'modinfo.json',folder/'modicon.png',*(folder/'assets').rglob('*')]):
                 if p.is_file(): z.write(p,p.relative_to(folder))
+            if name=='Trebuchet':
+                for p in stone_sounds():
+                    z.write(p,'assets/trebuchet/sounds/impact/'+p.name)
         else:
             z.writestr('modinfo.json',json.dumps(dict(type="code", modid="fieldchecks", name="Field checks",
                 version="0.0.1", side="server", dependencies={"game":"1.22.8","atlasphysics":"0.3.0-rc.9","trebuchet":rig_version})))
@@ -38,7 +50,7 @@ if __name__=='__main__':
         print("Built Atlas Core. Pass the path to the separate vs-trebuchet checkout to also build the field tests.")
         sys.exit()
     # Reuse the owning source in a separate namespace without an Atlas DLL dependency.
-    shared=[]
+    shared=[core/'src/Impact/ImpactSounds.cs']
     for name in ("Air","Matter"):
         src=(core/'src/Physics'/(name+'.cs')).read_text(encoding='utf-8-sig')
         copy=out/('Field'+name+'.cs')

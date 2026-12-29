@@ -13,6 +13,7 @@ public sealed partial class KineticImpacts
 {
     sealed class Offset
     {
+        public ImpactWindow Sounds;
         public uint Next;
         public bool Pending;
         public (int X,int Y,int Z,int Id) Cell;
@@ -125,6 +126,7 @@ public sealed partial class KineticImpacts
         state.Damage=result.Damage;
         if(state.Damage>=capacity-1e-8)Fractured(body,state,source);
         BodyHits++;
+        BodySound(body,null,source,result.Target,centre-normal*radius,result.Work,result.Count>0);
         double after=result.Exit?.Dot(normal)??-M.Sqrt(M.Max(0,closing*closing-2*result.Work/mass));
         double impulse=mass*(closing+after);
         if(!(impulse>0))return;
