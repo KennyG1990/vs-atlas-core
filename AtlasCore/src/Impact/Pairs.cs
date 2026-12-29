@@ -61,7 +61,10 @@ public sealed partial class KineticImpacts
         var left=api.World.GetBlock(a.BlockIdAt(ca.X,ca.Y,ca.Z));
         var right=api.World.GetBlock(b.BlockIdAt(x,y,z));
         if(left?.Code==null || right?.Code==null || left.Id==0 || right.Id==0)return false;
-        double e=M.Min(Restitution(left,right,closing),Restitution(right,left,closing));
+        double costA=Matter.ImpactEnergy(left,Matter.Density(left)),costB=Matter.ImpactEnergy(right,Matter.Density(right));
+        if(!(costA>0 && costB>0))return false;
+        double returned=ImpactResponse.Returned(left,right,closing,costA,costB);
+        double e=M.Sqrt(returned);
         double impulse=(1+e)*mass*closing;
         var push=normal*impulse;
         a.AddImpulse(push,point);
@@ -71,7 +74,7 @@ public sealed partial class KineticImpacts
         if(slip.Length()>1e-8)
         {
             var t=slip*(1/slip.Length());
-            double jt=M.Min(Friction(left,right)*impulse,slip.Length()/(a.GiveAt(point,t)+b.GiveAt(point,t)));
+            double jt=M.Min(ImpactResponse.Friction(left,right)*impulse,slip.Length()/(a.GiveAt(point,t)+b.GiveAt(point,t)));
             a.AddImpulse(t*(-jt),point);
             b.AddImpulse(t*jt,point);
         }
@@ -82,9 +85,7 @@ public sealed partial class KineticImpacts
         if(ownerB=="")ownerB=null;
         if(!Shooter(ownerA,out var first) || !Shooter(ownerB,out var second) ||
            !Open(point.AsBlockPos,first) || second!=null && !Open(point.AsBlockPos,second))return true;
-        double costA=Matter.ImpactEnergy(left,Matter.Density(left)),costB=Matter.ImpactEnergy(right,Matter.Density(right));
-        double lost=energy*(1-e*e);
-        if(!(costA>0 && costB>0))return true;
+        double lost=energy*(1-returned);
         Wear(a,ca,left,costA,lost*costB/(costA+costB),ownerB);
         Wear(b,(x,y,z),right,costB,lost*costA/(costA+costB),ownerA);
         return true;

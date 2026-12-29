@@ -56,6 +56,24 @@ public readonly record struct Projectile(double Mass, double Radius, double Cd)
         if (!next.Finite || !a.Finite) return End.Invalid;
         double f = 1;
         End stop = terrain == null ? End.Flying : terrain.Trace(s.Position,next,Radius,out f);
+        // When a released shot has shed its normal motion, gravity attempts
+        // to hit the same supporting face again at zero time. Advance at most
+        // one supported step and sweep horizontally for other obstacles.
+        if(stop==End.Impact && f<=1e-9 && terrain.IgnoreTangencies && terrain.Normal.Y==1 &&
+           s.Velocity.Y==0 && s.Velocity.Length>0)
+        {
+            double speed=s.Velocity.Length;
+            double decel=terrain.SkidFriction*Air.Gravity;
+            double duration=M.Min(Dt,speed/decel);
+            double distance=duration*(speed-.5*decel*duration);
+            Vector direction=s.Velocity*(1/speed);
+            stop=terrain.Trace(s.Position,s.Position+direction*distance,Radius,out f);
+            double travel=distance*f;
+            double exit=M.Sqrt(M.Max(0,speed*speed-2*decel*travel));
+            if(f==1 && duration<Dt)exit=0;
+            s=new(s.Position+direction*travel,direction*exit,s.Time+2*travel/(speed+exit));
+            return stop;
+        }
         s = new(s.Position + (next-s.Position)*f,s.Velocity + a*(Dt*f),s.Time + Dt*f);
         return stop;
     }
@@ -112,6 +130,7 @@ public sealed class Terrain(IBlockAccessor blocks)
     // Only valid on Impact. Clearance and prediction never apply the result to the world.
     public BlockPos HitCell { get; private set; }
     public Vector Normal { get; private set; }
+    internal double SkidFriction=>SurfaceMotion.Friction(blocks.GetBlock(HitCell,BlockLayersAccess.Solid).BlockMaterial);
     // A penetrating shot must be able to slide past an exactly tangent side
     // without registering the same zero-time hit in the adjacent row.
     public bool IgnoreTangencies { get; set; }

@@ -1,5 +1,6 @@
 using System;
 using AtlasCore.Physics;
+using AtlasCore.Flight;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
@@ -14,20 +15,6 @@ public sealed partial class KineticImpacts
         (double Fraction,Vec3d Exit,double Damage,int Target,int Count,double Work)> contact;
     public long Rebounds {get;private set;}
 
-    // See docs/contact-physics.md. Lab results are limited to intact pairs.
-    // Other hard contacts use the Atlas rigid-body fallback. Granular media
-    // absorb rather than elastically restore the normal motion in this model.
-    static double Restitution(Block a,Block b,double speed)
-    {
-        var u=a.BlockMaterial;
-        var v=b.BlockMaterial;
-        if(v is EnumBlockMaterial.Sand or EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Snow)return 0;
-        if(u==EnumBlockMaterial.Wood && v==u)return .55-.13*M.Clamp((speed-1)/3,0,1);
-        if(u==EnumBlockMaterial.Stone && v==u)return .83;
-        return .1;
-    }
-    static double Friction(Block a,Block b)=>a.BlockMaterial==EnumBlockMaterial.Wood &&
-        b.BlockMaterial==EnumBlockMaterial.Wood ? .17 : .5;
     public long Breaches {get;private set;}
     public long Shattered {get;private set;}
 
@@ -53,16 +40,24 @@ public sealed partial class KineticImpacts
         var result=Surface(cell,to,velocity,kg,radius,normal,owner,damage,strength,capacity,closing,source);
         if(result.Exit is Vec3d exit)
         {
-            // Sliding of a solid sphere, initially without spin. Its contact
-            // inverse mass along a tangent is (1 + 5/2) / m.
-            var slip=exit-normal*exit.Dot(normal);
-            double speed=slip.Length(),change=closing+exit.Dot(normal);
+            // A free solid sphere spins up with inverse mass (1 + 5/2) / m.
+            // A captured contact slides against the bed until its slip runs out.
+            double outward=exit.Dot(normal);
+            var slip=exit-normal*outward;
+            double speed=slip.Length(),change=closing+outward;
             if(speed>0 && change>0)
             {
-                var after=exit-slip*M.Min(2d/7,Friction(source,api.World.GetBlock(result.Target))*change/speed);
-                result.Work+=.5*kg*M.Max(0,exit.Dot(exit)-after.Dot(after));
-                result.Exit=after;
+                double limit=outward==0 ? 1 : 2d/7;
+                double loss=ImpactResponse.Friction(source,api.World.GetBlock(result.Target))*change/speed;
+                result.Exit=loss>=1 && limit==1 ? null : exit-slip*M.Min(limit,loss);
             }
+        }
+        // Work in the v2 projectile contract is all translation removed, including
+        // spin, captured slip and shattering. Bodies apply slip separately.
+        if(result.Target>0)
+        {
+            var v=result.Exit;
+            result.Work=.5*kg*M.Max(0,velocity.Dot(velocity)-(v==null?0:v.Dot(v)));
         }
         return result;
     }
@@ -99,12 +94,12 @@ public sealed partial class KineticImpacts
         // Game approximation: split crushing work in inverse proportion to
         // resistance. Stop charging the source when the contacting cell yields.
         double internalWork=M.Min(capacity-damage,M.Min(normalEnergy*cost/(strength+cost),cost*cost/strength));
+        double returned=ImpactResponse.Returned(source,block,closing,strength,cost);
         if(!yielding || normalEnergy-internalWork<cost)
         {
-            double e=Restitution(source,block,closing);
             // For an intact collision the loss, including internal wear,
             // cannot exceed the non-recovered portion of the normal energy.
-            if(internalWork<capacity-damage)internalWork=M.Min(internalWork,(1-e*e)*normalEnergy);
+            if(internalWork<capacity-damage)internalWork=M.Min(internalWork,(1-returned)*normalEnergy);
         }
         damage+=internalWork;
         bool shattered=damage>=capacity-1e-8;
@@ -115,21 +110,40 @@ public sealed partial class KineticImpacts
             if(shattered)return (-1,null,damage,block.Id,0,normalEnergy);
             // An intact surface can return some normal motion. The rebound
             // cannot consume work already charged to permanent deformation.
-            double e=Restitution(source,block,closing);
-            // Reduce recoverable elastic energy by the intact fraction.
             double intact=M.Clamp(1-damage/capacity,0,1);
-            double rebound=M.Min(e*closing*M.Sqrt(intact),M.Sqrt(2*available/kg));
-            if(rebound*rebound<=2*9.81*.004)return (-1,null,damage,block.Id,0,normalEnergy);
+            double recovered=M.Min(normalEnergy*returned*intact,available);
+            if(recovered<=kg*Air.Gravity*.004)
+            {
+                // No resolvable lift. A grazing contact can still slide.
+                double x=velocity.X+normal.X*closing,y=velocity.Y+normal.Y*closing,z=velocity.Z+normal.Z*closing;
+                Vec3d tangent=x==0 && y==0 && z==0 ? null : new(x,y,z);
+                return (-1,tangent,damage,block.Id,0,normalEnergy);
+            }
             Rebounds++;
-            return (-1,velocity+normal*(closing+rebound),damage,block.Id,0,normalEnergy-.5*kg*rebound*rebound);
+            double rebound=M.Sqrt(2*recovered/kg);
+            return (-1,velocity+normal*(closing+rebound),damage,block.Id,0,normalEnergy-recovered);
         }
         double work=cost;
+        bool loose=SurfaceMotion.Loose(block.BlockMaterial);
+        if(loose)
+        {
+            // The fracture cost and empirical drag both describe displacement.
+            // Charge the larger requirement once, before spending on neighbours.
+            double depth=0;
+            foreach(var box in boxes)
+            {
+                if(box==null)continue;
+                depth=M.Max(depth,normal.X!=0 ? box.X2-box.X1 :
+                    normal.Y!=0 ? box.Y2-box.Y1 : box.Z2-box.Z1);
+            }
+            work=M.Max(cost,ImpactResponse.BedLoss(source,block,kg,radius,depth,available));
+        }
         int count=1;
         var high=cell;
         // The pressure footprint is confined to the four face neighbours in
         // the struck plane. Use one shared, distance-attenuated allowance.
         double diameter2=4*radius*radius;
-        double spread=M.Min(available-cost,available*diameter2/(1+diameter2));
+        double spread=M.Min(available-work,available*diameter2/(1+diameter2));
         if(spread>=2000)
         {
             Span<int> order=stackalloc int[4];
@@ -168,7 +182,7 @@ public sealed partial class KineticImpacts
         // the target before solving the projectile's final normal velocity.
         double remaining=M.Max(0,available-work);
         double impulse=kg*(closing-M.Sqrt(2*remaining/kg));
-        double kick=M.Min(remaining*(kg/(kg+targetMass)),impulse*impulse/(2*targetMass));
+        double kick=loose?0:M.Min(remaining*(kg/(kg+targetMass)),impulse*impulse/(2*targetMass));
         remaining-=kick;
         if(Structural(block))QueueSection(high.UpCopy(),owner,normal*(-impulse),kick);
         Vec3d exit=null;
