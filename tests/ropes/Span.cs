@@ -4,7 +4,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using AtlasCore.Api;
 using AtlasCore.Physics;
+using Vintagestory.API.MathTools;
 
 static class SpanBench
 {
@@ -148,6 +150,34 @@ static class SpanBench
             Check("1 cut tilts bridge; 2 cuts swing it down against cliff as climbable ladder",
                 stateAfterOne == 1 && tiltDrop > 0.25 && r.State == 3 && endY < 13.0 && !insideCliff && r.L.All(p => p.Sound),
                 $"after 1 cut: state={stateAfterOne} tilt={tiltDrop:0.00} m; after 2 cuts: state={r.State} freeEndY={endY:0.0} (from 24), insideCliff={insideCliff}");
+        }
+
+        // A bridge that has lost a hold is saved and loaded, and hangs on as it did.
+        {
+            int wrong = 0;
+            string Hangs(string what, Action<Ribbon> harm, int loose = -1)
+            {
+                var ends = new[] { new Vec3d(.2, 24, 0), new Vec3d(.2, 24, 1.5), new Vec3d(14.2, 24, 0), new Vec3d(14.2, 24, 1.5) }.Select(v => RopeEnd.ToWorld(v, v.AsBlockPos)).ToArray();
+                var was = new Span(new SpanSpec { Width = 1.5, SlatKgPerBlock = 16, Cable = new RopeSpec { KgPerBlock = .35, Breaks = 39240, Stretch = .08 } }, ends[0], ends[1], ends[2], ends[3], 14.8, null, null);
+                was.Sim.Lay(new V3(.2, 24, 0), new V3(.2, 24, 1.5), new V3(14.2, 24, 0), new V3(14.2, 24, 1.5));
+                for (int i = 0; i < 120; i++) was.Sim.Step(Dt, default);
+                harm(was.Sim); if (loose >= 0) was.Ends[loose] = RopeEnd.Loose();
+                for (int i = 0; i < 480; i++) was.Sim.Step(Dt, default, 1.225, CliffAndFloor);
+                using var disk = new System.IO.MemoryStream(); ProtoBuf.Serializer.Serialize(disk, was.Pack()); disk.Position = 0;
+                var now = Span.Unpack(ProtoBuf.Serializer.Deserialize<AtlasCore.Net.AtlasSpanDto>(disk)); now.Sim.Wake();
+                for (int i = 0; i < 200; i++) { was.Sim.Wake(); was.Sim.Step(Dt, default, 1.225, CliffAndFloor); now.Sim.Step(Dt, default, 1.225, CliffAndFloor); }
+                double off = 0; for (int i = 0; i <= was.Sim.N; i++) off = Math.Max(off, Math.Max((was.Sim.L[i] - now.Sim.L[i]).Length, (was.Sim.R[i] - now.Sim.R[i]).Length));
+                string Pins(Ribbon q) => $"{(q.PinAL ? 1 : 0)}{(q.PinAR ? 1 : 0)}{(q.PinBL ? 1 : 0)}{(q.PinBR ? 1 : 0)}";
+                bool same = Pins(was.Sim) == Pins(now.Sim) && was.Sim.State == now.Sim.State && off < .5; if (!same) wrong++;
+                return FormattableString.Invariant($"{what}: holds {Pins(was.Sim)}, then {Pins(now.Sim)}, state {was.Sim.State} and {now.Sim.State}, {off:0.00} apart");
+            }
+            var all = new[]
+            {
+                Hangs("whole", _ => { }), Hangs("one cable cut", q => q.SeverCable(false, q.N - 2)),
+                Hangs("cut at the far end", q => { q.SeverCable(false, q.N - 2); q.SeverCable(true, q.N - 2); }), Hangs("cut at the near end", q => { q.SeverCable(false, 1); q.SeverCable(true, 1); }),
+                Hangs("one corner lost", q => q.ReleaseAnchor(2), 2)
+            };
+            Check("a bridge that lost a hold is the same after saving and loading", wrong == 0, $"{string.Join("; ", all)}");
         }
 
         // 6. Tibetan 3-rope V-bridge (SingleCable) & Overhead Suspension bridge (flatter deck than pure catenary!)
