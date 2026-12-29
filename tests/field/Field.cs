@@ -163,6 +163,7 @@ public sealed partial class FieldChecks : ModSystem
             // Independent active fronts across the same hill. Measure warm queue time
             // including terrain writes without permanently changing the reload fixture.
             List<int> prior=null;
+            List<object> priorSteps=null;
             int? transfers=null;
             foreach(double budget in new[]{.5,.05,2.0})
             {
@@ -190,6 +191,8 @@ public sealed partial class FieldChecks : ModSystem
                     ba.SetBlock(plank,P(-1,13,z));ba.SetBlock(plank,P(28,1,z));
                     probe.Disturb(P(0,13,z));
                 }
+                var journal=new SnowLedger(o);
+                records=(System.Collections.IList)travel.GetValue(probe);
                 List<double> ticks=new();
                 for(int k=0;k<2000 && probe.Pending>0;k++)
                 {
@@ -199,6 +202,7 @@ public sealed partial class FieldChecks : ModSystem
                     probe.Tick(.03333f);
                     double ms=Stopwatch.GetElapsedTime(t).TotalMilliseconds;
                     ticks.Add(ms);
+                    foreach(var step in records) journal.Record(step);
                     if(ms>3) Log($"snow slow step {k} ms={ms:F4} collections={GC.CollectionCount(0)-gc} allocated={GC.GetAllocatedBytesForCurrentThread()-before}");
                 }
                 var cells=new List<int>();
@@ -209,9 +213,11 @@ public sealed partial class FieldChecks : ModSystem
                 ticks.Sort();
                 Log($"large snow budget={budget} cells=192 ticks={ticks.Count} transfers={probe.Transfers} avg={ticks.Average():F4} p95={ticks[(int)(ticks.Count*.95)]:F4} max={ticks[^1]:F4} ms units={units}");
                 Check(probe.Pending==0 && units==576 && probe.Transfers>190,"large slide settles with all snow");
-                if(prior!=null) Check(cells.SequenceEqual(prior) && transfers==probe.Transfers,
+                journal.Verify(this);
+                if(prior!=null) Check(cells.SequenceEqual(prior) && transfers==probe.Transfers
+                    && journal.Steps.SequenceEqual(priorSteps),
                     "identical snow distribution and moves across server budgets");
-                prior=cells; transfers=probe.Transfers;
+                prior=cells; transfers=probe.Transfers; priorSteps=journal.Steps;
             }
             Done();return;
         }
@@ -252,32 +258,50 @@ public sealed partial class FieldChecks : ModSystem
     void SnowSounds()
     {
         var assembly=typeof(Avalanche).Assembly;
-        var type=assembly.GetType("AtlasCore.Snow.SnowAudio",true);
+        var type=assembly.GetType("AtlasCore.Snow.SnowEnvelope",true);
         var step=assembly.GetType("AtlasCore.Snow.SnowTravel",true);
         var binding=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
         var sound=Activator.CreateInstance(type);
         var track=type.GetMethod("Track",binding);
-        var take=type.GetMethod("Take",binding);
-        int Move(long at,int x)
+        var advance=type.GetMethod("Advance",binding);
+        bool Active()=>(bool)type.GetProperty("Active",binding).GetValue(sound);
+        float Gain()=>(float)type.GetField("Gain",binding).GetValue(sound);
+        void Tick(long now)=>advance.Invoke(sound,new object[]{now});
+        void Move(long at,int x)
         {
             var s=Activator.CreateInstance(step);
             foreach(var field in new[]{"Amount","Depth","Dx"})step.GetField(field).SetValue(s,1);
             step.GetField("Seconds").SetValue(s,.25f);
             step.GetField("X").SetValue(s,x);
-            return (int)track.Invoke(sound,new object[]{at,s});
+            track.Invoke(sound,new object[]{at,s});
         }
-        bool Emit(long at,int i)=>(bool)take.Invoke(sound,new object[]{i,at,null});
-        int near=Move(100,0);
-        Check(!Emit(100,near),"one isolated snow transfer is quiet");
-        Check(Move(110,1)==near && Emit(110,near) && !Emit(110,near),"one avalanche cue for adjacent transfers");
-        for(int k=0;k<64;k++)Move(140,2);
-        Check(!Emit(140,near) && !Emit(5000,near),"no per-cell echo or scheduled sound at rest");
-        int far=Move(140,90);
-        Check(far!=near && Move(140,91)==far && Emit(140,far),"distant moving snow has a separate voice");
-        bool stable=true;
-        for(long t=440;t<3910;t+=300)
-            stable&=Move(t,3)==near && !Emit(t,near);
-        Check(stable && Move(3910,4)==near && Emit(3910,near),"continued snow can play a fresh take after the previous clip");
+        Move(100,0); Tick(130);
+        Check(!Active() && Gain()==0,"one isolated snow transfer is quiet");
+        Move(2000,0); Tick(2030);
+        Check(!Active(),"isolated transfers separated by silence stay quiet");
+        Move(2040,1); Tick(2100);
+        Check(Active() && Gain()>0 && Gain()<1,"moving snow fades in");
+        for(int k=0;k<64;k++)Move(2120,2);
+        Tick(2150);
+        Check(Active() && Gain()<=1,"a full packet cannot exceed unity gain");
+        bool sustained=true;
+        for(long t=2200;t<=48200;t+=100)
+        {
+            if(t%300==0) Move(t,(int)(t/1000));
+            Tick(t);
+            sustained &= Active() && Gain()>0;
+        }
+        Check(sustained && (double)type.GetField("X",binding).GetValue(sound)>45,
+            "one moving envelope survives two longest loop periods");
+        float steady=Gain();
+        Tick(49300);
+        Check(Active() && Gain()>0 && Gain()<steady,"sparse arrivals fade without a hard cut");
+        Tick(50600);
+        Check(!Active() && Gain()==0,"rest ends the voice");
+        Move(51000,3); Move(51010,4); Tick(51100);
+        Check(Active() && Gain()>0,"a new slide can start after rest");
+        type.GetMethod("Clear",binding).Invoke(sound,null);
+        Check(!Active() && Gain()==0,"leaving the dimension clears the envelope");
     }
 
     void RigChecks()
