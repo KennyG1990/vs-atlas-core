@@ -17,7 +17,10 @@ Two corrections, because models are drawings and not the thing itself:
 
 A mod can say it better for its own block: `atlasBoard` is how many cubic metres of its material are in it, `atlasMass` what else it weighs in kilograms. Ship planking has `atlasBoard: 0.06`, five centimetres of wood and its ribs.
 
-What lies in a chest does not count yet.
+What lies inside a container (`IBlockEntityContainer`: chests, trunks, crates, barrels, baskets, storage vessels) counts with a bounded stowage scale so cargo matters without absurdly making a single wooden chest of stone weigh thousands of tonnes:
+
+- **Liquids** (barrels, buckets, jugs with `waterTightContainerProps`): `1 kg` per litre (`50 L` barrel = `50 kg`).
+- **Solids & items**: each full slot represents `0.0125 m³` of packed cargo (`0.20 m³` for a 16-slot chest), multiplied by an effective density from `Matter.Density` (capped smoothly above `3,000 kg/m³` up to `5,000 kg/m³` for dense metals, and never exceeding a placed block's own mass). A full 16-slot chest weighs roughly `60 kg` of cloth, `100 kg` of grain/food, `150 kg` of oak, `520–540 kg` of stone/ore, and `840–1,000 kg` of metal ingots (hard-capped at `2,500 kg` cargo per container cell). Empty containers add `0 kg`.
 
 ## Density, in kilograms per cubic metre
 

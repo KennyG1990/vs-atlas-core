@@ -55,13 +55,77 @@ namespace AtlasCore.Physics
         /// <summary>What a chiselled block bears when it is bent, in newtons for a square metre: as much as the weakest of what it is made of.</summary>
         public static double? Strength(BlockEntity be) => be is BlockEntityMicroBlock { BlockIds: { Length: > 0 } ids } && be.Api != null ? ids.Min(id => Matter.Strength(be.Api.World.GetBlock(id))) : null;
 
-        /// <summary>A chiselled block: every bit of it counts for its own material.</summary>
-        public static double? Of(BlockEntity be)
+        /// <summary>Nominal solid stowage volume represented by one full container slot, in cubic metres (~0.20 m³ per 16-slot chest -> ~540 kg of stone/ore).</summary>
+        public const double CargoSlotVolume = 0.0125;
+        /// <summary>Hard safety cap on cargo mass inside any single container block cell, in kilograms.</summary>
+        public const double MaxContainerCargoKg = 2500.0;
+
+        static double EffectiveCargoDensity(double rho) => rho <= 3000 ? System.Math.Clamp(rho, 50, 3000) : System.Math.Min(5000, 3000 + (rho - 3000) * 0.25);
+
+        /// <summary>Bounded gameplay weight of one item or liquid stack inside a container, in kilograms.</summary>
+        public static double StackCargoKg(ItemStack stack)
         {
+            if (stack == null || stack.StackSize <= 0 || stack.Collectible == null) return 0;
+            var wt = stack.Collectible.Attributes?["waterTightContainerProps"];
+            if (wt != null && wt.Exists)
+            {
+                double ipl = wt["itemsPerLitre"].AsDouble(0);
+                if (ipl > 0)
+                {
+                    double litres = stack.StackSize / ipl;
+                    return double.IsFinite(litres) && litres > 0 ? System.Math.Clamp(litres, 0, MaxContainerCargoKg) : 0;
+                }
+            }
+            int maxStack = System.Math.Max(1, stack.Collectible.MaxStackSize);
+            double fill = System.Math.Clamp((double)stack.StackSize / maxStack, 0.0, 1.0);
+            double kg = fill * CargoSlotVolume * EffectiveCargoDensity(Matter.Density(stack.Collectible));
+            if (stack.Block != null)
+            {
+                double raw = Of(stack.Block, stack.Block.CollisionBoxes) * stack.StackSize;
+                if (double.IsFinite(raw) && raw > 0 && raw < kg) kg = raw;
+            }
+            return double.IsFinite(kg) && kg > 0 ? kg : 0;
+        }
+
+        /// <summary>Total bounded weight of the items and liquids stored inside a container block entity, in kilograms.</summary>
+        public static double ContainerCargoKg(IBlockEntityContainer container)
+        {
+            if (container?.Inventory is not { } inv) return 0;
+            double total = 0;
+            int count = inv.Count;
+            for (int i = 0; i < count; i++)
+            {
+                ItemSlot slot;
+                try { slot = inv[i]; } catch { continue; }
+                if (slot == null || slot.Empty || slot.Itemstack == null) continue;
+                total += StackCargoKg(slot.Itemstack);
+                if (total >= MaxContainerCargoKg) return MaxContainerCargoKg;
+            }
+            return System.Math.Clamp(total, 0, MaxContainerCargoKg);
+        }
+
+        /// <summary>A block entity that weighs differently from a plain block: custom IWeighs, chiselled microblocks, or containers with cargo.</summary>
+        public static double? Of(BlockEntity be) => Of(be, out _);
+
+        /// <summary>Total weight of a block entity (empty shell plus cargo), outputting the cargo-only share in <paramref name="cargoKg"/>.</summary>
+        public static double? Of(BlockEntity be, out double cargoKg)
+        {
+            cargoKg = 0;
+            if (be == null) return null;
             if (be is AtlasCore.Api.IWeighs own) return own.Kg;
-            if (be is not BlockEntityMicroBlock { VoxelCuboids: { Count: > 0 } cubes, BlockIds: { Length: > 0 } made } || be.Api == null) return null; double kg = 0; var box = new CuboidWithMaterial();
-            foreach (uint u in cubes) { BlockEntityMicroBlock.FromUint(u, box); double v = (box.X2 - box.X1) * (box.Y2 - box.Y1) * (box.Z2 - box.Z1) / 4096.0; kg += v * Matter.Density(be.Api.World.GetBlock(made[System.Math.Min(box.Material, made.Length - 1)])); }
-            return kg;
+            if (be is BlockEntityMicroBlock { VoxelCuboids: { Count: > 0 } cubes, BlockIds: { Length: > 0 } made } && be.Api != null)
+            {
+                double kg = 0; var box = new CuboidWithMaterial();
+                foreach (uint u in cubes) { BlockEntityMicroBlock.FromUint(u, box); double v = (box.X2 - box.X1) * (box.Y2 - box.Y1) * (box.Z2 - box.Z1) / 4096.0; kg += v * Matter.Density(be.Api.World.GetBlock(made[System.Math.Min(box.Material, made.Length - 1)])); }
+                return kg;
+            }
+            if (be is IBlockEntityContainer cont)
+            {
+                cargoKg = ContainerCargoKg(cont);
+                double shell = be.Block != null ? Of(be.Block, be.Block.CollisionBoxes) : 0;
+                return shell + cargoKg;
+            }
+            return null;
         }
 
         /// <summary>A plain cube, a slab, stairs: its boxes are what it is.</summary>
