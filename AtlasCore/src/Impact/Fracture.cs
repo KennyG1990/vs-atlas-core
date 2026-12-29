@@ -101,6 +101,10 @@ public sealed partial class KineticImpacts
         var first=blocks.GetBlock(job.Seed);
         if(first.Id!=job.Id)return;
         bool tree=Timber(first);
+        // Structural traversal also handles player-placed log posts. Only
+        // a grown trunk with more wood above the cut gets a fall sound.
+        bool grown=tree && first.Attributes?["treeFellingGroupCode"].Exists==true;
+        bool trunk=false;
         // Reserve the bounded scratch collections once, even on repeated impacts.
         var component=section;
         component.Clear();
@@ -118,6 +122,8 @@ public sealed partial class KineticImpacts
             var b=blocks.GetBlock(p);
             if(!CanFracture(b))return;
             component.Add(p);
+            if(grown && !trunk && p.Y>job.Seed.Y && Timber(b) &&
+                b.Attributes?["treeFellingGroupCode"].Exists==true)trunk=true;
             bool leaf=b.BlockMaterial==EnumBlockMaterial.Leaves;
             foreach(var face in BlockFacing.ALLFACES)
             {
@@ -139,6 +145,12 @@ public sealed partial class KineticImpacts
         var fragment=physics.Assemble("impact debris",component,new Dictionary<string,string>{{"atlasLoose","1"},{OwnerTag,job.Owner??""}});
         if(fragment==null)return;
         Detached+=component.Count;
+        if(trunk && api.ObjectCache.TryGetValue(TreeFallAudio.Key,out var value) &&
+           value is System.Func<Vec3d,int,int> play)
+        {
+            try { play(new Vec3d(job.Seed.X+.5,job.Seed.Y,job.Seed.Z+.5),component.Count); }
+            catch(Exception e) { api.Logger.Warning("[atlasphysics] Tree sound callback failed. {0}",e.Message); }
+        }
         if(job.Kick>0)
         {
             // A transmitted impulse is limited by both the lost momentum and the
