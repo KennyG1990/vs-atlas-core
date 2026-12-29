@@ -148,10 +148,14 @@ public sealed class Avalanche
         // Most wake candidates are rock or air. Only actual snow can enter the queue.
         if (snowOnly && (b.Id==0 || b.BlockMaterial!=EnumBlockMaterial.Snow)) return -2;
         if (ba.GetBlock(p,BlockLayersAccess.Fluid).Id!=0) return -2;
-        if (b.Id!=0 && b.BlockMaterial!=EnumBlockMaterial.Snow)
-            return b.SideSolid[BlockFacing.UP.Index] ? -1 : -3;
-        if (world.Claims?.Get(p) is {Length:>0} || ba.GetBlockEntity(p)!=null) return -2;
-        return Array.IndexOf(snow,b.Id);
+        if (b.Id==0 || b.BlockMaterial==EnumBlockMaterial.Snow)
+        {
+            if (world.Claims?.Get(p) is {Length:>0} || ba.GetBlockEntity(p)!=null) return -2;
+            int n=Array.IndexOf(snow,b.Id);
+            if (n>=0) return n;
+        }
+        // Unknown snow variants also require a solid upper face to support a deposit.
+        return b.SideSolid[BlockFacing.UP.Index] ? -1 : -3;
     }
     bool Supported(Cell c) => Read(c with { Y=c.Y-1 }) is 8 or -1;
 
