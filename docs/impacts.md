@@ -1,6 +1,6 @@
 # Kinetic impacts on the server
 
-The field build enables impacts when Atlas physics is active. A server can set the world configuration flag `atlasKineticImpacts` to false and restart to disable the new projectile and terrain response. Ordinary Atlas crushing still works. Disabling effects cannot restore damage that has already occurred.
+New worlds have impacts. A world that was made before Atlas Core had them does not, so that nothing standing in it breaks because of an update. The world configuration flag `atlasKineticImpacts` says which, and a server can set it to true or false and restart. It covers projectiles and the response of the terrain. Ordinary Atlas crushing still works. Disabling effects cannot restore damage that has already occurred.
 
 ## What breaks
 

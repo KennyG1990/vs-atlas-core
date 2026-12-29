@@ -212,9 +212,21 @@ namespace AtlasCore.Physics
             if (Guid.TryParse(d.LeftRopeId ?? "", out var lrid)) span.LeftRopeId = lrid;
             if (Guid.TryParse(d.RightRopeId ?? "", out var rrid)) span.RightRopeId = rrid;
             if (d.Shape != null) span.ApplyShape(d.Shape);
+            span.LetGo();
             if (towers != null) span.Sim.SetupTowers(towers);
             span.Sim.RebuildMasses();
             return span;
+        }
+
+        /// <summary>
+        /// Which corners hold is not saved by itself: a corner whose anchor went has a loose end, and a bridge that hangs down from one side has let go of the other, though its knots are still there.
+        /// Without this a bridge that was cut would be drawn across to the far side again after a restart.
+        /// </summary>
+        void LetGo()
+        {
+            bool Held(int k) => Ends[k].Tie != RopeTie.Loose && Sim.State != 5 && Sim.State != (k < 2 ? 4 : 3);
+            Sim.PinAL = Held(0); Sim.PinBL = Held(2);
+            Sim.PinAR = Sim.SingleCable ? Sim.PinAL : Held(1); Sim.PinBR = Sim.SingleCable ? Sim.PinBL : Held(3);
         }
 
         static byte[] PackBits(bool[] bits)
