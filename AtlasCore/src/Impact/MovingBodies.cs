@@ -134,7 +134,7 @@ public sealed partial class KineticImpacts
         double length=slip.Length();
         if(length<=1e-8)return;
         var tangent=slip*(1/length);
-        double friction=Friction(source,server.World.GetBlock(result.Target));
+        double friction=ImpactResponse.Friction(source,server.World.GetBlock(result.Target));
         double rub=M.Min(friction*impulse,length/body.GiveAt(point,tangent));
         body.AddImpulse(tangent*(-rub),point);
     }
