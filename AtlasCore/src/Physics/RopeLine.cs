@@ -128,7 +128,7 @@ namespace AtlasCore.Physics
         {
             int n = points.Length;
             P = points; V = new V3[n]; Extra = new double[n]; Load = new double[n - 1];
-            push = new double[n - 1]; rhs = new double[n - 1]; mid = new double[n - 1]; off = new double[n - 1]; dl = new double[n - 1]; dr = new double[n - 1]; on = new bool[n - 1]; da = new V3[n - 1]; db = new V3[n - 1]; seen = new V3[n]; age = new double[n - 1];
+            push = new double[n - 1]; rhs = new double[n - 1]; mid = new double[n - 1]; off = new double[n - 1]; dl = new double[n - 1]; dr = new double[n - 1]; on = new bool[n - 1]; da = new V3[n - 1]; db = new V3[n - 1]; seen = new V3[(n - 1) * 2]; age = new double[n - 1];
             w = new double[n]; mask = new int[n]; walls = new List<RopeWall>[n - 1]; wet = new bool[n]; pressed = new V3[n]; all = new V3[n]; bite = new int[n];
             hull = new RopeHull[n - 1]; bend = new RopeHull[n - 1]; bendAt = new V3[n - 1]; lean = new RopeHull[n]; skin = new List<RopeWall>[n - 1]; skinOf = new object[n - 1]; skinAge = new double[n - 1]; skinAt = new V3[(n - 1) * 2];
             Asleep = false; Rest = 0;
@@ -218,21 +218,20 @@ namespace AtlasCore.Physics
             }
             if (!Straight) for (int i = 0; i < Pieces; i++) Beside(i, dt);
             if (Straight || solids == null) return;
-            // What is solid around a piece is asked again only when it has moved on or a while has passed.
+            // What is solid around a piece is asked again only when it has moved on since its own last query or a while has passed.
             for (int i = 0; i < Pieces; i++)
             {
                 const double room = .3;
-                double gone = System.Math.Max((P[i] - seen[i]).Length + V[i].Length * dt, (P[i + 1] - seen[i + 1]).Length + V[i + 1].Length * dt);
+                double gone = System.Math.Max((P[i] - seen[i * 2]).Length + V[i].Length * dt, (P[i + 1] - seen[i * 2 + 1]).Length + V[i + 1].Length * dt);
                 if (walls[i] != null && gone < room && (age[i] -= dt) > 0) continue;
                 (walls[i] ??= new List<RopeWall>()).Clear();
                 bool calm = V[i].Dot(V[i]) < .04 && V[i + 1].Dot(V[i + 1]) < .04;
                 age[i] = (calm ? 1.2 : .5) + i % 7 * .05;
+                seen[i * 2] = P[i]; seen[i * 2 + 1] = P[i + 1];
                 V3 a = P[i], b = P[i + 1]; if ((a - b).Length > Torn) continue;             // asking for every block along the way would take for ever
                 double far = room + .1 + System.Math.Max(V[i].Length, V[i + 1].Length) * dt;
                 solids(new V3(System.Math.Min(a.X, b.X) - far, System.Math.Min(a.Y, b.Y) - far, System.Math.Min(a.Z, b.Z) - far), new V3(System.Math.Max(a.X, b.X) + far, System.Math.Max(a.Y, b.Y) + far, System.Math.Max(a.Z, b.Z) + far), walls[i]);
             }
-            for (int i = 0; i < Pieces; i++) { seen[i] = P[i]; }
-            seen[Pieces] = P[Pieces];
         }
 
         /// <summary>The blocks around it have just changed: it looks again before it moves on. Else it falls through what has only now become solid.</summary>
