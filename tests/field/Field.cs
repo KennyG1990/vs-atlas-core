@@ -67,6 +67,7 @@ public sealed partial class FieldChecks : ModSystem
     {
         Log("origin "+o);
         var flow=api.ModLoader.GetModSystem<SnowSystem>()?.Flow;
+        if(part=="rebound"){Rebound();return;}
         if(part=="collapse"){Collapse();return;}
         if(part=="restored"){BerthEdits(true);Done();return;}
         if(part=="contacts"){Contacts();return;}
