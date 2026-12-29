@@ -1,6 +1,6 @@
 # Water: our own, inside Atlas Core
 
-Direction, 2026-12-24: realistic water becomes part of the physics mod. It is planned here and gets built once the airship flies properly.
+Direction, 2026-12-24: realistic water becomes part of the physics mod. The first two steps are built and live in Heavy World, a mod of its own. The test that decided it passed: a lake of 100,000 blocks costs nothing at rest and under 1 ms a tick while it drains.
 
 ## Why not build on Realistic Water
 
@@ -47,6 +47,6 @@ Direction, 2026-12-24: realistic water becomes part of the physics mod. It is pl
 
 ## What could go wrong
 
-- **Cost.** The author of Realistic Water calls tracking water levels too slow for real time. One level per lake is our answer, and it is untested. Step 2 decides. If it fails, only water near players and dams gets amounts.
+- **Cost.** The author of Realistic Water calls tracking water levels too slow for real time. One level per lake is our answer, and it holds.
 - **Old worlds.** Rivers made by the game have endless springs. Taking those away could dry up land that people live on. New rules should start in new worlds, or by choice.
 - **Other mods.** Anything that also changes water blocks will clash. Name those mods as incompatible.
