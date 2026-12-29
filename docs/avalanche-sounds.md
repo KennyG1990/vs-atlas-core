@@ -1,10 +1,14 @@
 # Avalanche sounds
 
-A moving slide has six positional mixes, from short powder bursts to a low rolling rumble. The server uses only snow transfers that already changed the terrain. A disturbance alone is silent, as is a single isolated transfer.
+A listener hears one sustained, positional rumble as the nearby snow moves. A single isolated transfer stays quiet. Two transfers within 750 ms start a slide. The client selects one of six mono loops (15 to 20 seconds) once, then moves the source and adjusts its level until the last sheets settle and the tail fades. A sustained slide can cross many loop boundaries without another attack. Simultaneous branches within hearing range share a voice, so two unrelated slides heard together also blend into one position.
 
-Nearby transfers within 24 blocks of a moving center contribute to one voice. Snow volume times squared exit speed drives the mix level with a short decay. This audio approximation never feeds the snow solver. At most eight fronts are tracked. Continued movement can start another mix after 3.8 seconds at the updated position. Playback reaches the same 80-block range as the visible snow. There is no continuous sound timer, new block scan or extra per-cell packet.
+The existing server journal carries only committed snow movements within 80 blocks. For each transfer, volume times squared exit speed weights a moving centre and loudness. A 650 ms decay discounts older movements. Short packet gaps are covered by travel time and a two-second release. The client stops and disposes the sound at rest, on leaving the dimension or during world teardown. The renderer's sheet limit cannot mute the sound. No new packets, terrain scans or changes to snow resistance are needed.
 
-Run `python tests/field/host.py snow` after the paired field build. Verify a still slope, an isolated transfer, two distant slides, a dense burst and continuing flow. Check the six mono clips with `python tests/field/audio.py`. A rendered client should hear the separate snow impact before the moving slide.
+## Verification
+
+After the paired field build, run `python tests/field/host.py snow`. The fixture checks silence, an isolated transfer, sustained flow, fading and a second slide. It also compares every transfer and final deposit across three time budgets. The sum of initial depth minus minimum remaining depth at each cell gives a lower bound on fresh material. Total layer crossings include that snow again as it travels. Reverse crossings alone cannot identify individual grains.
+
+Run `python tests/field/audio.py --seams` with FFmpeg to check packaged audio, including decoded continuity at each wrap. On a joined client, record a slide longer than 40 seconds. Check one playback handle through multiple wraps, motion of its position, gain during runout and disposal after rest. A separate impact can precede the rumble.
 
 ## Credits
 
