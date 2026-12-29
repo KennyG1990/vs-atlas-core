@@ -147,6 +147,10 @@ namespace AtlasCore.Physics
         internal bool Grounded { get; set; }
         /// <summary>It rested specifically on world terrain (not only on another moving body) at the end of the last step.</summary>
         internal bool GroundedOnWorld { get; set; }
+        /// <summary>True when at least one WheelSuspension joint contacted static world terrain in the current step.</summary>
+        internal bool WheelOnWorld { get; set; }
+        /// <summary>True when this body was last seen supported by water or world terrain; holds it safely if its chunks unload.</summary>
+        internal bool SupportedByWorld { get; set; }
         /// <summary>True when at least one non-span rope pulled upward on this body in the last step (gates bluff-body aeroelastic sway).</summary>
         internal bool Slung { get; set; }
         public bool OnGround => Grounded;

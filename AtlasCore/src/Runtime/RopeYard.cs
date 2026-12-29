@@ -539,7 +539,7 @@ namespace AtlasCore.Runtime
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public void Step(double dt)
+        public void Step(double dt, IReadOnlySet<Guid> deferred = null)
         {
             if (!reg.Bodies.IsEmpty) foreach (var kv in reg.Bodies) kv.Value.Slung = false;
             tickEntityDt += dt;
@@ -599,6 +599,8 @@ namespace AtlasCore.Runtime
             {
                 var r = kv.Value;
                 if (r.SpanId != null) continue;          // driven directly by SpanYard in lockstep
+                if (deferred != null && ((r.A.Tie == RopeTie.Body && deferred.Contains(r.A.BodyId)) || (r.B.Tie == RopeTie.Body && deferred.Contains(r.B.BodyId))))
+                    continue;
                 Check(r, dt);
                 Hands(r, dt);
                 // Hold entity-tethered ropes still while a tethered entity's chunk is still loading on server restart.
@@ -790,7 +792,7 @@ namespace AtlasCore.Runtime
             }
             foreach (var (w, b) in weights.Values)
             {
-                if (!w.Moves) continue;
+                if (!w.Moves || (deferred != null && deferred.Contains(b.Id))) continue;
                 if (b.Axle != null) w.V = w.W.Cross(Rope.Of(b.Position - b.Hub));
                 V3 v = w.V - Rope.Of(b.LinearVelocity), s = w.W - Rope.Of(b.AngularVelocity);
                 if (b.IsSleeping) { if (v.Length + s.Length < .004) continue; b.Wake(); }

@@ -10,6 +10,7 @@ using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
 using Vintagestory.API.MathTools;
+using Vintagestory.Server;
 
 namespace AtlasCore.Runtime
 {
@@ -490,10 +491,23 @@ namespace AtlasCore.Runtime
         static void AfterEyes(ref float __result) { if (__result > 0 && EyesDry()) __result = 0; }
         static void AfterEyesShift(ref int __result) { if (__result > 0 && EyesDry()) __result = 0; }
 
+        static void MigrateEntityChunk(Entity ent, ServerMain sm)
+        {
+            if (sm == null || ent == null || !ent.StoreWithChunk || ent.Pos.Dimension != 0 || !SubGridBody.IsFinite(ent.Pos.XYZ)) return;
+            int cx = (int)System.Math.Floor(ent.Pos.X) >> 5;
+            int cy = (int)System.Math.Floor(ent.Pos.Y) >> 5;
+            int cz = (int)System.Math.Floor(ent.Pos.Z) >> 5;
+            if (cx < 0 || cx >= sm.WorldMap.ChunkMapSizeX || cy < 0 || cy >= sm.WorldMap.ChunkMapSizeY || cz < 0 || cz >= sm.WorldMap.ChunkMapSizeZ) return;
+            if (sm.WorldMap.GetServerChunk(cx, cy, cz) == null) return;
+            long wantIdx = sm.WorldMap.ChunkIndex3D(cx, cy, cz);
+            if (ent.InChunkIndex3d != wantIdx) sm.UpdateEntityChunk(ent, wantIdx);
+        }
+
         /// <summary>Animals, items and everything else the server moves. Players' own games move the players.</summary>
         public static void ApplyEntityCarry(SideRegistry reg, IWorldAccessor world)
         {
             if (reg == null || world == null) return;
+            var sm = world as ServerMain;
             if (!reg.EntityCarriers.IsEmpty)
             foreach (var kv in reg.EntityCarriers)
             {
@@ -515,6 +529,7 @@ namespace AtlasCore.Runtime
                     ent.Pos.Yaw += (float)body.LastStepDeltaYaw;
                 }
                 state.LastLocalPos = body.WorldToLocal(ent.Pos.XYZ);
+                MigrateEntityChunk(ent, sm);
             }
 
             if (!reg.SpanCarriers.IsEmpty)
@@ -539,6 +554,7 @@ namespace AtlasCore.Runtime
                         ent.Pos.Z += delta.Z;
                     }
                     st.LastSurfacePos = nowW;
+                    MigrateEntityChunk(ent, sm);
                 }
             }
         }
