@@ -1,10 +1,12 @@
 # Kinetic impacts on the server
 
-The field build enables impacts when Atlas physics is active. A server can set the world configuration flag `atlasKineticImpacts` to false and restart to disable the new projectile and terrain response. Ordinary Atlas crushing still works. Disabling effects cannot restore damage that has already occurred.
+New worlds have impacts. A world that was made before Atlas Core had them does not, so that nothing standing in it breaks because of an update. The world configuration flag `atlasKineticImpacts` says which, and a server can set it to true or false and restart. It covers projectiles and the response of the terrain. Ordinary Atlas crushing still works. Disabling effects cannot restore damage that has already occurred.
 
 ## What breaks
 
 A hit spends the normal component of kinetic energy, ½ m (v · n)², where the surface normal points outwards and the source must be moving into the surface. A glancing blow keeps most of its energy parallel to the face. Each broken block costs the [material table](../AtlasCore/src/Physics/Matter.cs) value for its type and mass. These are estimated fracture costs for the game. The solver does not calculate peak force, stress waves or crack growth.
+
+A block that breaks this way drops nothing. Its fracture cost is the work of crushing it, and what is left is rubble that nobody builds with. A bombardment would otherwise also leave a heap of items on the ground, each of which the server has to move. Pieces that only lose their support are not broken. They fall as one structure and keep their blocks.
 
 ## Failure, travel and rebound
 
