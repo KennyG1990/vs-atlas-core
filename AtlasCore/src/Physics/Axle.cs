@@ -41,7 +41,7 @@ namespace AtlasCore.Physics
 
         double inertia; long weighed = -1;
         /// <summary>How sluggish it is about the axle.</summary>
-        public double Inertia(SubGridBody b) { if (weighed != b.MeshVersion) (inertia, weighed) = (b.InertiaAbout(LocalAlong, Local), b.MeshVersion); return inertia; }
+        public double Inertia(SubGridBody b) { long v = b.MeshVersion + b.MassVersion; if (weighed != v) (inertia, weighed) = (b.InertiaAbout(LocalAlong, Local), v); return inertia; }
 
         /// <summary>What a push at a spot of the world turns it with.</summary>
         double Lever(Vec3d p, Vec3d push) => SubGridBody.Cross(p - At, push).Dot(Along);
@@ -74,7 +74,8 @@ namespace AtlasCore.Physics
             // Leaning on something that was there a moment ago, or still is: nothing to work out.
             else if (Stopped != 0 && System.Math.Sign(Speed) == Stopped && leans.Count > 0 && ((look -= dt) > 0 || Held(b, world, near))) { to = Angle; Speed = 0; if (look <= 0) look = .25; }
             else to = Free(b, world, near, to);
-            if (to != Angle || Speed != 0 || posed != b.MeshVersion) { posed = b.MeshVersion; Pose(b, to); }
+            long ver = b.MeshVersion + b.MassVersion;
+            if (to != Angle || Speed != 0 || posed != ver) { posed = ver; Pose(b, to); }
             else Go(b);                                                       // ropes have given it a speed that the ground took away again
             if (System.Math.Abs(Angle - rest) * b.BoundingRadius > .01) (rest, still) = (Angle, 0); else still += dt;
         }
