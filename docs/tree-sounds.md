@@ -1,10 +1,14 @@
 # Tree fall sounds
 
-Atlas plays a positional cue at the cut once a grown trunk comes free. The server shuffles six clips using its own sound generator. Each plays once per set of six. Adjacent sets cannot repeat the same clip at their boundary. Ground contact and individual block impacts stay separate.
+Atlas plays a positional cue at the cut once a grown trunk comes free. The server shuffles six clips independently of other sounds. Each plays once per set of six. Every five consecutive falls use distinct clips. Ground contact and individual block impacts stay separate.
 
 - Atlas waits for successful detachment of a grown log with another grown log above it. Placed posts, loose splinters and supported trees are silent.
 - Heavy World asks for the same cue after a successful axe cut. If Heavy World owns trees, Atlas still skips its own impact detachment of timber. The two paths are alternatives.
 - The server callback atlasphysics.treefall.v1 takes the cut position and block count. It returns the selected variant from 1 to 6 or zero if unavailable. Older Atlas builds retain the existing Heavy World sounds.
+
+A newly released tree can register its body for a positional landing. A downward impact plays wood against the actual terrain, using the saved material when damage has already removed the block. The ground solver uses the strongest supporting contact. A hinged tree can hit a hillside before it comes free. The tracking lasts only for the life of the body in memory and does not survive a world reload.
+
+Heavy World uses the optional server callback `atlasphysics.treecut.v1` for a final axe strike heard by other players and to register the new body. Older builds without this callback retain the stock landing. See [material impacts](impact-audio.md) for the clip sets.
 
 Run the paired field build and then python tests/field/host.py collapse on 1.22.8. Check a placed post with leaves and two sets of six grown trees. Verify client playback for impact detachment and axe felling separately.
 
