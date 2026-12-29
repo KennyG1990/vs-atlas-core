@@ -160,6 +160,20 @@ public sealed partial class FieldChecks : ModSystem
         if(part=="snow")
         {
             SnowSounds();
+            // Emulate a third-party, non-load-bearing snow variant by excluding a
+            // thin layer from just this probe's table. Leave all game assets alone.
+            var otherSnow=new Avalanche(api.World,.5);
+            var ids=(int[])typeof(Avalanche).GetField("snow",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(otherSnow);
+            ids[1]=-1;
+            ba.SetBlock(plank,P(37,3,22));
+            ba.SetBlock(Snow(1),P(37,4,22));
+            ba.SetBlock(Snow(2),P(37,5,22));
+            ba.SetBlock(plank,P(38,2,22));
+            otherSnow.Disturb(P(37,5,22));
+            for(int k=0;k<12;k++) otherSnow.Tick(.033f);
+            Check(!ba.GetBlock(P(37,4,22)).SideSolid[BlockFacing.UP.Index] &&
+                otherSnow.Transfers==0 && Units(37,5,22)==2,"unknown thin snow cannot support a wave");
             // Independent active fronts across the same hill. Measure warm queue time
             // including terrain writes without permanently changing the reload fixture.
             List<int> prior=null;
@@ -202,8 +216,8 @@ public sealed partial class FieldChecks : ModSystem
                     probe.Tick(.03333f);
                     double ms=Stopwatch.GetElapsedTime(t).TotalMilliseconds;
                     ticks.Add(ms);
-                    foreach(var step in records) journal.Record(step);
                     if(ms>3) Log($"snow slow step {k} ms={ms:F4} collections={GC.CollectionCount(0)-gc} allocated={GC.GetAllocatedBytesForCurrentThread()-before}");
+                    foreach(var step in records) journal.Record(step);
                 }
                 var cells=new List<int>();
                 for(int x=0;x<=28;x++)
