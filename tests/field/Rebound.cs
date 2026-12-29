@@ -11,6 +11,7 @@ public sealed partial class FieldChecks
 {
     void Rebound()
     {
+        Audio();
         var k=api.ModLoader.GetModSystem<KineticImpacts>();
         int granite=Id("rock-granite"),sand=Id("sand-granite"),gravel=Id("gravel-granite"),
             dirt=Id("soil-medium-none"),oak=Id("planks-oak-ud"),iron=Id("metalblock-new-plain-iron");
