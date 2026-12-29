@@ -182,7 +182,7 @@ namespace AtlasCore.Physics
         public HullShape Hull { get; private set; }
         public Panel[] Panels = Array.Empty<Panel>();
         public (int X, int Y, int Z)[] Feet = Array.Empty<(int, int, int)>();     // lower corners of the underside
-        /// <summary>Optional per-foot anisotropic rolling gear axis (0 = normal, 1 = local X, 2 = local Z); null when body has no rolling gear.</summary>
+        /// <summary>Optional per-foot anisotropic gear/runner axis (0 = normal, 1..2 = wheel X/Z, 4..9 = runner grade 0..2 X/Z); null when body has none.</summary>
         internal byte[] FootRoll;
         public (int X, int Y, int Z)[] Rim = Array.Empty<(int, int, int)>();      // corners of every open side and top: what bumps into walls and ceilings
         /// <summary>The same, sorted into chunks of 8 x 8 x 8: what has nothing near it is passed over as a whole.</summary>
@@ -552,9 +552,9 @@ namespace AtlasCore.Physics
                         if (cornerRoll != null)
                         {
                             byte prev = cornerRoll[fi0];
-                            if (c.RollAxis == 0) cornerRoll[fi0] = 3;
+                            if (c.RollAxis == 0) cornerRoll[fi0] = 255;
                             else if (prev == 0) cornerRoll[fi0] = c.RollAxis;
-                            else if (prev != c.RollAxis) cornerRoll[fi0] = 3;
+                            else if (prev != c.RollAxis) cornerRoll[fi0] = 255;
                         }
                     }
                     if (!hard[i - 1]) Mark(corner, corners, i + a * up1 + b * nx);
@@ -575,7 +575,7 @@ namespace AtlasCore.Physics
                 {
                     var fp = map.Feet[k];
                     byte r = cornerRoll[I(fp.X - x0, fp.Y - y0, fp.Z - z0)];
-                    fr[k] = r <= 2 ? r : (byte)0;
+                    fr[k] = r < 255 ? r : (byte)0;
                 }
                 map.FootRoll = fr;
             }
