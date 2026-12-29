@@ -48,7 +48,7 @@ namespace AtlasCore.Physics
         public HullProfile Hull;
         /// <summary>Custom ground friction / fluke grip coefficient (e.g. 4.0 for an iron anchor). 0 uses default.</summary>
         internal double Grip;
-        /// <summary>Anisotropic rolling gear axis for ground contacts: 0 = normal block, 1 = rolls along local X, 2 = rolls along local Z.</summary>
+        /// <summary>Anisotropic ground-contact axis: 0 = normal block, 1..2 = wheel along X/Z, 4..9 = sliding runner grade 0..2 along X/Z.</summary>
         internal byte RollAxis;
         /// <summary>Hydrostatic crush depth limit for this block (metres of water below surface).</summary>
         internal double CrushDepth = double.PositiveInfinity;
@@ -449,16 +449,26 @@ namespace AtlasCore.Physics
             cell.Grip = at?["atlasGrip"].AsDouble(0) ?? 0;
             cell.CrushDepth = Matter.CrushDepth(b);
             cell.RollAxis = 0;
-            if (at?["atlasRoll"].AsBool(false) == true)
+            string runner = at?["atlasRunner"].AsString(null);
+            bool hasRunner = !string.IsNullOrEmpty(runner) && !string.Equals(runner, "false", StringComparison.OrdinalIgnoreCase);
+            if (at?["atlasRoll"].AsBool(false) == true || hasRunner)
             {
                 string ax = at["atlasRollAxis"].AsString(null);
-                if (string.Equals(ax, "x", StringComparison.OrdinalIgnoreCase)) cell.RollAxis = 1;
-                else if (string.Equals(ax, "z", StringComparison.OrdinalIgnoreCase)) cell.RollAxis = 2;
+                byte axis;
+                if (string.Equals(ax, "x", StringComparison.OrdinalIgnoreCase)) axis = 1;
+                else if (string.Equals(ax, "z", StringComparison.OrdinalIgnoreCase)) axis = 2;
                 else
                 {
                     string side = b.Variant != null && b.Variant.TryGetValue("side", out var sv) ? sv : b.Code?.Path ?? "";
-                    cell.RollAxis = (side.EndsWith("east", StringComparison.OrdinalIgnoreCase) || side.EndsWith("west", StringComparison.OrdinalIgnoreCase)) ? (byte)1 : (byte)2;
+                    axis = (side.EndsWith("east", StringComparison.OrdinalIgnoreCase) || side.EndsWith("west", StringComparison.OrdinalIgnoreCase)) ? (byte)1 : (byte)2;
                 }
+                if (hasRunner)
+                {
+                    int grade = string.Equals(runner, "iron", StringComparison.OrdinalIgnoreCase) ? 2
+                        : string.Equals(runner, "bone", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                    cell.RollAxis = (byte)(4 + grade * 2 + (axis == 1 ? 0 : 1));
+                }
+                else cell.RollAxis = axis;
             }
             if (cell.Leafy = b.BlockMaterial == EnumBlockMaterial.Leaves) (cell.Boxes, cell.Wet, cell.Fill) = (System.Array.Empty<Cuboidf>(), .03, whole ? 1 : .15);
             return idChanged;
