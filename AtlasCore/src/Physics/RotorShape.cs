@@ -96,27 +96,58 @@ namespace AtlasCore.Physics
             double all = density * Area * tip * tip; return (Of(push) * all, Of(drag) * all * Radius * Math.Sign(w));
         }
 
+        // The same for blades that the hub turns in their roots. It is worked out where somebody asks for it, a corner of the table at a time, and kept.
+        const int SetThrough = 21, SetAcross = 7, Sets = 13; const double SetMostThrough = .4, SetMostAcross = .6, SetLeast = -.1, SetStep = .05; float[] setPush, setDrag;
+
+        /// <summary>
+        /// Thrust and torque with every blade turned in its root, so that its chord three quarters of the way out stands at this angle, whatever angle it was carved at.
+        /// Its twist, its curve, its thickness and its width stay what they are.
+        /// </summary>
+        /// <param name="set">The angle in radians, positive when the front edges are raised towards where the hub points.</param>
+        public (double Thrust, double Torque) At(double w, double through, double across, double density, double set)
+        {
+            double tip = Math.Abs(w) * Radius; if (Radius <= 0 || tip < .5) return (0, 0);
+            if (setPush == null) { int n = 2 * Sets * SetThrough * SetAcross; var fresh = new float[n]; Array.Fill(fresh, float.NaN); setDrag = new float[n]; setPush = fresh; }
+            int way = w >= 0 ? 0 : 1; double i = Math.Clamp((through / tip / SetMostThrough + 1) / 2, 0, 1) * (SetThrough - 1), j = Math.Clamp(Math.Abs(across) / tip / SetMostAcross, 0, 1) * (SetAcross - 1), k = Math.Clamp((set - SetLeast) / SetStep, 0, Sets - 1);
+            int a = Math.Min(SetThrough - 2, (int)i), b = Math.Min(SetAcross - 2, (int)j), c = Math.Min(Sets - 2, (int)k); double x = i - a, y = j - b, z = k - c, push = 0, drag = 0;
+            for (int e = 0; e < 8; e++)
+            {
+                int ia = a + (e & 1), jb = b + (e >> 1 & 1), kc = c + (e >> 2); double share = ((e & 1) == 1 ? x : 1 - x) * ((e >> 1 & 1) == 1 ? y : 1 - y) * (e >> 2 == 1 ? z : 1 - z); if (share < 1e-9) continue;
+                int at = ((way * Sets + kc) * SetThrough + ia) * SetAcross + jb;
+                if (float.IsNaN(setPush[at])) { var (t, q) = Work(way == 0 ? 1 : -1, (2.0 * ia / (SetThrough - 1) - 1) * SetMostThrough, SetMostAcross * jb / (SetAcross - 1), Blades, SetLeast + kc * SetStep); setDrag[at] = (float)q; setPush[at] = (float)t; }
+                push += share * setPush[at]; drag += share * setDrag[at];
+            }
+            double all = density * Area * tip * tip; return (push * all, drag * all * Radius * Math.Sign(w));
+        }
+
+        /// <summary>How far a blade has to be turned so that its chord three quarters of the way out stands at that angle.</summary>
+        static double Turned(BladeShape b, int way, double set)
+        {
+            double at = b.Tip * .75, off = double.MaxValue, pitch = 0; foreach (var (r, _, fore, back) in b.Slices) if (Math.Abs(r - at) < off) { off = Math.Abs(r - at); pitch = (way > 0 ? fore : back).Pitch; }
+            return set - pitch;
+        }
+
         /// <summary>What one blade alone would push at the turns of the whole hub, at a standstill: to compare them.</summary>
         public double Alone(BladeShape b, double w, double density) { var (t, _) = Work(w >= 0 ? 1 : -1, 0, 0, Enumerable.Repeat(b, Blades.Count).ToList()); double tip = w * Radius; return t * density * Area * tip * tip / Blades.Count; }
 
         /// <summary>Thrust and torque for one speed of the tips, one density and one disc. The air that is drawn through the disc is found by going back and forth between what the blades push and what that takes.</summary>
-        (double, double) Work(int way, double through, double across, IReadOnlyList<BladeShape> blades)
+        (double, double) Work(int way, double through, double across, IReadOnlyList<BladeShape> blades, double set = double.NaN)
         {
             // Rings of the disc, each with the slices of all blades that pass there.
-            const int Rings = 12; double thrust = 0, torque = 0, R = Radius, edge = across * across; var here = new List<(double Solid, Section S)>();
+            const int Rings = 12; double thrust = 0, torque = 0, R = Radius, edge = across * across; var here = new List<(double Solid, Section S, double Pitch)>(); var turned = double.IsNaN(set) ? null : blades.Select(b => Turned(b, way, set)).ToArray();
             for (int k = 0; k < Rings; k++)
             {
                 double x = (k + .5) / Rings, area = 2 * x / Rings, all = 0; here.Clear();
-                foreach (var b in blades) foreach (var (r, dr, fore, back) in b.Slices) { var s = way > 0 ? fore : back; double lo = Math.Max(k / (double)Rings, (r - dr / 2) / R), hi = Math.Min((k + 1.0) / Rings, (r + dr / 2) / R); if (hi > lo) { double solid = (hi - lo) * Rings * s.Chord / R / (2 * Math.PI * x); here.Add((solid, s)); all += solid; } }
+                for (int n = 0; n < blades.Count; n++) foreach (var (r, dr, fore, back) in blades[n].Slices) { var s = way > 0 ? fore : back; double lo = Math.Max(k / (double)Rings, (r - dr / 2) / R), hi = Math.Min((k + 1.0) / Rings, (r + dr / 2) / R); if (hi > lo) { double solid = (hi - lo) * Rings * s.Chord / R / (2 * Math.PI * x); here.Add((solid, s, s.Pitch + (turned?[n] ?? 0))); all += solid; } }
                 if (here.Count == 0) continue; double room = Math.Min(1, 1 / all);            // blades that stand closer than they are wide hide behind each other
                 // Air slips round the tips: the outermost ring of a rotor with few blades carries less.
                 double loss = Ringed ? 1 : 2 / Math.PI * Math.Acos(Math.Exp(-Math.Max(1, blades.Count) / 2.0 * (1 - x) / (x * Math.Max(.05, Math.Abs(through) + .06))));
                 (double T, double Q) Blades(double v)
                 {
                     double inflow = through + v, fast = x * x + edge / 2 + inflow * inflow, at = Math.Atan2(inflow, x), c = Math.Cos(at), n = Math.Sin(at), t = 0, q = 0;
-                    foreach (var (solid, s) in here)
+                    foreach (var (solid, s, pitch) in here)
                     {
-                        var (cl, cd) = s.At(s.Pitch - at); double f = .5 * fast * solid * room; t += f * (cl * c - cd * n); q += f * (cl * n + cd * c) * x;
+                        var (cl, cd) = s.At(pitch - at); double f = .5 * fast * solid * room; t += f * (cl * c - cd * n); q += f * (cl * n + cd * c) * x;
                     }
                     return (t, q);
                 }
