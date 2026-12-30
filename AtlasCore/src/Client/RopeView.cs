@@ -533,6 +533,36 @@ namespace AtlasCore.Client
 
         readonly List<(V3 At, double W)> way = new();
 
+        // ------------------------------------------------------------ over edges
+
+        RopeWay.Bend?[] bends = System.Array.Empty<RopeWay.Bend?>();
+        readonly List<RopeWall> beside = new(); readonly List<SubGridBody> hulls = new(); readonly BlockPos landAt = new(0), landBy = new(0);
+
+        /// <summary>Where the rope goes round the edge of a block, or over the rail of a ship, between two of its points. Asked only when its shape has changed, and only about what the rope itself touches.</summary>
+        void Bends(V3[] p)
+        {
+            if (bends.Length < p.Length) bends = new RopeWay.Bend?[p.Length]; System.Array.Clear(bends); var ba = capi.World.BlockAccessor; const double thick = RopeLine.Thick;
+            V3 lo = p[0], hi = p[0]; foreach (var q in p) (lo, hi) = (new V3(System.Math.Min(lo.X, q.X), System.Math.Min(lo.Y, q.Y), System.Math.Min(lo.Z, q.Z)), new V3(System.Math.Max(hi.X, q.X), System.Math.Max(hi.Y, q.Y), System.Math.Max(hi.Z, q.Z)));
+            hulls.Clear(); var mid = (lo + hi) * .5; double reach = (hi - lo).Length * .5 + 1;
+            foreach (var b in Reg.Bodies.Values) if (b.BlockCount > 0 && Rope.Of(b.Position) - mid is var off && off.Dot(off) < (b.BoundingRadius + reach) * (b.BoundingRadius + reach)) hulls.Add(b);
+            for (int i = 0; i < p.Length - 1; i++)
+            {
+                V3 a = p[i], c = p[i + 1]; if ((c - a).Length > 3) continue;
+                (V3, V3) Around(V3 u, V3 v) => (new V3(System.Math.Min(u.X, v.X) - thick, System.Math.Min(u.Y, v.Y) - thick, System.Math.Min(u.Z, v.Z) - thick), new V3(System.Math.Max(u.X, v.X) + thick, System.Math.Max(u.Y, v.Y) + thick, System.Math.Max(u.Z, v.Z) + thick));
+                var (from, to) = Around(a, c); beside.Clear();
+                // High above everything there is nothing to ask about. A fence lets the rain through, so a little below still counts.
+                int over = System.Math.Max(ba.GetRainMapHeightAt((int)System.Math.Floor(a.X), (int)System.Math.Floor(a.Z)), ba.GetRainMapHeightAt((int)System.Math.Floor(c.X), (int)System.Math.Floor(c.Z)));
+                if (over >= from.Y - 3) ClothView.Solids(ba, landAt, landBy, from, to, beside);
+                if (RopeLine.Round(a, c, beside, out var bend)) { bends[i] = bend; continue; }
+                foreach (var b in hulls)
+                {
+                    V3 In(V3 v) => Rope.Of(b.WorldToLocal(new Vec3d(v.X, v.Y, v.Z))); V3 Out(V3 v) => Rope.Of(b.LocalToWorld(new Vec3d(v.X, v.Y, v.Z)));
+                    V3 la = In(a), lc = In(c); (from, to) = Around(la, lc); beside.Clear(); RopeYard.Skin(b, default, from, to, beside);
+                    if (RopeLine.Round(la, lc, beside, out bend)) { bends[i] = new RopeWay.Bend(Out(bend.Edge), Out(bend.Last)); break; }
+                }
+            }
+        }
+
         void Build(Rope r, Track t, double near)
         {
             var p = r.Line.P; int fine = near < 14 ? 3 : near < 45 ? 2 : 1;
@@ -549,18 +579,8 @@ namespace AtlasCore.Client
             mesh.Clear();
             if (relit || t.HookA?.Of != r.A || t.HookB?.Of != r.B) (t.HookA, t.HookB) = (HookFor(r.A, t.HookA), HookFor(r.B, t.HookB));
             var skin = Skin(r.Spec.Texture); int sides = fine == 3 ? 6 : fine == 2 ? 4 : 3; double w = r.Spec.Thickness / 2;
-            way.Clear();
-            for (int i = 0; i < p.Length - 1; i++)
-            {
-                V3 a = p[System.Math.Max(0, i - 1)], b = p[i], c = p[i + 1], d = p[System.Math.Min(p.Length - 1, i + 2)];
-                int steps = r.Spec.Straight ? 1 : fine;
-                for (int k = 0; k < steps; k++)
-                {
-                    double s = (double)k / steps, s2 = s * s, s3 = s2 * s;
-                    way.Add((b * (1.5 * s3 - 2.5 * s2 + 1) + a * (-.5 * s3 + s2 - .5 * s) + c * (-1.5 * s3 + 2 * s2 + .5 * s) + d * (.5 * s3 - .5 * s2), i + s));
-                }
-            }
-            way.Add((p[^1], p.Length - 1));
+            // Far away nobody sees the corner of a block, and over pulleys a rope has a point at each of them.
+            bool bent = fine > 1 && !r.Spec.Straight && r.GuideList.Count == 0; if (bent) Bends(p); RopeWay.Draw(p, bent ? bends : null, r.Spec.Straight ? 1 : fine, way);
             if (r.Spec.Straight && r.Length > (p[^1] - p[0]).Length + .02 && fine > 1)
             {
                 // Slack: it hangs down as far as it is too long.
@@ -843,6 +863,7 @@ namespace AtlasCore.Client
             Tube(t, bit, skin, w, 5, new V3());
         }
 
+        readonly List<(int I, double F)> rungs = new();
         void Ladder(Rope r, Track t, TextureAtlasPosition skin, double w, int sides)
         {
             var across = Across(r); var left = new V3[way.Count]; var right = new V3[way.Count];
@@ -855,9 +876,9 @@ namespace AtlasCore.Client
             Upload(ref t.Mesh, ref t.Room, ref t.RoomI); mesh.Clear();
             var wood = Skin(Wood); double each = .32, len = r.Length;
             if (t.Fine == 1) each = .64;
-            for (double s = each * .7; s < len; s += each)
+            RopeWay.Even(way, len, each * .7, each, rungs);
+            foreach (var (i, f) in rungs)
             {
-                double q = s / len * (way.Count - 1); int i = System.Math.Min(way.Count - 2, (int)q); double f = q - i;
                 var c = way[i].At + (way[i + 1].At - way[i].At) * f; var l = left[i] + (left[i + 1] - left[i]) * f; double at = way[i].W + (way[i + 1].W - way[i].W) * f;
                 bit.Clear(); bit.Add((c + l * 1.18, at)); bit.Add((c - l * 1.18, at));
                 Tube(t, bit, wood, .024, t.Fine == 1 ? 3 : 4, new V3());

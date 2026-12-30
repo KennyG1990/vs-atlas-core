@@ -798,6 +798,7 @@ namespace AtlasCore.Runtime
                 if (b.Axle != null) w.V = w.W.Cross(Rope.Of(b.Position - b.Hub));
                 V3 v = w.V - Rope.Of(b.LinearVelocity), s = w.W - Rope.Of(b.AngularVelocity);
                 if (b.IsSleeping) { if (v.Length + s.Length < .004) continue; b.Wake(); }
+                if (!w.V.Sound || !w.W.Sound || w.V.Length > 100) Wild(w, b);
                 if (!w.V.Sound || !w.W.Sound) continue;
                 b.LinearVelocity = Rope.Of(w.V); b.AngularVelocity = Rope.Of(w.W);
                 b.AccumulatedForce.Set(0, 0, 0); b.AccumulatedTorque.Set(0, 0, 0);
@@ -896,7 +897,7 @@ namespace AtlasCore.Runtime
         RopeWeight Weight(SubGridBody b, double dt)
         {
             if (weights.TryGetValue(b.Id, out var known)) return known.W;
-            var w = new RopeWeight { V = Rope.Of(b.LinearVelocity), W = Rope.Of(b.AngularVelocity) };
+            var w = new RopeWeight { V = Rope.Of(b.LinearVelocity), W = Rope.Of(b.AngularVelocity), Stands = b.GroundedOnWorld };
             if (!b.IsAnchored && b.Axle is { } axle)
             {
                 // It can only turn, and only one way: what a rope does to it is a push on a lever.
@@ -923,7 +924,9 @@ namespace AtlasCore.Runtime
         {
             if (r.GuideList.Count == 0 || r.A.Tie != RopeTie.Body || r.B.Tie != RopeTie.Body || r.A.BodyId != r.B.BodyId || r.Line.Drum != null || r.Climbers.Count > 0 || !reg.Bodies.TryGetValue(r.A.BodyId, out var b)) return false;
             double way = 0; var last = r.A.At; for (int i = 0; i <= r.GuideList.Count; i++) { var e = i < r.GuideList.Count ? r.GuideList[i].At : r.B; if (e.Tie != RopeTie.Body || e.BodyId != b.Id) return false; way += last.DistanceTo(e.At); last = e.At; }
-            if (r.Length > way * 1.02 + .04) return false;          // with more slack than that something can hang in it
+            if (r.Length > way * 1.02 + .04) return false;          // with more slack than that it sags where one can see it
+            // What is hauled in further than it bears slips back through the knot. Nothing else pulls at it here, so it never has to tear, and whoever has hauled too far can let it out again.
+            double least = way / (1 + System.Math.Max(.005, r.Spec.Stretch) * r.EffectiveBreaks / r.Spec.Breaks); if (r.Length < least) { r.Line.Resize(least, r.Coarse); r.Changed = true; }
             // Hauled in shorter than its way it is stretched, and whoever hauls feels that.
             r.Line.Tension = r.Length < way ? r.Spec.Breaks * (way - r.Length) / (r.Length * System.Math.Max(.005, r.Spec.Stretch)) : 0; System.Array.Fill(r.Line.Load, r.Line.Tension);
             var p = r.Line.P; bool still = r.Line.Asleep && (Rope.Of(b.LocalToWorld(r.A.At)) - p[0]).Length < .01 && (Rope.Of(b.LocalToWorld(r.B.At)) - p[^1]).Length < .01; if (still) return true;
@@ -1107,6 +1110,16 @@ namespace AtlasCore.Runtime
             Tie(r.Id, endB, RopeEnd.Loose());
             CameOff?.Invoke(r, endB);
             return true;
+        }
+
+        long wildAt = -60000;
+        /// <summary>No rope makes a load as fast as this. When one does, the log says which, once a minute. The speed itself is taken back before the load moves.</summary>
+        void Wild(RopeWeight w, SubGridBody b)
+        {
+            long now = sapi.World.ElapsedMilliseconds; if (now - wildAt < 60000) return; wildAt = now;
+            var by = new List<string>();
+            foreach (var r in workBuf) if (r.Line.A?.On == w || r.Line.B?.On == w || r.Line.Hulls.Any(h => h.On == w)) by.Add(System.FormattableString.Invariant($"{r.Id} ({r.Length:0.0} blocks, {r.A.Tie} to {r.B.Tie})"));
+            sapi.Logger.Warning(System.FormattableString.Invariant($"[atlasphysics] ropes gave body {b.Id} a speed of {w.V.Length:0} blocks a second. Taken back. Ropes at it: {string.Join(", ", by)}"));
         }
 
         void Break(Rope r, double dt)

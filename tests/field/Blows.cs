@@ -194,7 +194,7 @@ public sealed partial class FieldChecks
     void Told()
     {
         var physics=api.ModLoader.GetModSystem<AtlasPhysicsModSystem>().Api;var core=typeof(ISubGridBody).Assembly;var hidden=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static;
-        var deal=core.GetType("AtlasCore.Runtime.Blows").GetMethod("Deal",hidden);var told=core.GetType("AtlasCore.Runtime.BerthPatches").GetField("ServerAboard",hidden);var reg=AtlasGridRegistry.ForSide(EnumAppSide.Server);
+        var deal=core.GetType("AtlasCore.Runtime.Blows").GetMethod("Deal",hidden);var begin=deal.DeclaringType.GetMethod("Begin",hidden);var told=core.GetType("AtlasCore.Runtime.BerthPatches").GetField("ServerAboard",hidden);var reg=AtlasGridRegistry.ForSide(EnumAppSide.Server);
         int wood=Id("planks-oak-ud");var cells=new List<BlockPos>();for(int x=0;x<8;x++)for(int w=-1;w<=1;w++){var p=P(x,70,w);ba.SetBlock(wood,p);cells.Add(p);}
         var deck=physics.Assemble("Ship",cells,new Dictionary<string,string>());ba.SetBlock(wood,P(0,74,0));var crate=physics.Assemble("Crate",new[]{P(0,74,0)},new Dictionary<string,string>());
         var who=api.World.ClassRegistry.CreateEntity(api.World.GetEntityType(new AssetLocation("game:wolf-eurasian-adult-male")));who.Pos.SetPos(P(4,71,0).ToVec3d().Add(.5,.001,.5));api.World.SpawnEntity(who);
@@ -209,7 +209,7 @@ public sealed partial class FieldChecks
                 var real=drawn.AddCopy(ship*late,0,0);Put(deck,stands,real,ship);Put(crate,new Vec3d(1,0,.5),real.AddCopy(-half-gap,.05,0),ship+slides);
                 // The game protects whoever was hurt for half a second, and all these cases take less than that.
                 health.Health=health.MaxHealth;who.ActivityTimers.Remove("invulnerable");who.Pos.SetPos(drawn);who.Pos.Motion.Set((ship-runs)/60,0,0);now+=5;
-                deal.Invoke(null,new object[]{reg,api,now,.025,new List<KeyValuePair<long,Guid>>()});
+                begin.Invoke(null,null);deal.Invoke(null,new object[]{reg,api,now,.025,0.0,new List<KeyValuePair<long,Guid>>()});
                 if(health.Health<health.MaxHealth-.1)hurt[(slides,runs)].Add(FormattableString.Invariant($"ship at {ship}, {late} s behind, crate {gap:F2} away"));
                 if(slides>0&&gap>.3&&health.Health<health.MaxHealth-.1)afar++;
             }

@@ -99,7 +99,7 @@ namespace AtlasCore
             resting = Rests(api);
             if (resting) return;
             if (api.ObjectCache != null) api.ObjectCache[ObjectCacheApiKey] = (IAtlasPhysicsApi)this;
-            CollisionPatches.Install();
+            CollisionPatches.Install(); Rights.Watch(api);
         }
 
         public override void StartServerSide(ICoreServerAPI api)
@@ -119,6 +119,7 @@ namespace AtlasCore
             spans.Broke += s => SpanBroke?.Invoke(s);
             spans.CableCut += (s, right) => SpanCableCut?.Invoke(s, right);
             spans.EndCameOff += (s, corner) => SpanEndCameOff?.Invoke(s, corner);
+            spans.TowerGaveWay += (s, top, where) => SpanTowerGaveWay?.Invoke(s, top, where);
             spans.News += pkt => { Traffic?.Invoke(pkt, sapi.World.AllOnlinePlayers.Length); serverNet?.BroadcastPacket(pkt); };
             ropes.SpanCut = (sid, rid, along) => spans.OnBackingRopeCut(sid, rid, along);
             ropes.SpanRopeRemoved = (sid, rid) => spans.OnBackingRopeRemoved(sid, rid);
@@ -135,7 +136,7 @@ namespace AtlasCore
             api.Event.SaveGameLoaded += OnSaveGameLoaded;
             api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, OnSaveGameLoaded);
             api.Event.GameWorldSave += OnGameWorldSave;
-            api.Event.PlayerNowPlaying += player => SendFullSync(player);
+            api.Event.PlayerNowPlaying += player => { SendFullSync(player); Returns(player); }; api.Event.PlayerDisconnect += Leaves;
             // Whoever appears or wakes up aboard belongs to the ship at once, also with no player near.
             api.Event.OnEntitySpawn += CollisionPatches.Appears; api.Event.OnEntityLoaded += CollisionPatches.Appears;
             api.Event.OnEntityDespawn += OnEntityDespawn;
@@ -160,7 +161,7 @@ namespace AtlasCore
             clientNet.SetMessageHandler<AtlasBodyRemovePacket>(OnBodyRemovePacket);
             clientNet.SetMessageHandler<AtlasCellsPacket>(OnCellsPacket);
             clientNet.SetMessageHandler<AtlasRopesPacket>(pkt => ropeView?.Receive(pkt)); clientNet.SetMessageHandler<AtlasClothsPacket>(pkt => clothView?.Receive(pkt));
-            clientNet.SetMessageHandler<AtlasSpansPacket>(OnSpansPacket);
+            clientNet.SetMessageHandler<AtlasSpansPacket>(OnSpansPacket); clientNet.SetMessageHandler<AtlasAboardPacket>(m => motion?.PutAboard(m));
             clientNet.SetMessageHandler<AtlasSeaPacket>(pkt => waveView?.Receive(pkt));
 
             clientRenderer = new SubGridRenderer(api);
@@ -324,6 +325,7 @@ namespace AtlasCore
             Doze(reg, list, dt);
             WakeFloatingInWaves(list, dt);
             var aboard = players.Select(p => KeyValuePair.Create(p.Key, p.Value.Body)).Concat(reg.EntityCarriers.Select(c => KeyValuePair.Create(c.Key, c.Value.BodyId))).ToList();
+            Blows.Begin();
             while (owedTime >= StepSeconds)
             {
                 owedTime -= StepSeconds;
@@ -331,7 +333,7 @@ namespace AtlasCore
                 seaWaveFrame = Waves.BuildFrame(simTime, seaWindX, seaWindZ, seaScale);
                 Step(reg, list, StepSeconds);
                 // After every step and not once a tick: a server that hangs takes ten of them at once, and something fast passes right through people meanwhile.
-                Blows.Deal(reg, sapi, simTime, StepSeconds, aboard);
+                Blows.Deal(reg, sapi, simTime, StepSeconds, owedTime, aboard);
             }
             ropes.FlushEntityTethers();
             RideWavesSwimmers(reg, dt);
@@ -573,6 +575,7 @@ namespace AtlasCore
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X * System.Math.Pow(0.997, part), body.LinearVelocity.Y * System.Math.Pow(0.988, part), body.LinearVelocity.Z * System.Math.Pow(0.997, part));
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X * spin, body.AngularVelocity.Y * System.Math.Pow(0.98, part), body.AngularVelocity.Z * spin);
                 }
+                ClampSpeeds(body, reg.Config);                        // before it looks for the ground: how far it looks goes by its speed
                 var near = Near(body, list);
                 bool heldWorld = false;
                 bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld);
@@ -943,14 +946,14 @@ namespace AtlasCore
 
         static bool ApplyBodyTerrainFloor(SubGridBody body, IWorldAccessor world, SideRegistry reg, out bool worldFloorHit)
         {
-            var min = body.LocalMin;
+            var min = body.LocalMin; var hangs = body.Map.HungAt;
             double maxPen = 0.0;
             SubGridBody deckHit = null;
 
             foreach (var c in body.Cells())
             {
                 if (c.Y > min.Y + 0.5) continue; // Bottom hull layer only
-                var wp = body.LocalToWorld(new Vec3d(c.X + 0.5, c.Y, c.Z + 0.5));
+                var wp = body.LocalToWorld(hangs != null && hangs.TryGetValue(c, out var h) ? new Vec3d(c.X + (h.X1 + h.X2) / 2, c.Y + h.Y1, c.Z + (h.Z1 + h.Z2) / 2) : new Vec3d(c.X + 0.5, c.Y, c.Z + 0.5));
                 int bx = (int)System.Math.Floor(wp.X);
                 int by = (int)System.Math.Floor(wp.Y);
                 int bz = (int)System.Math.Floor(wp.Z);
@@ -973,7 +976,8 @@ namespace AtlasCore
                         int ox = (int)System.Math.Floor(loc.X);
                         int oy = (int)System.Math.Floor(loc.Y);
                         int oz = (int)System.Math.Floor(loc.Z);
-                        if (other.GetBlockCode(ox, oy, oz) != null)
+                        // Under something that hangs there is room for a wheel.
+                        if (other.GetBlockCode(ox, oy, oz) != null && (other.Map.HungAt == null || !other.Map.HungAt.TryGetValue((ox, oy, oz), out var hung) || loc.Y - oy >= hung.Y1))
                         {
                             var topW = other.LocalToWorld(new Vec3d(loc.X, oy + 1.0, loc.Z));
                             double pen = topW.Y - wp.Y;
@@ -1306,16 +1310,47 @@ namespace AtlasCore
             players[from.Entity.EntityId] = (id, l, sapi.World.ElapsedMilliseconds);
         }
 
+        /// <summary>Somebody leaves the game. Where they stood on a ship is kept for when they come back.</summary>
+        void Leaves(IServerPlayer who)
+        {
+            if (who?.Entity is not { } e || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
+            (Guid, Vec3d)? On()
+            {
+                if (!e.Alive) return null;
+                bool Still(Guid on, Vec3d at) => reg.Bodies.TryGetValue(on, out var b) && Away.Still(b, at, e.Pos);
+                if (players.TryGetValue(e.EntityId, out var r) && Still(r.Body, r.Local)) return (r.Body, r.Local);
+                if (reg.EntityCarriers.TryGetValue(e.EntityId, out var c) && Still(c.BodyId, c.LastLocalPos)) return (c.BodyId, c.LastLocalPos);
+                // Whoever sits has no deck under their feet, but the seat is on one.
+                if (e.MountedOn != null) foreach (var b in reg.Bodies.Values)
+                    if (b.BlockCount > 0 && b.WorldToLocal(e.Pos.XYZ) is var l && l.X > b.LocalMin.X - .5 && l.X < b.LocalMax.X + .5 && l.Z > b.LocalMin.Z - .5 && l.Z < b.LocalMax.Z + .5 && l.Y > b.LocalMin.Y - .2 && l.Y < b.LocalMax.Y + 2.5) return (b.Id, l);
+                return null;
+            }
+            var stood = On(); reg.Away.Leaves(who.PlayerUID, stood, Away.Under(reg, sapi.World.BlockAccessor, e.Pos.XYZ), stood is { } s && reg.Bodies.TryGetValue(s.Item1, out var body) && body.Loose);
+        }
+
+        /// <summary>Their game has loaded, and the ship has gone on meanwhile. They stand where they stood, and their own game is told: from now on it says itself where they are.</summary>
+        void Returns(IServerPlayer who)
+        {
+            if (AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
+            if (reg.Away.Swims(who?.PlayerUID)) who.SendMessage(Vintagestory.API.Config.GlobalConstants.GeneralChatGroup, Vintagestory.API.Config.Lang.GetL(who.LanguageCode, "atlasphysics:away-sunk"), EnumChatType.Notification);
+            if (reg.Away.Returns(who?.PlayerUID ?? "") is not { } s || who.Entity is not { Alive: true } e || !reg.Bodies.TryGetValue(s.Body, out var body)) return;
+            var w = body.LocalToWorld(s.At); e.Pos.SetPos(w.X, w.Y, w.Z); e.PositionBeforeFalling.Set(w.X, w.Y, w.Z);
+            players[e.EntityId] = (s.Body, s.At, sapi.World.ElapsedMilliseconds);
+            serverNet?.SendPacket(new AtlasAboardPacket { BodyId = s.Body.ToString("N"), X = (float)s.At.X, Y = (float)s.At.Y, Z = (float)s.At.Z }, who);
+        }
+
         void OnSpanRide(IServerPlayer from, AtlasSpanRidePacket m)
         {
             if (from?.Entity == null || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
-            if (string.IsNullOrEmpty(m?.SpanId)) { reg.SpanCarriers.TryRemove(from.Entity.EntityId, out _); return; }
+            // Whoever rides moves the animal on their own computer, and only that knows where it stands. They can speak for the one under them and for no other.
+            Entity who = from.Entity; if (m?.Rides is > 0 and var under) { if (from.Entity.MountedOn?.MountSupplier?.OnEntity is not { } mount || mount.EntityId != under) return; who = mount; }
+            if (string.IsNullOrEmpty(m?.SpanId)) { reg.SpanCarriers.TryRemove(who.EntityId, out _); return; }
             if (!Guid.TryParse(m.SpanId, out var sid) || !reg.Spans.TryGetValue(sid, out var span)) return;
             if (!float.IsFinite(m.U) || !float.IsFinite(m.V)) return;
             double u = System.Math.Clamp(m.U, 0, 1), v = System.Math.Clamp(m.V, -1, 1);
             if (!span.Sim.SampleSurface(u, v, out var surf, out _, out _)) return;
-            if (Rope.Of(surf).SquareDistanceTo(from.Entity.Pos.XYZ) > 10 * 10) return;
-            reg.SpanCarriers[from.Entity.EntityId] = new SpanCarrierState
+            if (Rope.Of(surf).SquareDistanceTo(who.Pos.XYZ) > 10 * 10) return;
+            reg.SpanCarriers[who.EntityId] = new SpanCarrierState
             {
                 SpanId = sid, U = u, V = v, LastSurfacePos = Rope.Of(surf), LastContactMs = sapi.World.ElapsedMilliseconds
             };
@@ -1347,8 +1382,8 @@ namespace AtlasCore
             }
             foreach (var (eid, r) in players)
             {
-                // Silence means a bad line or a frozen game, not that they left: a game says so when its player leaves the deck. Until then they ride along.
-                if (sapi.World.ElapsedMilliseconds - r.Ms > 15000 || !reg.Bodies.TryGetValue(r.Body, out var body) || sapi.World.GetEntityById(eid) is not { } e) { players.TryRemove(eid, out _); continue; }
+                // Silence means a bad line or a frozen game, not that they left: a game says so when its player leaves the deck. Until then they ride along, for as long as it takes the server to give up on them.
+                if (sapi.World.ElapsedMilliseconds - r.Ms > 120000 || !reg.Bodies.TryGetValue(r.Body, out var body) || sapi.World.GetEntityById(eid) is not { } e) { players.TryRemove(eid, out _); continue; }
                 var w = body.LocalToWorld(r.Local);
                 if (e.Pos.SquareDistanceTo(w.X, w.Y, w.Z) > 40 * 40) { players.TryRemove(eid, out _); continue; }          // somebody teleported them
                 e.Pos.SetPos(w.X, w.Y, w.Z);
@@ -1663,13 +1698,14 @@ namespace AtlasCore
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (reg == null || cells == null || !reg.Bodies.TryGetValue(id, out var body)) return null;
             var want = new HashSet<(int, int, int)>(cells.Select(c => (c.X, c.Y, c.Z))); var mine = body.SnapshotCells().Where(c => want.Contains((c.X, c.Y, c.Z))).ToList(); if (mine.Count == 0 || mine.Count >= body.BlockCount) return null;
-            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) if (k != "atlas.keepChunks") made.SetTag(k, v);
+            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) if (k != "atlas.keepChunks") made.SetTag(k, v); foreach (var (k, v) in body.ServerTags) made.SetServerTag(k, v);
             made.SetBlocks(mine.Select(c => (c.X, c.Y, c.Z, c.BlockCode, c.BlockEntityNbt))); made.Draw();
             // Every block keeps its own place in the body, and with it its place in the world and its speed.
             (made.RotationQuat, made.PrevRotationQuat) = (body.RotationQuat, body.PrevRotationQuat); made.Position = body.LocalToWorld(made.LocalCenterOfMass); made.PrevPosition = body.PrevLocalToWorld(made.LocalCenterOfMass);
             made.LinearVelocity = body.VelocityAt(made.Position); made.AngularVelocity = body.AngularVelocity.Clone();
             reg.Bodies[made.Id] = made; yard.Book(reg, made); BroadcastDelta(made.Id); made.SyncedVersion = made.Version; made.News.Clear(); made.NewsAll = false;
-            ropes.Along(id, made.Id, want); Take(id, cells); yard.Fill(reg, made); ropes.Changed(made); return made;
+            reg.Away.Parts(id, made.Id, (x, y, z) => want.Contains((x, y, z)));
+            ropes.Along(id, made.Id, want); spans.Along(id, made.Id, want); Take(id, cells); yard.Fill(reg, made); ropes.Changed(made); return made;
         }
 
         public void Take(Guid id, IReadOnlyCollection<BlockPos> cells)
@@ -1694,7 +1730,7 @@ namespace AtlasCore
             int ox = (int)System.Math.Floor(body.Position.X - m.X), oy = (int)System.Math.Floor(body.Position.Y - m.Y + .001), oz = (int)System.Math.Floor(body.Position.Z - m.Z);
             BlockPos To(VoxelCell c, int dx, int dy, int dz) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + dx, oy + t.Y + dy, oz + t.Z + dz, 0); }
             HashSet<string> allowedOwners = null;
-            if (body.Tags.TryGetValue("atlasClaimOwners", out var rawOwners) && !string.IsNullOrWhiteSpace(rawOwners))
+            if (body.Tags.TryGetValue(Rights.Owners, out var rawOwners) && !string.IsNullOrWhiteSpace(rawOwners))
             {
                 allowedOwners = new HashSet<string>(System.StringComparer.Ordinal);
                 foreach (var uid in rawOwners.Split(',')) if (!string.IsNullOrWhiteSpace(uid)) allowedOwners.Add(uid.Trim());
@@ -1794,6 +1830,7 @@ namespace AtlasCore
                 dest.Y += 0.04;
                 riders.Add((ent, dest));
             }
+            reg.Away.Ends(id, l => Knot(l).Add(0, .04, 0));
             ropes.Ashore(id, Knot, Cell); cloths.Ashore(id, Knot, Cell); spans.Ashore(id, Knot, Cell); ropes.Changed(body); RemoveBody(id);
             foreach (var (who, to) in riders)
             {
@@ -1829,10 +1866,12 @@ namespace AtlasCore
         bool IAtlasPhysicsApi.IsLandscape(Block b) => IsLandscape(b);
         static bool IsLandscape(Block b)
         {
+            string path = b.Code?.Path ?? "";
+            if (path.StartsWith("hay-")) return false;          // a plant to the game, but somebody cut it, bound it and put it there
             if (b.BlockMaterial is EnumBlockMaterial.Air or EnumBlockMaterial.Water or EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Sand
                 or EnumBlockMaterial.Plant or EnumBlockMaterial.Leaves or EnumBlockMaterial.Snow or EnumBlockMaterial.Ice or EnumBlockMaterial.Lava or EnumBlockMaterial.Fire or EnumBlockMaterial.Mantle) return true;
-            string path = b.Code?.Path ?? "";
-            return path.StartsWith("rock-") || path.StartsWith("ore-") || path.StartsWith("looseboulders") || path.StartsWith("loosestones");
+            // A reef is stone to the game, but it grew there. What people make of coral is called otherwise: fencecoral, cobblestone-coral.
+            return path.StartsWith("rock-") || path.StartsWith("ore-") || path.StartsWith("looseboulders") || path.StartsWith("loosestones") || path.StartsWith("reef") || path.StartsWith("coral-");
         }
 
         /// <summary>A hull taken out of water would leave a hole in it. Still water beside the hole closes over it, including submerged dry cabin spaces inside a launched hull.</summary>
@@ -1897,7 +1936,7 @@ namespace AtlasCore
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null || !reg.Bodies.TryRemove(id, out var gone)) return false;
-            trodden.Remove(id);
+            reg.Away.Ends(id, gone.LocalToWorld); trodden.Remove(id);
             chunkReqAt.Remove(id);
             yard?.Clear(reg, gone);
             foreach (var j in reg.Joints.GetAllHandles().Where(x => x.BodyAId == id || x.BodyBId == id).ToList())
@@ -1945,7 +1984,7 @@ namespace AtlasCore
         public void DriveRope(Guid id, RopeDrive drive) => ropes?.Drive(id, drive);
         public IRope[] PartRope(Guid id, double along) => ropes?.Part(id, along);
         public void TurnRope(Guid id) => ropes?.Turn(id);
-        public void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block) { ropes?.Ashore(body, knot, block); cloths?.Ashore(body, knot, block); spans?.Ashore(body, knot, block); }
+        public void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block) { AtlasGridRegistry.ForSide(EnumAppSide.Server)?.Away.Ends(body, l => knot(l.Clone()).AddCopy(0, .04, 0)); ropes?.Ashore(body, knot, block); cloths?.Ashore(body, knot, block); spans?.Ashore(body, knot, block); }
         public IReadOnlyCollection<ICloth> Cloths => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Cloths.Values.ToArray() ?? Array.Empty<ICloth>();
         public ICloth GetCloth(Guid id) => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Cloths.TryGetValue(id, out var c) == true ? c : null;
         public ICloth AddCloth(ClothSpec spec, IReadOnlyList<RopeEnd> corners, double slack = .04, IReadOnlyList<Vec3d> cut = null) => cloths?.Add(spec, corners, slack, cut);
@@ -1958,15 +1997,18 @@ namespace AtlasCore
         public IReadOnlyCollection<ISpan> Spans => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Spans.Values.ToArray() ?? Array.Empty<ISpan>();
         public ISpan GetSpan(Guid id) => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Spans.TryGetValue(id, out var s) == true ? s : null;
         public ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks = null, IReadOnlyList<Vec3d> towers = null) => spans?.Add(spec, aLeft, aRight, bLeft, bRight, length, planks, towers);
+        public ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks, IReadOnlyList<RopeEnd> towers) => spans?.Add(spec, aLeft, aRight, bLeft, bRight, length, planks, towers);
         public void RemoveSpan(Guid id) => spans?.Remove(id);
         public void SetSpanLength(Guid id, double length) => spans?.SetLength(id, length);
         public void SetSpanPlanks(Guid id, bool[] planks) => spans?.SetPlanks(id, planks);
         public void SetSpanSlat(Guid id, int index, bool present) => spans?.SetSlat(id, index, present);
         public void SetSpanSlatMass(Guid id, double slatKgPerBlock) => spans?.SetSlatMass(id, slatKgPerBlock);
         public void CutSpanCable(Guid id, bool rightSide, double along) => spans?.CutCable(id, rightSide, along);
+        public bool MendSpanCable(Guid id, bool rightSide, RopeEnd a, RopeEnd b) => spans?.MendCable(id, rightSide, a, b) == true;
         public event System.Action<ISpan> SpanBroke;
         public event System.Action<ISpan, bool> SpanCableCut;
         public event System.Action<ISpan, int> SpanEndCameOff;
+        public event System.Action<ISpan, int, BlockPos> SpanTowerGaveWay;
         public bool IsOnRope(long entityId) => RopeHands.Has(coreApi?.Side ?? EnumAppSide.Server, entityId);
         public bool GrabRope(Guid id, double along) => ropeView?.Grab(id, along, RopeTraverse.Climb) == true;
         public bool GrabRope(Guid id, double along, RopeTraverse mode) => ropeView?.Grab(id, along, mode) == true;

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using AtlasCore.Math;
 using AtlasCore.Physics;
 using Vintagestory.API.Common;
@@ -69,7 +68,12 @@ namespace AtlasCore.Runtime
         const long SeamCacheTtlMs = 400;
         const int MaxLandSearches = 12;
         const int MaxDeckSearches = 24;
-        const double PlanBudgetMs = 6.0;
+        /// <summary>
+        /// How much one plan may work out before it gives up. A search that finds nothing goes through all it can reach and costs the most. Counted in searches and never by the clock: on a busy server the
+        /// clock runs on while nothing is worked out, and then there was no way where there is one. The limit is for ways with one crossing. Those with two and with three get some more each: a ship beside
+        /// rocks that nobody can reach would use up all of it before the bridge to her is tried.
+        /// </summary>
+        const double MostWork = 10, MoreWork = 6, LandFound = 1, LandLost = 5, DeckAsked = .1, DeckSpots = 750;
         static readonly double[] ProbeDists = { 0.70, 1.05, 1.40 };
 
         static readonly Dictionary<PairKey, CachedSeams> pairCache = new();
@@ -645,7 +649,7 @@ namespace AtlasCore.Runtime
             return route?.WorldWaypoints;
         }
 
-        /// <summary>Plans the shortest verified route (1..3 seams) across Land and steady SubGridBodies with memoized A* and strict time/search budgets.</summary>
+        /// <summary>Plans the shortest verified route (1..3 seams) across Land and steady SubGridBodies with memoized A* and a strict limit on how much it works out.</summary>
         internal static Route Plan(EntityAgent who, Vec3d worldGoal, int tolerance, SubGridBody startBody, SubGridBody goalBody, V3 goalLocal)
         {
             var reg = Reg;
@@ -672,9 +676,8 @@ namespace AtlasCore.Runtime
             if (startBody != null && !byId.ContainsKey(startBody.Id)) return null;
             if (goalBody != null && !byId.ContainsKey(goalBody.Id)) return null;
 
-            var sw = Stopwatch.StartNew();
-            int landSearches = 0, deckSearches = 0;
-            bool OverBudget() => landSearches >= MaxLandSearches || deckSearches >= MaxDeckSearches || (landSearches + deckSearches >= 2 && sw.Elapsed.TotalMilliseconds >= PlanBudgetMs);
+            int landSearches = 0, deckSearches = 0; double work = 0, most = MostWork;
+            bool OverBudget() => landSearches >= MaxLandSearches || deckSearches >= MaxDeckSearches || work >= most;
 
             var seamCache = new Dictionary<(Guid?, Guid?), List<Seam>>();
             List<Seam> SeamsBetween(Guid? from, Guid? to)
@@ -698,7 +701,7 @@ namespace AtlasCore.Runtime
                 if (OverBudget()) { pts = null; len = 0; return false; }
                 landSearches++;
                 pts = FindLandPath(who, segFrom, segTo, tol);
-                len = pts != null ? PathLength(pts, segFrom) : 0;
+                len = pts != null ? PathLength(pts, segFrom) : 0; work += pts != null ? LandFound : LandLost;
                 landMemo[key] = (pts, len);
                 return pts != null;
             }
@@ -709,8 +712,8 @@ namespace AtlasCore.Runtime
                 if (deckMemo.TryGetValue(key, out var hit)) { (legs, len) = hit; return legs != null; }
                 if (OverBudget()) { legs = null; len = 0; return false; }
                 deckSearches++;
-                legs = DeckWalk.MapOf(body, who).Find(segFromL, segToL, tol);
-                len = legs != null ? LegsLength(legs, segFromL) : 0;
+                var map = DeckWalk.MapOf(body, who); legs = map.Find(segFromL, segToL, tol);
+                len = legs != null ? LegsLength(legs, segFromL) : 0; work += DeckAsked + map.Looked / DeckSpots;
                 deckMemo[key] = (legs, len);
                 return legs != null;
             }
@@ -826,8 +829,11 @@ namespace AtlasCore.Runtime
                 }
             }
 
-            for (int targetDepth = 0; targetDepth < 3 && !OverBudget(); targetDepth++)
+            for (int targetDepth = 0; targetDepth < 3; targetDepth++)
+            {
+                most = MostWork + targetDepth * MoreWork;
                 Search(startDom, 0, targetDepth, 0, startW);
+            }
 
             return bestRoute;
         }

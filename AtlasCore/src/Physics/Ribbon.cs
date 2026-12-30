@@ -50,6 +50,10 @@ namespace AtlasCore.Physics
         public double MainSag => HasTowers ? (overSagL + overSagR) * .5 : 0;
         /// <summary>The same for the left and for the right cable. Kept with the bridge, because its ends may have moved since it was hung.</summary>
         public double[] MainSags => HasTowers ? new[] { overSagL, overSagR } : null;
+        /// <summary>Tower tops that no longer hold: 1 and 2 for the left and the right one at A, 4 and 8 at B. A main cable that has lost one of its two carries nothing.</summary>
+        public int TopsGone;
+        /// <summary>What each tower top feels, in newtons: left at A, right at A, left at B, right at B.</summary>
+        public readonly V3[] TopPull = new V3[4];
         public bool HasTowers => OverheadL != null && OverheadL.Length == N + 1;
 
         // Rider point loads queued for the next step (cleared after Step)
@@ -64,7 +68,9 @@ namespace AtlasCore.Physics
         public readonly V3[] Pull = new V3[4];
 
         // Dynamic state
-        public int State;                 // 0=Intact, 1=LeftCut, 2=RightCut, 3=HangingFromA, 4=HangingFromB, 5=Collapsed
+        int state;
+        /// <summary>0=Intact, 1=LeftCut, 2=RightCut, 3=HangingFromA, 4=HangingFromB, 5=Collapsed. Only a whole bridge hangs on its towers. From the cut on they feel nothing, also when nobody is near and the bridge is not worked out.</summary>
+        public int State { get => state; set { state = value; if (value != 0) Array.Clear(TopPull); } }
         public double Tension;
         public double Strain;
         public int WorstSeg;
@@ -116,10 +122,10 @@ namespace AtlasCore.Physics
             R = new V3[pts]; VR = new V3[pts]; prevR = new V3[pts]; extraForceR = new V3[pts]; kgR = new double[pts]; giveR = new double[pts]; wEffR = new double[pts];
             Planks = new bool[n];
             IntactL = new bool[n]; IntactR = new bool[n];
-            LoadL = new double[n]; LoadR = new double[n];
-            lamL = new double[n]; lamR = new double[n]; lamCross = new double[pts]; lamDiag1 = new double[n]; lamDiag2 = new double[n];
+            LoadL = new double[n]; LoadR = new double[n]; openL = new double[n]; openR = new double[n];
+            lamL = new double[n]; lamR = new double[n]; lamCross = new double[pts]; lamDiag1 = new double[n]; lamDiag2 = new double[n]; across = new double[pts]; braceL = new double[n]; braceR = new double[n]; spotL = new V3[pts]; spotR = new V3[pts]; bracedSeg = -1;
             lamHangL = new double[pts]; lamHangR = new double[pts];
-            hangL = new double[pts]; hangR = new double[pts];
+            hangL = new double[pts]; hangR = new double[pts]; lateL = new double[pts]; lateR = new double[pts];
             Array.Fill(Planks, true);
             Array.Fill(IntactL, true);
             Array.Fill(IntactR, true);
@@ -153,40 +159,108 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>Configures overhead suspension cables and vertical hangers from 4 tower saddle points (AL, AR, BL, BR).</summary>
-        public void SetupTowers(IReadOnlyList<V3> towers, double[] sags = null)
+        public void SetupTowers(IReadOnlyList<V3> towers, double[] sags = null, double[] overs = null)
         {
             if (Style != 2 || towers == null || towers.Count < 4)
             {
-                OverheadL = OverheadR = null; HangerRestL = HangerRestR = null;
+                OverheadL = OverheadR = null; HangerRestL = HangerRestR = null; TopsOver = null;
                 towerSpanL = towerSpanR = overSagL = overSagR = towerSlopeL = towerSlopeR = 0;
                 return;
             }
-            V3 tAL = towers[0], tAR = towers[1], tBL = towers[2], tBR = towers[3];
-            V3 dL = tBL - tAL, dR = tBR - tAR;
-            towerSpanL = dL.Length;
-            towerSpanR = dR.Length;
-            double horizL = System.Math.Sqrt(dL.X * dL.X + dL.Z * dL.Z);
-            double horizR = System.Math.Sqrt(dR.X * dR.X + dR.Z * dR.Z);
-            towerSlopeL = dL.Y / System.Math.Max(0.5, horizL);
-            towerSlopeR = dR.Y / System.Math.Max(0.5, horizR);
+            for (int k = 0; k < 4; k++) Tops[k] = towers[k];
+            TopsOver = overs is { Length: 4 } && System.Array.TrueForAll(overs, double.IsFinite) ? (double[])overs.Clone() : new[] { Tops[0].Y - AtAL.Y, Tops[1].Y - AtAR.Y, Tops[2].Y - AtBL.Y, Tops[3].Y - AtBR.Y };
             bool known = sags is { Length: 2 } && System.Array.TrueForAll(sags, s => double.IsFinite(s) && s >= .4);
-            overSagL = known ? sags[0] : SagUnder(tAL.Y - AtAL.Y, tBL.Y - AtBL.Y, towerSpanL);
-            overSagR = known ? sags[1] : SagUnder(tAR.Y - AtAR.Y, tBR.Y - AtBR.Y, towerSpanR);
+            overSagL = known ? sags[0] : SagUnder(TopsOver[0], TopsOver[2], (Tops[2] - Tops[0]).Length);
+            overSagR = known ? sags[1] : SagUnder(TopsOver[1], TopsOver[3], (Tops[3] - Tops[1]).Length);
             OverheadL = new V3[N + 1]; OverheadR = new V3[N + 1];
             HangerRestL = new double[N + 1]; HangerRestR = new double[N + 1];
-            for (int i = 0; i <= N; i++)
+            Hang();
+        }
+
+        /// <summary>The four tower tops as they are now, and how high each was over its end of the deck when the bridge was built.</summary>
+        public readonly V3[] Tops = new V3[4]; public double[] TopsOver;
+        readonly V3[] hungTops = new V3[4], hungEnds = new V3[4];
+
+        /// <summary>How far apart the two ropes are at each plank, and how long the two braces of each bay are: from left to right and from right to left.</summary>
+        double[] across, braceL, braceR; readonly V3[] bracedEnds = new V3[4]; double bracedSeg = -1;
+
+        bool Askew()
+        {
+            bool Far(V3 a, V3 b) => (a - b).Dot(a - b) > 1e-4;
+            return bracedSeg != SegLen || Far(AtAL, bracedEnds[0]) || Far(AtAR, bracedEnds[1]) || Far(AtBL, bracedEnds[2]) || Far(AtBR, bracedEnds[3]);
+        }
+
+        /// <summary>
+        /// Cuts the braces to length for the bridge as it hangs between its four ends. Only between posts that stand square to each other is a bay a rectangle. Else it is a parallelogram with a long and
+        /// a short diagonal, and braces of one length would pull against the ropes with every kilogram on the deck.
+        /// </summary>
+        void Brace()
+        {
+            bracedEnds[0] = AtAL; bracedEnds[1] = AtAR; bracedEnds[2] = AtBL; bracedEnds[3] = AtBR; bracedSeg = SegLen;
+            Hangs(AtAL, AtBL, spotL); Hangs(AtAR, AtBR, spotR);
+            for (int i = 0; i <= N; i++) across[i] = System.Math.Max(.1, (spotR[i] - spotL[i]).Length);
+            for (int i = 0; i < N; i++) { braceL[i] = System.Math.Max(.1, (spotR[i + 1] - spotL[i]).Length); braceR[i] = System.Math.Max(.1, (spotL[i + 1] - spotR[i]).Length); }
+        }
+        V3[] spotL, spotR;
+
+        /// <summary>Where the planks are on a rope that hangs between two points by its own weight: as deep as its length lets it, or flat under a main cable. Every plank is as far along the rope as the next.</summary>
+        void Hangs(V3 a, V3 b, V3[] spots)
+        {
+            V3 d = b - a; double chord = d.Length, sag = HasTowers ? System.Math.Min(.6, chord * .015) : 0, all = 0; int parts = N * 4;
+            V3 At(double s) => a + d * s - new V3(0, 4 * s * (1 - s) * sag, 0);
+            double Whole() { double sum = 0; V3 was = a; for (int k = 1; k <= parts; k++) { var now = At((double)k / parts); sum += (now - was).Length; was = now; } return sum; }
+            if (!HasTowers && Length > chord && chord > .01)
             {
-                double s = (double)i / N;
-                double dipL = 4 * s * (1 - s) * overSagL;
-                double dipR = 4 * s * (1 - s) * overSagR;
-                OverheadL[i] = tAL + dL * s - new V3(0, dipL, 0);
-                OverheadR[i] = tAR + dR * s - new V3(0, dipR, 0);
-                // Desired flatter deck elevation between anchors
-                V3 deckL = AtAL + (AtBL - AtAL) * s - new V3(0, 4 * s * (1 - s) * System.Math.Min(0.6, towerSpanL * 0.015), 0);
-                V3 deckR = AtAR + (AtBR - AtAR) * s - new V3(0, 4 * s * (1 - s) * System.Math.Min(0.6, towerSpanR * 0.015), 0);
-                HangerRestL[i] = System.Math.Max(0.25, (OverheadL[i] - deckL).Length);
-                HangerRestR[i] = System.Math.Max(0.25, (OverheadR[i] - deckR).Length);
+                sag = System.Math.Sqrt(.375 * chord * (Length - chord));
+                for (int turn = 0; turn < 4; turn++) { double over = Whole() - chord; if (over < 1e-9) break; sag *= System.Math.Sqrt((Length - chord) / over); }
             }
+            all = Whole(); double gone = 0; V3 last = a; int next = 1; spots[0] = a; spots[N] = b;
+            for (int k = 1; k <= parts && next < N; k++)
+            {
+                var now = At((double)k / parts); double step = (now - last).Length;
+                while (next < N && gone + step >= all * next / N) { spots[next] = last + (now - last) * (step < 1e-12 ? 0 : (all * next / N - gone) / step); next++; }
+                gone += step; last = now;
+            }
+            for (; next < N; next++) spots[next] = b;
+        }
+
+        /// <summary>
+        /// Lays the main cables from tower to tower, and gives every hanger the length it needs. When an end of the deck sinks below its place, with a ship, the hangers give so far. When it comes
+        /// up again they are as they were. Else the last of them would hold the deck up against the ship, with tons.
+        /// </summary>
+        void Hang()
+        {
+            hungEnds[0] = AtAL; hungEnds[1] = AtAR; hungEnds[2] = AtBL; hungEnds[3] = AtBR; Array.Copy(Tops, hungTops, 4);
+            for (int side = 0; side < 2; side++)
+            {
+                V3 a = Tops[side], d = Tops[side + 2] - a, from = hungEnds[side], to = hungEnds[side + 2]; double span = d.Length, slope = d.Y / System.Math.Max(0.5, System.Math.Sqrt(d.X * d.X + d.Z * d.Z)), sag = side == 0 ? overSagL : overSagR;
+                if (side == 0) (towerSpanL, towerSlopeL) = (span, slope); else (towerSpanR, towerSlopeR) = (span, slope);
+                from.Y = System.Math.Min(from.Y, a.Y - TopsOver[side]); to.Y = System.Math.Min(to.Y, Tops[side + 2].Y - TopsOver[side + 2]);
+                var over = side == 0 ? OverheadL : OverheadR; var rest = side == 0 ? HangerRestL : HangerRestR; double flat = System.Math.Min(0.6, span * 0.015);
+                for (int i = 0; i <= N; i++)
+                {
+                    double s = (double)i / N, dip = 4 * s * (1 - s);
+                    over[i] = a + d * s - new V3(0, dip * sag, 0);
+                    rest[i] = System.Math.Max(0.25, (over[i] - (from + (to - from) * s - new V3(0, dip * flat, 0))).Length);
+                }
+            }
+            Unhang();
+        }
+
+        /// <summary>An end of the deck or a tower has moved since the hangers were measured.</summary>
+        bool Moved()
+        {
+            bool Far(V3 a, V3 b) => (a - b).Dot(a - b) > 1e-4;
+            return Far(AtAL, hungEnds[0]) || Far(AtAR, hungEnds[1]) || Far(AtBL, hungEnds[2]) || Far(AtBR, hungEnds[3]) || Far(Tops[0], hungTops[0]) || Far(Tops[1], hungTops[1]) || Far(Tops[2], hungTops[2]) || Far(Tops[3], hungTops[3]);
+        }
+
+        /// <summary>The cable has come off one of its towers, or the tower is gone. From now on the deck hangs on its own ropes on that side.</summary>
+        public void LoseTop(int k) { if (!HasTowers || (TopsGone & (1 << k)) != 0) return; TopsGone |= 1 << k; Unhang(); Wake(); }
+
+        void Unhang()
+        {
+            if ((TopsGone & 5) != 0) { Array.Fill(HangerRestL, double.PositiveInfinity); TopPull[0] = TopPull[2] = default; }
+            if ((TopsGone & 10) != 0) { Array.Fill(HangerRestR, double.PositiveInfinity); TopPull[1] = TopPull[3] = default; }
         }
 
         /// <summary>
@@ -238,25 +312,36 @@ namespace AtlasCore.Physics
             int targetN = StationsFor(newLength);
             if (targetN == N) { Length = newLength; RebuildMasses(); Wake(); return; }
             var sags = MainSags;
-            V3[] savedTowers = HasTowers ? new[] { OverheadL[0], OverheadR[0], OverheadL[^1], OverheadR[^1] } : null;
-            var (oldL, oldR, oldVL, oldVR, oldPlanks) = (L, R, VL, VR, Planks);
-            int oldN = N;
+            double[] overs = TopsOver; V3[] savedTowers = HasTowers ? new[] { OverheadL[0], OverheadR[0], OverheadL[^1], OverheadR[^1] } : null;
+            var (oldL, oldR, oldVL, oldVR, oldPlanks, wholeL, wholeR) = (L, R, VL, VR, Planks, IntactL, IntactR);
             Length = newLength;
             Allocate(targetN);
-            for (int i = 0; i <= N; i++)
-            {
-                double f = (double)i / N * oldN;
-                int k = System.Math.Min((int)f, oldN - 1);
-                double t = f - k;
-                L[i] = oldL[k] + (oldL[k + 1] - oldL[k]) * t;
-                R[i] = oldR[k] + (oldR[k + 1] - oldR[k]) * t;
-                VL[i] = oldVL[k] + (oldVL[k + 1] - oldVL[k]) * t;
-                VR[i] = oldVR[k] + (oldVR[k + 1] - oldVR[k]) * t;
-            }
-            if (savedTowers != null) SetupTowers(savedTowers, sags);
+            Carry(oldL, oldVL, wholeL, L, VL, IntactL); Carry(oldR, oldVR, wholeR, R, VR, IntactR);
+            if (savedTowers != null) SetupTowers(savedTowers, sags, overs);
+            // What was still being drawn together goes on at that pace.
+            if (open) Reopen();
             SetPlanks(oldPlanks);
             UpdateBounds();
             Wake();
+        }
+
+        /// <summary>The same rope with another number of bays. A cut stays where it was along the rope, and either part keeps its own shape: nothing is laid across the gap.</summary>
+        void Carry(V3[] p0, V3[] v0, bool[] whole0, V3[] p, V3[] v, bool[] whole)
+        {
+            int n0 = whole0.Length, from = 0, old = 0;
+            for (int k = 0; k <= n0; k++)
+            {
+                if (k < n0 && (whole0[k] || from >= N)) continue;
+                int to = k == n0 ? N : System.Math.Clamp((int)((k + .5) / n0 * N), from, N - 1);
+                for (int i = from; i <= to; i++)
+                {
+                    double f = to > from ? old + (double)(i - from) / (to - from) * (k - old) : k == n0 ? k : old;
+                    int a = System.Math.Clamp((int)f, old, System.Math.Max(old, k - 1)), b = System.Math.Min(a + 1, k); double t = f - a;
+                    p[i] = p0[a] + (p0[b] - p0[a]) * t; v[i] = v0[a] + (v0[b] - v0[a]) * t;
+                }
+                if (k == n0) return;
+                whole[to] = false; from = to + 1; old = k + 1;
+            }
         }
 
         public void RebuildMasses()
@@ -337,10 +422,12 @@ namespace AtlasCore.Physics
             bool aHeld = PinAL || (!SingleCable && PinAR);
             bool bHeld = PinBL || (!SingleCable && PinBR);
             if (!aHeld && !bHeld) State = 5;
-            else if (!bHeld) { State = 3; PinBL = PinBR = false; Array.Fill(IntactL, true); Array.Fill(IntactR, true); }
-            else if (!aHeld) { State = 4; PinAL = PinAR = false; Array.Fill(IntactL, true); Array.Fill(IntactR, true); }
+            else if (!bHeld) { State = 3; PinBL = PinBR = false; Rejoin(); }
+            else if (!aHeld) { State = 4; PinAL = PinAR = false; Rejoin(); }
             else if (!PinAL || !PinBL) State = 1;
             else if (!SingleCable && (!PinAR || !PinBR)) State = 2;
+            // As after a cut: the jolt while the deck comes down on that side does not count.
+            if (State is 1 or 2) { Torn = 0.35; Over = 0; }
             Wake();
         }
 
@@ -352,16 +439,77 @@ namespace AtlasCore.Physics
             {
                 State = 3;
                 PinBL = PinBR = false;
-                Array.Fill(IntactL, true); Array.Fill(IntactR, true);
+                Rejoin();
             }
             else if (PinBL || (!SingleCable && PinBR))
             {
                 State = 4;
                 PinAL = PinAR = false;
-                Array.Fill(IntactL, true); Array.Fill(IntactR, true);
+                Rejoin();
             }
             else State = 5;
         }
+
+        /// <summary>
+        /// A bridge that hangs from one bank is whole again. Where it was cut the ends can be blocks apart by now. They are drawn together at a walking pace: joined at once they would snap together
+        /// and throw the whole deck onto its own bank.
+        /// </summary>
+        void Rejoin()
+        {
+            for (int i = 0; i < N; i++)
+            {
+                if (!IntactL[i]) { IntactL[i] = true; openL[i] = System.Math.Max(0, (L[i + 1] - L[i]).Length - SegLen); }
+                if (!IntactR[i]) { IntactR[i] = true; openR[i] = SingleCable ? 0 : System.Math.Max(0, (R[i + 1] - R[i]).Length - SegLen); }
+                open |= openL[i] > 0 || openR[i] > 0;
+            }
+        }
+        /// <summary>
+        /// A whole cable in the place of the torn one, between the two knots of that side. It comes up as loose as the torn one hung, and is hauled in at a walking pace until the deck is level: nobody on it is thrown off.
+        /// Only for a bridge with one side torn or off its post.
+        /// </summary>
+        public bool Mend(bool rightSide)
+        {
+            if (!CanMend(rightSide)) return false;
+            var (p, v, whole, gaps) = rightSide ? (R, VR, IntactR, openR) : (L, VL, IntactL, openL);
+            if (rightSide) (PinAR, PinBR, p[0], p[N], v[0], v[N]) = (true, true, AtAR, AtBR, VelAR, VelBR); else (PinAL, PinBL, p[0], p[N], v[0], v[N]) = (true, true, AtAL, AtBL, VelAL, VelBL);
+            for (int i = 0; i < N; i++) { whole[i] = true; gaps[i] = System.Math.Max(0, (p[i + 1] - p[i]).Length - SegLen); open |= gaps[i] > 0; }
+            State = 0; Hoist(0); Torn = 0.35; Over = 0; UpdateBounds(); Wake(); return true;
+        }
+
+        /// <summary>Only this side is torn. The state names one side, also when the other one is cut or off its post as well.</summary>
+        public bool CanMend(bool rightSide) => !SingleCable && State == (rightSide ? 2 : 1) && (rightSide ? PinAL && PinBL && !HasCut(IntactL) : PinAR && PinBR && !HasCut(IntactR));
+
+        /// <summary>The same for a bridge that was saved while its ends were still being drawn together.</summary>
+        public void Reopen()
+        {
+            for (int i = 0; i < N; i++)
+            {
+                double far = SegLen * (1 + Stretch); if (IntactL[i] && (L[i + 1] - L[i]).Length > far) openL[i] = (L[i + 1] - L[i]).Length - SegLen; if (!SingleCable && IntactR[i] && (R[i + 1] - R[i]).Length > far) openR[i] = (R[i + 1] - R[i]).Length - SegLen;
+                open |= openL[i] > 0 || openR[i] > 0;
+            }
+            // What is further off than a load stretches it was still being taken up when the world was saved. Only under the heaviest load has one hanger more than a quarter of what the cables bear, and then the deck gives a few hundredths for a moment.
+            Hoist(.25 * Stretch / .45);
+        }
+        double[] openL, openR; bool open;
+
+        /// <summary>
+        /// Under a main cable the deck of a torn bridge hangs from nothing but its own ropes, blocks too low. The hangers take it up again at the pace at which the cable is hauled in. All at once they would throw it into the air.
+        /// </summary>
+        void Hoist(double spare)
+        {
+            if (!HasTowers || State != 0) return;
+            for (int i = 0; i <= N; i++)
+            {
+                double l = (OverheadL[i] - L[i]).Length - HangerRestL[i], r = (OverheadR[i] - R[i]).Length - HangerRestR[i];
+                lateL[i] = l > spare ? l : 0; lateR[i] = r > spare ? r : 0; open |= lateL[i] > 0 || lateR[i] > 0;
+            }
+        }
+        /// <summary>By how much each hanger is still too long.</summary>
+        double[] lateL, lateR;
+        /// <summary>How fast cut ends are drawn together, in blocks a second.</summary>
+        const double Draws = 1.5;
+        /// <summary>For how long that has been going on, in seconds.</summary>
+        double drawn;
 
         static bool HasCut(bool[] intact)
         {
@@ -381,6 +529,9 @@ namespace AtlasCore.Physics
             if ((long)nx * ny * nz > 40000) { nx = 0; return; }
             walls.Clear();
             solids(new V3(ox, oy, oz), new V3(ox + nx - 0.01, oy + ny - 0.01, oz + nz - 0.01), walls);
+            // The posts it was tied to stand between its cables. A loose end would hook behind one, with the cable running right through it.
+            // Whatever stands free right at a knot counts as such a post, whoever built it. Rock, and a block with others beside it, stays a wall.
+            walls.RemoveAll(w => (w.Shut & 0b110011) == 0 && (Holds(w, AtAL) || Holds(w, AtAR) || Holds(w, (AtAL + AtAR) * .5) || Holds(w, AtBL) || Holds(w, AtBR) || Holds(w, (AtBL + AtBR) * .5)));
             int total = nx * ny * nz;
             if (first == null || first.Length < total) first = new int[total];
             Array.Fill(first, -1, 0, total);
@@ -400,7 +551,12 @@ namespace AtlasCore.Physics
             }
         }
 
-        void PushOutOfWalls(ref V3 p, ref V3 prev)
+        static bool Holds(RopeWall w, V3 p) => p.X > w.Min.X - .1 && p.X < w.Max.X + .1 && p.Y > w.Min.Y - .1 && p.Y < w.Max.Y + .3 && p.Z > w.Min.Z - .1 && p.Z < w.Max.Z + .1;
+        double Drawn(double[] lam, int i) => i == 0 || i == N ? 0 : 2 * System.Math.Min(lam[i - 1], lam[i]);
+
+        /// <param name="goes">How far it would go in this step by its own weight, the wind and its speed.</param>
+        /// <param name="drawn">How far the cable can draw it into an edge that it runs over, by the smaller of the pulls on both sides.</param>
+        void PushOutOfWalls(ref V3 p, ref V3 prev, V3 goes, double drawn)
         {
             if (nx <= 0) return;
             int x = (int)System.Math.Floor(p.X) - ox, y = (int)System.Math.Floor(p.Y) - oy, z = (int)System.Math.Floor(p.Z) - oz;
@@ -423,10 +579,11 @@ namespace AtlasCore.Physics
                 if (deepIn) least = 0.03;
                 double push = (side & 1) == 0 ? -least : least;
                 p[axis] += push;
-                if (deepIn) prev[axis] += push;
-                // Surface friction
+                // Deep in the ground it comes out slowly and stays out: what speed it had into the ground is gone.
+                if (deepIn) prev[axis] = p[axis];
+                // Surface friction. A loose end that is hauled down over an edge is not pressed on by that pull: past the end nothing holds against it, so only its own weight rubs. Else one corner behind the edge would hold the whole deck.
                 V3 slid = p - prev; slid[axis] = 0;
-                double far = slid.Length, damp = 0.45 * least;
+                double far = slid.Length, damp = 0.45 * System.Math.Min(least, System.Math.Max(0, (side & 1) == 0 ? goes[axis] : -goes[axis]) + drawn);
                 if (far > 1e-9) p -= far <= damp ? slid : slid * (damp / far);
             }
         }
@@ -437,15 +594,16 @@ namespace AtlasCore.Physics
         public bool Step(double dt, V3 wind, double airDensity = 1.225, Action<V3, V3, List<RopeWall>> solids = null)
         {
             if (Asleep && loads.Count == 0) return false;
-            if (solids != null && State is 3 or 4 or 5) RefreshWalls(solids, dt);
+            if (HasTowers && State == 0 && Moved()) Hang();
+            // From the first cut on: what hangs loose lies on the bank or against the rock. If it sank into it, it would hold the whole deck there after the second cut.
+            if (solids != null && (State != 0 || open)) RefreshWalls(solids, dt);
 
             double h = dt / Parts, hh = h * h;
             double seg = SegLen;
             double firm = Breaks / Stretch;
             double cableSoft = seg / firm;
             double crossSoft = Width / (firm * 2.5);
-            double diagRest = System.Math.Sqrt(seg * seg + Width * Width);
-            double diagSoft = diagRest / (firm * 0.12);
+            double diagSoft = System.Math.Sqrt(seg * seg + Width * Width) / (firm * 0.12);
             double hangerSoft = 1.0 / (firm * 0.45);
             double gravity = Air.Gravity;
 
@@ -490,7 +648,9 @@ namespace AtlasCore.Physics
                 wEffL[i] = (i == 0 && PinAL) || (i == N && PinBL) ? 0 : giveL[i];
                 if (!SingleCable) wEffR[i] = (i == 0 && PinAR) || (i == N && PinBR) ? 0 : giveR[i];
             }
-            bool allowShear = !SingleCable && State == 0;
+            // While a new cable is hauled in, the deck still hangs askew. Held square at once it would snap up.
+            bool allowShear = !SingleCable && State == 0 && !open;
+            if (allowShear && Askew()) Brace();
             bool useTowers = HasTowers && State == 0;
             if (useTowers)
             {
@@ -501,6 +661,14 @@ namespace AtlasCore.Physics
             for (int part = 0; part < Parts; part++)
             {
                 double tNext = h * (part + 1);
+                if (open)
+                {
+                    // It starts gently. From nothing to a walking pace in one step is a jerk that can break a long rope.
+                    drawn += h; double by = Draws * System.Math.Min(1, drawn * 2) * h; open = false;
+                    for (int i = 0; i < N; i++) { openL[i] = System.Math.Max(0, openL[i] - by); openR[i] = System.Math.Max(0, openR[i] - by); open |= openL[i] > 0 || openR[i] > 0; }
+                    for (int i = 0; i <= N; i++) { lateL[i] = System.Math.Max(0, lateL[i] - by); lateR[i] = System.Math.Max(0, lateR[i] - by); open |= lateL[i] > 0 || lateR[i] > 0; }
+                }
+                else drawn = 0;
                 Array.Clear(lamL);
                 if (!SingleCable) { Array.Clear(lamR); Array.Clear(lamCross); }
                 if (allowShear) { Array.Clear(lamDiag1); Array.Clear(lamDiag2); }
@@ -548,9 +716,9 @@ namespace AtlasCore.Physics
                     {
                         int i = rev ? N - 1 - step : step;
                         if (IntactL[i])
-                            SolveRopeLink(ref L[i], ref L[i + 1], wEffL[i], wEffL[i + 1], seg, cableSoft, hh, ref lamL[i]);
+                            SolveRopeLink(ref L[i], ref L[i + 1], wEffL[i], wEffL[i + 1], seg + openL[i], cableSoft, hh, ref lamL[i]);
                         if (!SingleCable && IntactR[i])
-                            SolveRopeLink(ref R[i], ref R[i + 1], wEffR[i], wEffR[i + 1], seg, cableSoft, hh, ref lamR[i]);
+                            SolveRopeLink(ref R[i], ref R[i + 1], wEffR[i], wEffR[i + 1], seg + openR[i], cableSoft, hh, ref lamR[i]);
                     }
 
                     // Suspension bridge overhead vertical hangers (tension-only: hold deck up to flatter grade)
@@ -558,9 +726,9 @@ namespace AtlasCore.Physics
                     {
                         for (int i = 1; i < N; i++)
                         {
-                            SolveFixedTension(ref L[i], OverheadL[i], wEffL[i], HangerRestL[i], hangerSoft, hh, ref lamHangL[i]);
+                            SolveFixedTension(ref L[i], OverheadL[i], wEffL[i], HangerRestL[i] + lateL[i], hangerSoft, hh, ref lamHangL[i]);
                             if (!SingleCable)
-                                SolveFixedTension(ref R[i], OverheadR[i], wEffR[i], HangerRestR[i], hangerSoft, hh, ref lamHangR[i]);
+                                SolveFixedTension(ref R[i], OverheadR[i], wEffR[i], HangerRestR[i] + lateR[i], hangerSoft, hh, ref lamHangR[i]);
                         }
                     }
 
@@ -571,27 +739,27 @@ namespace AtlasCore.Physics
                         {
                             bool slatHere = (i < N && Planks[i]) || (i > 0 && Planks[i - 1]);
                             if (!slatHere && i != 0 && i != N) continue;
-                            SolveBilateral(ref L[i], ref R[i], wEffL[i], wEffR[i], Width, crossSoft, hh, ref lamCross[i]);
+                            SolveBilateral(ref L[i], ref R[i], wEffL[i], wEffR[i], allowShear ? across[i] : Width, crossSoft, hh, ref lamCross[i]);
                         }
                         if (allowShear)
                         {
                             for (int i = 0; i < N; i++)
                             {
                                 if (!Planks[i] || !IntactL[i] || !IntactR[i]) continue;
-                                SolveBilateral(ref L[i], ref R[i + 1], wEffL[i], wEffR[i + 1], diagRest, diagSoft, hh, ref lamDiag1[i]);
-                                SolveBilateral(ref R[i], ref L[i + 1], wEffR[i], wEffL[i + 1], diagRest, diagSoft, hh, ref lamDiag2[i]);
+                                SolveBilateral(ref L[i], ref R[i + 1], wEffL[i], wEffR[i + 1], braceL[i], diagSoft, hh, ref lamDiag1[i]);
+                                SolveBilateral(ref R[i], ref L[i + 1], wEffR[i], wEffL[i + 1], braceR[i], diagSoft, hh, ref lamDiag2[i]);
                             }
                         }
                     }
                 }
 
                 // 3. Cliff / ground solid contact when dangling
-                if (nx > 0 && State is 3 or 4 or 5)
+                if (nx > 0 && (State != 0 || open))
                 {
                     for (int i = 0; i <= N; i++)
                     {
-                        if (wEffL[i] > 0) PushOutOfWalls(ref L[i], ref prevL[i]);
-                        if (!SingleCable && wEffR[i] > 0) PushOutOfWalls(ref R[i], ref prevR[i]);
+                        if (wEffL[i] > 0) PushOutOfWalls(ref L[i], ref prevL[i], VL[i] * h, Drawn(lamL, i) * wEffL[i]);
+                        if (!SingleCable && wEffR[i] > 0) PushOutOfWalls(ref R[i], ref prevR[i], VR[i] * h, Drawn(lamR, i) * wEffR[i]);
                     }
                 }
 
@@ -659,9 +827,9 @@ namespace AtlasCore.Physics
             // Fold overhead parabolic suspension cable & hanger tensions into LoadL/LoadR so Strain/Breaks reflect real main-cable load.
             if (useTowers)
             {
-                FoldOverheadTension(hangL, LoadL, towerSpanL, overSagL, towerSlopeL, invParts);
+                FoldOverheadTension(hangL, LoadL, towerSpanL, overSagL, towerSlopeL, invParts, 0);
                 if (!SingleCable)
-                    FoldOverheadTension(hangR, LoadR, towerSpanR, overSagR, towerSlopeR, invParts);
+                    FoldOverheadTension(hangR, LoadR, towerSpanR, overSagR, towerSlopeR, invParts, 1);
             }
             double maxLoad = 0;
             int worstSeg = 0;
@@ -698,7 +866,7 @@ namespace AtlasCore.Physics
                 if (!SingleCable) maxV2 = System.Math.Max(maxV2, VR[i].Dot(VR[i]));
             }
             bool anchorsStill = VelAL.Dot(VelAL) + VelAR.Dot(VelAR) + VelBL.Dot(VelBL) + VelBR.Dot(VelBR) < 1e-6;
-            if (!hadRiders && anchorsStill && maxV2 < 0.0009 && windSpeed < 1.5 && Strain < 0.85)
+            if (!hadRiders && !open && anchorsStill && maxV2 < 0.0009 && windSpeed < 1.5 && Strain < 0.85)
             {
                 Rest += dt;
                 if (Rest >= 1.2)
@@ -712,7 +880,7 @@ namespace AtlasCore.Physics
             return snapped;
         }
 
-        void FoldOverheadTension(double[] hang, double[] load, double spanLen, double sag, double slope, double invParts)
+        void FoldOverheadTension(double[] hang, double[] load, double spanLen, double sag, double slope, double invParts, int side)
         {
             if (spanLen < 0.5 || sag < 0.1) return;
             double vA = 0, mMid = 0;
@@ -725,7 +893,9 @@ namespace AtlasCore.Physics
                 double arm = s <= 0.5 ? s : 1.0 - s;
                 mMid += f * (0.5 * spanLen * arm);
             }
-            double H = mMid / System.Math.Max(0.25, sag);
+            double H = mMid / System.Math.Max(0.25, sag), all = 0; for (int i = 1; i < N; i++) all += System.Math.Max(0, hang[i] * invParts);
+            var over = side == 0 ? OverheadL : OverheadR; var along = over[N] - over[0]; double run = System.Math.Max(.01, System.Math.Sqrt(along.X * along.X + along.Z * along.Z)), hx = H * along.X / run, hz = H * along.Z / run;
+            TopPull[side] = new V3(hx, -(vA - H * slope), hz); TopPull[side + 2] = new V3(-hx, -(all - vA + H * slope), -hz);
             double cumF = 0;
             for (int i = 0; i < N; i++)
             {
@@ -854,6 +1024,10 @@ namespace AtlasCore.Physics
             }
 
             if (bestSeg < 0) return false;
+            // Past its ends the deck reaches as far as past its sides: to whoever has a foot on it. Else it would stand in the way of everybody near it who wants to step up onto something lower.
+            // Only its last piece is asked, and only once it is known to be the nearest: where a post is gone the end hangs askew, and its edge says nothing about the rest of the deck. On a piece as askew as
+            // that the nearest may also be the wrong one of two.
+            if (bestSeg == 0 && Beyond(0, 1, wx, wz) > entityHalfW * 0.7 && !On(0, wx, wz) && !On(1, wx, wz) || bestSeg == N - 1 && Beyond(N, N - 1, wx, wz) > entityHalfW * 0.7 && !On(N - 1, wx, wz) && !On(N - 2, wx, wz)) return false;
             segIndex = bestSeg;
             u = (bestSeg + bestT) / N;
             v = bestV;
@@ -862,6 +1036,24 @@ namespace AtlasCore.Physics
 
             Sample(bestSeg, bestT, bestV, out surfacePos, out normal, out vel);
             return true;
+        }
+
+        /// <summary>Is this place, seen from above, between the four corners of this piece of deck? However it is twisted.</summary>
+        bool On(int i, double wx, double wz)
+        {
+            if (SingleCable || i < 0 || i >= N) return false; V3 a = L[i], b = R[i], c = R[i + 1], d = L[i + 1];
+            return In(a, b, c) || In(a, c, d) || In(a, b, d) || In(b, c, d);
+            bool In(V3 p, V3 q, V3 r) { double u = Side(p, q), v = Side(q, r), w = Side(r, p); return u >= 0 && v >= 0 && w >= 0 || u <= 0 && v <= 0 && w <= 0; }
+            double Side(V3 p, V3 q) => (q.X - p.X) * (wz - p.Z) - (q.Z - p.Z) * (wx - p.X);
+        }
+
+        /// <summary>How far a place lies beyond an end of the deck, straight out from its last edge. That edge need not be square to the bridge, but where it lies almost along it, the way of the bridge counts. Less than nothing is on the deck.</summary>
+        double Beyond(int end, int inner, double wx, double wz)
+        {
+            double outX = L[end].X - L[inner].X, outZ = L[end].Z - L[inner].Z, ax = outX, az = outZ;
+            if (!SingleCable) { outX += R[end].X - R[inner].X; outZ += R[end].Z - R[inner].Z; ax = R[end].Z - L[end].Z; az = L[end].X - R[end].X; double cross = ax * outX + az * outZ; if (cross * cross < .1 * (ax * ax + az * az) * (outX * outX + outZ * outZ) || ax * ax + az * az < 1e-6) (ax, az) = (outX, outZ); }
+            double far = System.Math.Sqrt(ax * ax + az * az); if (far < 1e-6) return 0; if (ax * outX + az * outZ < 0) far = -far;
+            return ((wx - L[end].X) * ax + (wz - L[end].Z) * az) / far;
         }
 
         public void Sample(int seg, double t, double v, out V3 pos, out V3 normal, out V3 vel)
@@ -904,6 +1096,14 @@ namespace AtlasCore.Physics
             int seg = System.Math.Clamp((int)f, 0, N - 1);
             Sample(seg, f - seg, v, out pos, out normal, out vel);
             return SingleCable || Planks[seg];
+        }
+
+        /// <summary>How far the rail takes somebody back who leans over it, almost half of the way at a time. Only across the deck, never along it: past the end the nearest place on the deck lies behind them, and whoever walked off beside the rail was held there.</summary>
+        public (double X, double Z) RailPull(double u, double v, double x, double z)
+        {
+            SampleSurface(u, v, out var inside, out _, out _); double dx = (inside.X - x) * .45, dz = (inside.Z - z) * .45;
+            int s = System.Math.Clamp((int)(System.Math.Clamp(u, 0, 1) * N), 0, N - 1); V3 along = L[s + 1] + R[s + 1] - L[s] - R[s]; double flat = along.X * along.X + along.Z * along.Z; if (flat < 1e-9) return (dx, dz);
+            double k = (dx * along.X + dz * along.Z) / flat; return (dx - along.X * k, dz - along.Z * k);
         }
 
         /// <summary>Ray-ribbon intersection against intact slats (for player aiming with planks, axe, or repair tools).</summary>

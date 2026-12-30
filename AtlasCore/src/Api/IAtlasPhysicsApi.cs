@@ -168,6 +168,14 @@ namespace AtlasCore.Api
         double Length { get; }
         /// <summary>How deep the main cables of a suspension bridge hang below the line between its tower tops, in blocks: tall towers, deep cables, less pull. Nothing for other bridges.</summary>
         double MainSag { get; }
+        /// <summary>How much of its strength each tower of a suspension bridge uses, from 0 to 1, where it gives way: left and right at A, left and right at B. Empty for other bridges.</summary>
+        IReadOnlyList<double> TowerUse { get; }
+        /// <summary>Where the main cables lie on the towers now, in the world. A tower on a ship moves with it.</summary>
+        IReadOnlyList<Vec3d> TowerTops { get; }
+        /// <summary>What the main cable pulls each tower top with, in newtons, in the same order.</summary>
+        IReadOnlyList<Vec3d> TowerPulls { get; }
+        /// <summary>Whether that tower still holds its cable. If one of the two under a cable does not, the deck hangs on its own ropes on that side.</summary>
+        bool TowerHolds(int top);
         int Stations { get; }
         double Tension { get; }
         double Strain { get; }
@@ -369,7 +377,18 @@ namespace AtlasCore.Api
         double BoundingRadius { get; }
         IReadOnlyDictionary<string, string> Tags { get; }
 
+        /// <summary>
+        /// A mod may use any key. One of them means something here: <c>atlasClaimOwners</c>, the player ids of those whose own this body is, with commas between them. With it the body can turn into blocks on their land, and a land claim protects the blocks aboard like those on
+        /// the ground, from everybody but its owners. Without it nobody is kept from them, wherever the body is. <c>World.Claims.TestAccess</c> gives the same answer for a block aboard.
+        /// </summary>
         void SetTag(string key, string value);
+        /// <summary>
+        /// What only the server knows about this body. Saved with it like the tags, and never sent to anybody: for places and settings that are nobody else's business. Always empty on a player's side.
+        /// A key here has nothing to do with a tag of the same name.
+        /// </summary>
+        IReadOnlyDictionary<string, string> ServerTags { get; }
+        /// <summary>Server only. Nothing as value takes it away.</summary>
+        void SetServerTag(string key, string value);
         /// <summary>Local positions of all blocks of this body.</summary>
         IReadOnlyList<BlockPos> GetBlockPositions();
         string GetBlockCode(int lx, int ly, int lz);
@@ -401,6 +420,7 @@ namespace AtlasCore.Api
     /// <summary>Cloth that keeps hot air from rising away. What it carries follows from its size and from how hot it is, nothing else.</summary>
     public interface IGasBag
     {
+        /// <summary>In blocks, cloth and all. Nothing: a piece of cloth with no air behind it, as below the highest mouth of a balloon. It is only there to be drawn. It takes no heat and lifts nothing.</summary>
         double Volume { get; }
         double Celsius { get; }
         double Outside { get; }
@@ -623,7 +643,7 @@ namespace AtlasCore.Api
         IRope[] PartRope(Guid id, double along);
         /// <summary>Calls end A end B and the other way round. Nothing moves.</summary>
         void TurnRope(Guid id);
-        /// <summary>A body becomes blocks of the world: ties its ropes to those instead.</summary>
+        /// <summary>A body becomes blocks of the world: ties its ropes to those instead. Whoever left the game aboard comes back on them, too. To be called before the body is removed.</summary>
         void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block);
         /// <summary>Gives the rope a swing: the speed at end B, less and less towards end A.</summary>
         void ThrowRope(Guid id, Vec3d speed);
@@ -666,6 +686,12 @@ namespace AtlasCore.Api
         ISpan GetSpan(Guid id);
         /// <summary>Server only. Creates a walkable cable-and-slat span anchored to world blocks or moving SubGridBodies, backed by real IRopes.</summary>
         ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks = null, IReadOnlyList<Vec3d> towers = null);
+        /// <summary>
+        /// The same for a suspension bridge, and it says which block each main cable lies on: left and right at A, left and right at B, in the world or aboard a ship. Two cables may lie on one block, also a little beside it.
+        /// With bare points the block is looked for: in the point, up to a block below it, and at most half a block beside that. A top with nothing under it is a tower that is gone, and its cable comes off.
+        /// Fewer than four are taken for none.
+        /// </summary>
+        ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks, IReadOnlyList<RopeEnd> towers);
         void RemoveSpan(Guid id);
         void SetSpanLength(Guid id, double length);
         void SetSpanPlanks(Guid id, bool[] planks);
@@ -673,12 +699,23 @@ namespace AtlasCore.Api
         /// <summary>Server only. Updates deck slat mass (kg per linear block) when decking material changes (e.g. bamboo, planks, logs, stone masonry, steel grate).</summary>
         void SetSpanSlatMass(Guid id, double slatKgPerBlock);
         void CutSpanCable(Guid id, bool rightSide, double along);
+        /// <summary>
+        /// Server only. Puts a whole cable in the place of a torn one, between these two knots and as long as the other one, or ties one again that came off its post. The deck comes level within a few seconds, with whoever
+        /// stands on it, and the bridge is <see cref="SpanState.Intact"/> from the call on. The torn rope is gone, and that side has a new one of its own. False, and nothing has changed, when that side is whole, when both
+        /// are torn, for a bridge on one rope, and when a knot holds nothing or the two lie further apart than the cable is long.
+        /// </summary>
+        bool MendSpanCable(Guid id, bool rightSide, RopeEnd a, RopeEnd b);
         /// <summary>Server only. A span cable snapped under overload.</summary>
         event System.Action<ISpan> SpanBroke;
         /// <summary>Server only. A span cable was cut (true = right rail).</summary>
         event System.Action<ISpan, bool> SpanCableCut;
         /// <summary>Server only. A span anchor came off (0=ALeft, 1=ARight, 2=BLeft, 3=BRight).</summary>
         event System.Action<ISpan, int> SpanEndCameOff;
+        /// <summary>
+        /// A tower no longer holds its main cable: the bridge, which of the four tops, and the block of the tower that gave way, or nothing if the top was taken away. Atlas Core only lets go of the cable.
+        /// What becomes of the tower is up to the mod that built it.
+        /// </summary>
+        event System.Action<ISpan, int, BlockPos> SpanTowerGaveWay;
 
         void RegisterForceProvider(IForceProvider provider);
         void UnregisterForceProvider(string providerId);

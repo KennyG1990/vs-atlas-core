@@ -155,10 +155,14 @@ namespace AtlasCore.Physics
         public bool Solid(int x, int y, int z) => y >= 0 && Bit(At(x >> 5, y >> 5, z >> 5).Solid, (y & 31) << 10 | (z & 31) << 5 | x & 31);
         public bool Wet(int x, int y, int z) => y >= 0 && Bit(At(x >> 5, y >> 5, z >> 5).Wet, (y & 31) << 10 | (z & 31) << 5 | x & 31);
 
-        /// <summary>Is there anything solid, or anything wet, in this room? It may say yes for something just outside of it.</summary>
+        /// <summary>
+        /// Is there anything solid, or anything wet, in this room? It may say yes for something just outside of it.
+        /// Nothing that floats or flies is anywhere near as large as four thousand chunks. Whoever asks for more has lost its way, and gets a no: every chunk of it would be looked up and kept, and the server would stand still over it.
+        /// </summary>
         public bool Any(V3 lo, V3 hi, bool wet = false)
         {
             int x0 = Floor(lo.X) >> 2, x1 = Floor(hi.X) >> 2, y0 = System.Math.Max(0, Floor(lo.Y)) >> 2, y1 = Floor(hi.Y) >> 2, z0 = Floor(lo.Z) >> 2, z1 = Floor(hi.Z) >> 2;
+            double wide = (double)(x1 >> 3) - (x0 >> 3) + 1, high = (double)(y1 >> 3) - (y0 >> 3) + 1, deep = (double)(z1 >> 3) - (z0 >> 3) + 1; if (wide > 0 && high > 0 && deep > 0 && wide * high * deep > 4096) return false;
             for (int cy = y0 >> 3; cy <= y1 >> 3; cy++) for (int cz = z0 >> 3; cz <= z1 >> 3; cz++) for (int cx = x0 >> 3; cx <= x1 >> 3; cx++)
             {
                 var s = At(cx, cy, cz); var parts = wet ? s.WetParts : s.SolidParts; if (parts == null) continue;

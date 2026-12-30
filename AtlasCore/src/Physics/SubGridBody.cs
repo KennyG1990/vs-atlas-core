@@ -238,7 +238,7 @@ namespace AtlasCore.Physics
         }
         void ApplySavedLocked(HullMap m)
         {
-            if (savedCelsius != null) { for (int i = 0; i < System.Math.Min(savedCelsius.Length, m.Bags.Count); i++) m.Bags[i].Celsius = savedCelsius[i]; savedCelsius = null; }
+            if (savedCelsius != null) { for (int i = 0; i < System.Math.Min(savedCelsius.Length, m.Bags.Count); i++) if (m.Bags[i].Volume > 0) m.Bags[i].Celsius = savedCelsius[i]; savedCelsius = null; }
             if (savedBasinWater != null) { for (int i = 0; i < System.Math.Min(savedBasinWater.Length, m.Basins.Count); i++) m.Basins[i].Water = System.Math.Clamp(savedBasinWater[i], 0, m.Basins[i].Volume); savedBasinWater = null; }
             if (savedBasinAir != null) { for (int i = 0; i < System.Math.Min(savedBasinAir.Length, m.Basins.Count); i++) m.Basins[i].Air = savedBasinAir[i]; savedBasinAir = null; }
             if (savedBasinLeaks != null)
@@ -385,6 +385,13 @@ namespace AtlasCore.Physics
         public Vec3d AccumulatedForce { get; } = new();
         public Vec3d AccumulatedTorque { get; } = new();
         public IReadOnlyDictionary<string, string> Tags => tags;
+        readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> serverTags = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlyDictionary<string, string> ServerTags => serverTags;
+        public void SetServerTag(string key, string value)
+        {
+            if (string.IsNullOrWhiteSpace(key) || world?.Side == EnumAppSide.Client) return;
+            if (value == null) serverTags.TryRemove(key, out _); else serverTags[key] = value;
+        }
         /// <summary>The leaves of trees do not hold it up: it goes through them.</summary>
         internal bool Brushes { get; private set; }
         /// <summary>Rubble / collapsing building piece: skips boat-basin hull flood-fills and settles quickly at rest.</summary>

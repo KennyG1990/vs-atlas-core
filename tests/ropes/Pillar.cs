@@ -1,0 +1,61 @@
+// What a pillar bears (no game required): run with -- pillar
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using AtlasCore.Physics;
+
+static class PillarBench
+{
+    static int bad;
+    static void Check(string what, bool good, FormattableString how) { if (!good) bad++; Console.WriteLine($"{(good ? "PASS" : "FAIL")} {what}: {FormattableString.Invariant(how)}"); }
+
+    static readonly PillarBlock Oak = new(360e3, 25e6, 755, false), Brick = new(70e3, 5e6, 2300, false), Hay = new(.04e6 / 6, .1e6, 110, false), Soil = new(13e3, .2e6, 1500, true), Light = new(70e3, 5e6, 0, false), Steel = new(1.4e6, 100e6, 7800, false), Snow = new(1e3, .05e6, 100, false);
+
+    /// <summary>Ground below zero, and pillars of a block from zero up.</summary>
+    static Func<int, int, int, PillarBlock?> World(PillarBlock of, int tall, int wideX = 1, int wideZ = 1, int from = 0) =>
+        (x, y, z) => y < 0 ? Soil : y >= from && y < tall && x >= 0 && x < wideX && z >= 0 && z < wideZ ? of : null;
+    static PillarPull At(double y, double x, double down, double z = 0, bool stay = false) => new(new V3(.5, y, .5), new V3(x, -down, z), stay);
+    static double Used(Pillar p, params PillarPull[] pulls) => p.Used(pulls, out _);
+
+    public static int All()
+    {
+        bad = 0;
+        // The case of the card: 1500 kg on a bridge of 20 blocks, two cables on one pillar of ten blocks pull 12.4 kN to the middle and press down with 9.
+        double Card(PillarBlock of) => Used(Pillar.Under(0, 9, 0, World(of, 10)), At(10, 12400, 9000));
+        Check("ten blocks of hay fold under a bridge, oak stands", Card(Hay) > 5 && Card(Oak) > .25 && Card(Oak) < .4, $"hay {Card(Hay):0.0}, brick {Card(Brick):0.00}, oak {Card(Oak):0.00} of what they bear");
+        var one = Pillar.Under(0, 9, 0, World(Light, 10)); one.Used(new[] { At(10, 5000, 0) }, out int weakest);
+        Check("the moment is pull times height, and the foot is the weakest", Math.Abs(Used(one, At(10, 5000, 0)) - 50e3 / 70e3) < .001 && weakest == 0, $"{Used(one, At(10, 5000, 0)):0.000}, by hand {50e3 / 70e3:0.000}, weakest at {weakest}");
+        double two = Used(Pillar.Under(0, 9, 0, World(Light, 10, 2)), new PillarPull(new V3(1, 10, .5), new V3(5000, 0, 0))), across = Used(Pillar.Under(0, 9, 0, World(Light, 10, 1, 2)), new PillarPull(new V3(.5, 10, 1), new V3(5000, 0, 0)));
+        Check("twice as thick along the pull bears four times as much, across it twice", Math.Abs(two * 4 / Used(one, At(10, 5000, 0)) - 1) < .001 && Math.Abs(across * 2 / Used(one, At(10, 5000, 0)) - 1) < .001, $"{two:0.000} and {across:0.000} instead of {Used(one, At(10, 5000, 0)):0.000}");
+        double slant = Used(Pillar.Under(0, 9, 0, World(Light, 10, 2, 2)), new PillarPull(new V3(1, 10, 1), new V3(3000, 0, 4000))), straight = Used(Pillar.Under(0, 9, 0, World(Light, 10, 2, 2)), new PillarPull(new V3(1, 10, 1), new V3(5000, 0, 0)));
+        Check("a slanting pull bends the corners a little harder", slant > straight && slant < straight * 1.25, $"{slant:0.000}, straight {straight:0.000}");
+        double bare = Used(Pillar.Under(0, 9, 0, World(Brick, 10)), At(10, 6000, 0)), loaded = Used(Pillar.Under(0, 9, 0, World(Brick, 10)), At(10, 6000, 60000));
+        Check("weight on top steadies a brick pillar", bare > loaded + .1, $"{bare:0.00} without, {loaded:0.00} with 6 tons on it");
+        double stayed = Used(Pillar.Under(0, 9, 0, World(Hay, 10)), At(10, 12400, 9000), At(10, -28000, 28000, 0, true)), weak = Used(Pillar.Under(0, 9, 0, World(Brick, 10)), At(10, 12400, 9000), At(10, -3000, 3000, 0, true)), wrong = Used(Pillar.Under(0, 9, 0, World(Brick, 10)), At(10, 12400, 9000), At(10, 28000, 28000, 0, true));
+        Check("a pillar of hay is crushed by what brick does not feel", Used(Pillar.Under(0, 9, 0, World(Hay, 10)), At(10, 0, 150e3)) > 1 && Used(Pillar.Under(0, 9, 0, World(Brick, 10)), At(10, 0, 150e3)) < .1, $"15 tons on hay {Used(Pillar.Under(0, 9, 0, World(Hay, 10)), At(10, 0, 150e3)):0.00}, on brick {Used(Pillar.Under(0, 9, 0, World(Brick, 10)), At(10, 0, 150e3)):0.00}");
+        Check("a stay to the ground takes the sideways pull, as far as its rope is strong and points the right way", stayed < 1 && weak > stayed && weak < Card(Brick) && Math.Abs(wrong - Card(Brick)) < 1e-9, $"hay with a stay {stayed:0.00}. Brick with a weak one {weak:0.00}, with one on the wrong side {wrong:0.00}, without {Card(Brick):0.00}");
+        double between = Used(Pillar.Under(0, 9, 0, World(Brick, 10)), At(10, 12400, 9000), At(10, -12400, 9000));
+        Check("a pillar between two bridges is pulled from both sides", between < .15, $"{between:0.00}, with one bridge {Card(Brick):0.00}");
+        Check("what ends in the air bears nothing, a post on the ground needs no pillar", double.IsInfinity(Used(Pillar.Under(0, 9, 0, World(Oak, 10, from: 3)), At(10, 1, 0))) && Used(Pillar.Under(0, -1, 0, World(Oak, 0)), At(0, 9e9, 0)) == 0, $"air under it: {Used(Pillar.Under(0, 9, 0, World(Oak, 10, from: 3)), At(10, 1, 0))}");
+        long whole = Pillar.Under(0, 9, 0, World(Oak, 10)).Mark, other = Pillar.Under(0, 9, 0, (x, y, z) => y == 4 && x == 0 && z == 0 ? Brick : World(Oak, 10)(x, y, z)).Mark;
+        Check("a changed block is noticed", whole != other && whole == Pillar.Under(0, 9, 0, World(Oak, 10)).Mark, $"{whole} and {other}");
+        // What somebody puts down beside a pillar, or what falls on it, takes nothing away from it.
+        PillarPull[] Load(double kg) => new[] { At(10, 12400 * kg / 1500, 9000 * kg / 1500) }; Func<int, int, int, PillarBlock?> And(Func<int, int, int, PillarBlock?> w, PillarBlock b, params (int X, int Y, int Z)[] at) => (x, y, z) => Array.IndexOf(at, (x, y, z)) >= 0 ? b : w(x, y, z);
+        Func<int, int, int, PillarBlock?> Legs(PillarBlock of) => (x, y, z) => y < 0 ? Soil : y < 10 && x == 0 && z is 0 or 3 || y is 5 or 9 && x == 0 && z is 1 or 2 ? of : null; string worse = "", marks = "";
+        foreach (var (what, of, kg, beside, places) in new[] { ("oak, a hay bale at the foot", Oak, 1500.0, Hay, new[] { (1, 0, 0) }), ("oak, a hay bale behind it", Oak, 1500, Hay, new[] { (-1, 0, 0) }), ("oak, a cobblestone across the pull", Oak, 3000, Brick, new[] { (0, 0, 1) }), ("steel, a cobblestone", Steel, 8000, Brick, new[] { (0, 0, 1) }) })
+        {
+            double alone = Used(Pillar.Under(0, 9, 0, World(of, 10)), Load(kg)), with = Used(Pillar.Under(0, 9, 0, And(World(of, 10), beside, places)), Load(kg)); if (with > alone * 1.001) worse += FormattableString.Invariant($" {what}: {alone:0.00} alone, {with:0.00} with it."); if (Pillar.Under(0, 9, 0, World(of, 10)).Mark != Pillar.Under(0, 9, 0, And(World(of, 10), beside, places)).Mark) marks += " " + what + ".";
+        }
+        foreach (var (what, of, kg) in new[] { ("two legs of oak, snow on their beam", Oak, 3000.0), ("two legs of steel, snow on their beam", Steel, 8000) })
+        {
+            double alone = Used(Pillar.Under(0, 9, 0, Legs(of)), Load(kg)), with = Used(Pillar.Under(0, 9, 0, And(Legs(of), Snow, (0, 6, 1), (0, 6, 2))), Load(kg)); if (with > alone * 1.001) worse += FormattableString.Invariant($" {what}: {alone:0.00} alone, {with:0.00} with it.");
+        }
+        Check("nothing weak beside a pillar makes it weaker", worse == "", $"{(worse == "" ? "six cases" : worse)}"); Check("nor does that count as a change of the pillar", marks == "", $"{(marks == "" ? "four cases" : marks)}");
+        double inside = Used(Pillar.Under(0, 9, 0, And(World(Oak, 10), Hay, (0, 4, 0))), Load(1500)); Check("a layer of hay in the middle of it still folds", inside > 1, $"{inside:0.0}");
+        int asked = 0; var rockBelow = Pillar.Under(0, 109, 0, (x, y, z) => { asked++; return y < 0 ? Soil : y < 100 || y < 110 && x == 0 && z == 0 ? Brick : null; }); Check("a tower on a great building asks for little more than itself", rockBelow.Stands && asked < 500, $"{asked} blocks for ten of tower on a hundred of building, it stands {rockBelow.Stands}");
+        int storey = 0; var house = Pillar.Under(0, 14, 0, (x, y, z) => { storey++; return y < 0 ? Soil : y == 10 ? Hay : y is > 10 and < 15 && x == 0 && z == 0 || y is >= 0 and < 10 && x == 0 && z == 0 ? Brick : null; }); Check("but a floor of a single layer is not the ground", house.Height > 10, $"{house.Height} heights are looked at");
+        var wide = World(Brick, 40, 3, 3); for (int i = 0; i < 300; i++) Used(Pillar.Under(1, 39, 1, wide), At(40, 1000, 0)); var sw = Stopwatch.StartNew(); for (int i = 0; i < 300; i++) Used(Pillar.Under(1, 39, 1, wide), At(40, 1000, 0));
+        Check("cheap enough to ask now and then", sw.Elapsed.TotalMilliseconds / 300 < .5, $"{sw.Elapsed.TotalMilliseconds / 300:0.000} ms for a tower of 40 by 3 by 3 blocks");
+        Console.WriteLine(bad == 0 ? "PILLAR_BENCH ALL PASS" : $"PILLAR_BENCH {bad} FAILED"); return bad;
+    }
+}

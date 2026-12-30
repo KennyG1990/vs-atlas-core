@@ -10,6 +10,8 @@ namespace AtlasCore.Physics
         /// <summary>One over its mass; nothing for what cannot be moved, or hangs on an axle and can only turn.</summary>
         public double Give;
         public bool Moves;
+        /// <summary>The land itself holds it. What lies on a ship or on a sled is held by that, and goes where that goes.</summary>
+        public bool Stands;
         /// <summary>One over its inertia, in the world's directions: xx yy zz xy xz yz.</summary>
         public double[] Turn = new double[6];
         public V3 V, W;                  // speed and spin
@@ -61,6 +63,28 @@ namespace AtlasCore.Physics
         /// <summary>Somebody has it in hand, or it has a pawl and never lets anything out again. Then nothing that pulls on the rope moves it: it goes at the pace of whoever turns it, or it stands.
         /// Were it loose in between, a heavy load would drag it along by fits and starts, and every tremor of a tight rope would take it one tooth further.</summary>
         public bool Fast;
+        /// <summary>What it takes to turn it with this much rope out.</summary>
+        public double Holds(double length) => Drag + Each * length;
+        public bool Stands => Fast || Stuck;
+        /// <summary>The brake stands like a rock, and nothing that the rope does moves the drum.</summary>
+        public bool Stuck;
+        /// <summary>How fast it ran out when this slice of time began.</summary>
+        public double Ran;
+        /// <summary>
+        /// What holds a drum that nobody winds takes part in the sum with the rope. It stops the drum if it can, and else it takes away as much as it has: the rope never feels more than that. Were it only
+        /// taken off afterwards, the drum would give way to every tremor of the rope and never take it back, and what swings on a tight brake would creep down.
+        /// </summary>
+        public void Grip(double length, double h)
+        {
+            if (Fast || Pull > 0) { Stuck = false; return; }
+            Ran = System.Math.Max(0, V); double stops = Holds(length) * h / Kg; Stuck = Ran <= stops; V = Stuck ? 0 : Ran - stops;
+        }
+        /// <summary>Whether so hard a tug turns a drum that stood. Then it turns at once, not only a moment later.</summary>
+        public bool Slips(double tug, double length, double h)
+        {
+            if (!Stuck || Ran + (tug - Holds(length) * h) / Kg <= 0) return false;
+            Stuck = false; V = Ran + (tug - Holds(length) * h) / Kg; return true;
+        }
     }
 
     /// <summary>A solid box, and which of its sides have something solid right behind them (west east down up north south).</summary>
@@ -90,6 +114,9 @@ namespace AtlasCore.Physics
         public const double Thick = .06, Gravity = Air.Gravity;
         /// <summary>No piece is ever this long. One that is has an end that was moved to somewhere else altogether.</summary>
         public const double Torn = 12;
+        /// <summary>No part of a rope is ever faster than this, in blocks a second. An end takes its speed from what it is tied to, and that may have gone wild.</summary>
+        public const double Fastest = 60;
+        static bool Whole(V3 a, V3 b) => (a - b).Length <= Torn;           // not so either when one of them is nowhere at all
 
         public double Length, KgPerBlock = .5, Breaks = 40000, Stretch = .08;
         /// <summary>Always tight and short, like a stay between hull and balloon: nothing in between needs working out.</summary>
@@ -114,6 +141,9 @@ namespace AtlasCore.Physics
         public bool Asleep;
         V3[] still = System.Array.Empty<V3>();
 
+        double taken;                     // how much of that came back in this step
+        double carry;                     // what the edges had made longer before the rope got another length
+        double[] was, give;               // how long the way of a piece was in the last slice, and how much of it came by a jump to another edge
         double[] push, dl, dr, rhs, mid, off, w; bool[] on; V3[] da, db, seen; int[] mask; double[] age; List<RopeWall>[] walls; bool[] wet; V3[] pressed, all; int[] bite;
         RopeHull[] hull, lean, bend; List<RopeWall>[] skin; object[] skinOf; double[] skinAge; V3[] skinAt, bendAt;      // of each piece the hull beside it, of each point the one it leans on
         public int Pieces => P.Length - 1;
@@ -128,10 +158,11 @@ namespace AtlasCore.Physics
         {
             int n = points.Length;
             P = points; V = new V3[n]; Extra = new double[n]; Load = new double[n - 1];
+            was = new double[n - 1]; System.Array.Fill(was, -1); give = new double[n - 1];
             push = new double[n - 1]; rhs = new double[n - 1]; mid = new double[n - 1]; off = new double[n - 1]; dl = new double[n - 1]; dr = new double[n - 1]; on = new bool[n - 1]; da = new V3[n - 1]; db = new V3[n - 1]; seen = new V3[(n - 1) * 2]; age = new double[n - 1];
             w = new double[n]; mask = new int[n]; walls = new List<RopeWall>[n - 1]; wet = new bool[n]; pressed = new V3[n]; all = new V3[n]; bite = new int[n];
             hull = new RopeHull[n - 1]; bend = new RopeHull[n - 1]; bendAt = new V3[n - 1]; lean = new RopeHull[n]; skin = new List<RopeWall>[n - 1]; skinOf = new object[n - 1]; skinAge = new double[n - 1]; skinAt = new V3[(n - 1) * 2];
-            Asleep = false; Rest = 0;
+            Asleep = false; Rest = 0; carry = 0;
         }
 
         /// <summary>Another length, paid out or hauled in at the end nearest to the hands. The rope keeps its shape as far as it can.</summary>
@@ -142,10 +173,10 @@ namespace AtlasCore.Physics
             int n = System.Math.Max(minPieces, PiecesFor(length, Straight, coarse));
             double old = Length; Length = length; Asleep = false; Rest = 0;
             if (n == Pieces) return;
-            var (p, v, load) = (P, V, Load);
+            var (p, v, load) = (P, V, Load); double had = carry; foreach (double g in give) had += g;
             var q = new V3[n + 1]; var u = new V3[n + 1];
             for (int i = 0; i <= n; i++) { double s = (double)i / n * (p.Length - 1); int k = System.Math.Min((int)s, p.Length - 2); q[i] = p[k] + (p[k + 1] - p[k]) * (s - k); u[i] = v[k] + (v[k + 1] - v[k]) * (s - k); }
-            Lay(q); V = u;
+            Lay(q); V = u; carry = had; System.Array.Fill(was, -2);
             for (int i = 0; i < n; i++) Load[i] = load[System.Math.Min(load.Length - 1, i * load.Length / n)];
         }
 
@@ -208,6 +239,7 @@ namespace AtlasCore.Physics
         public void Begin(Action<V3, V3, List<RopeWall>> solids, Func<V3, bool> water, double dt)
         {
             jerk = 0;
+            for (int i = 0; i < V.Length; i++) V[i] = Held(V[i]);
             if (IsReeved) return;
             if (kg.Length < P.Length) kg = new double[P.Length];
             for (int i = 0; i < P.Length; i++)
@@ -228,7 +260,7 @@ namespace AtlasCore.Physics
                 bool calm = V[i].Dot(V[i]) < .04 && V[i + 1].Dot(V[i + 1]) < .04;
                 age[i] = (calm ? 1.2 : .5) + i % 7 * .05;
                 seen[i * 2] = P[i]; seen[i * 2 + 1] = P[i + 1];
-                V3 a = P[i], b = P[i + 1]; if ((a - b).Length > Torn) continue;             // asking for every block along the way would take for ever
+                V3 a = P[i], b = P[i + 1]; if (!Whole(a, b)) continue;             // asking for every block along the way would take for ever
                 double far = room + .1 + System.Math.Max(V[i].Length, V[i + 1].Length) * dt;
                 solids(new V3(System.Math.Min(a.X, b.X) - far, System.Math.Min(a.Y, b.Y) - far, System.Math.Min(a.Z, b.Z) - far), new V3(System.Math.Max(a.X, b.X) + far, System.Math.Max(a.Y, b.Y) + far, System.Math.Max(a.Z, b.Z) + far), walls[i]);
             }
@@ -237,11 +269,13 @@ namespace AtlasCore.Physics
         /// <summary>The blocks around it have just changed: it looks again before it moves on. Else it falls through what has only now become solid.</summary>
         public void Forget() { for (int i = 0; i < Pieces; i++) age[i] = 0; }
 
+        static V3 Held(V3 v) { if (!v.Sound) return default; double fast = v.Length; return fast > Fastest ? v * (Fastest / fast) : v; }
+
         /// <summary>Which hull a piece is beside, and what of it is near.</summary>
         void Beside(int i, double dt)
         {
             const double room = .3; hull[i] = null; V3 a = P[i], b = P[i + 1]; var near = skin[i] ??= new List<RopeWall>();
-            if (Hulls.Count == 0 || (a - b).Length > Torn) { near.Clear(); skinOf[i] = null; return; }
+            if (Hulls.Count == 0 || !Whole(a, b)) { near.Clear(); skinOf[i] = null; return; }
             foreach (var h in Hulls)
             {
                 if (!ReferenceEquals(h.Key, skinOf[i]) && !h.Key.Equals(skinOf[i])) continue;
@@ -253,7 +287,7 @@ namespace AtlasCore.Physics
             foreach (var h in Hulls)
             {
                 V3 u = h.In(a), v = h.In(b); if (u.Length > h.Reach + 2 && v.Length > h.Reach + 2) continue;
-                double far = room + .1 + System.Math.Max((V[i] - h.V(a)).Length, (V[i + 1] - h.V(b)).Length) * dt;
+                double far = room + .1 + System.Math.Max(Held(V[i] - h.V(a)).Length, Held(V[i + 1] - h.V(b)).Length) * dt;
                 h.Solids(new V3(System.Math.Min(u.X, v.X) - far, System.Math.Min(u.Y, v.Y) - far, System.Math.Min(u.Z, v.Z) - far), new V3(System.Math.Max(u.X, v.X) + far, System.Math.Max(u.Y, v.Y) + far, System.Math.Max(u.Z, v.Z) + far), near);
                 if (near.Count == 0) continue;
                 (hull[i], skinOf[i], skinAge[i], skinAt[i * 2], skinAt[i * 2 + 1]) = (h, h.Key, .5 + i % 7 * .05, u, v); return;
@@ -265,12 +299,12 @@ namespace AtlasCore.Physics
         {
             if (IsReeved)
             {
-                if (Turns && (Drum.Fast = Drum.Out <= RopeDrum.Slow)) Pace(h);
+                if (Turns) { if (Drum.Fast = Drum.Out <= RopeDrum.Slow) Pace(h); Drum.Grip(Length, h); }
                 known = false;
                 rLambda = 0;
                 return;
             }
-            if (Turns && (Drum.Fast = Drum.Out <= RopeDrum.Slow)) Pace(h);
+            if (Turns) { if (Drum.Fast = Drum.Out <= RopeDrum.Slow) Pace(h); Drum.Grip(Length, h); }
             for (int i = 0; i < P.Length; i++)
             {
                 if (i == 0 && A != null || i == Pieces && B != null) continue;
@@ -305,6 +339,15 @@ namespace AtlasCore.Physics
         bool known;
 
         /// <summary>How hard every piece has to pull so that none gets longer than its load allows. All pieces at once: what one does, the next one feels.</summary>
+        /// <summary>What a piece passes on from one side of the rope to the other: the smaller pull of the two. One that is stuck pulls hard at its own side only.</summary>
+        double Through(int i)
+        {
+            double a = -1, b = -1;
+            for (int k = i - 1; k >= 0 && a < 0; k--) if (give[k] <= 0) a = Load[k];
+            for (int k = i + 1; k < Pieces && b < 0; k++) if (give[k] <= 0) b = Load[k];
+            return System.Math.Min(.5 * Breaks, a < 0 ? System.Math.Max(0, b) : b < 0 ? a : System.Math.Min(a, b));
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Pull(double h, double t)
         {
@@ -313,35 +356,52 @@ namespace AtlasCore.Physics
             if (!known)
             {
                 // First time in this slice: where everything is, and what it touches.
-                known = true;
-                if (A != null) { P[0] = A.At(t); V[0] = A.V; }
-                if (B != null) { P[n] = B.At(t); V[n] = B.V; }
+                known = true; double hopA = 0, hopB = 0;
+                // Between two steps something else can have put an end back: a load that is pulled against a ceiling stands where it stood.
+                if (A != null) { var at = A.At(t); hopA = (at - P[0]).Length; P[0] = at; V[0] = A.V; }
+                if (B != null) { var at = B.At(t); hopB = (at - P[n]).Length; P[n] = at; V[n] = B.V; }
                 for (int i = 0; i < n; i++)
                 {
                     var d = P[i + 1] - P[i]; double len = d.Length;
                     da[i] = db[i] = len > 1e-9 ? d * (1 / len) : new V3(0, -1, 0);
+                    double can = double.MaxValue; V3 rim = default; bool round = false; bool tiedA = i == 0 && A != null, tiedB = i == n - 1 && B != null;
                     V3 one = P[i], two = P[i + 1]; if (walls[i] is { Count: > 0 }) { if (i == 0 && A != null) one = Clear(one, two, walls[i]); if (i == n - 1 && B != null) two = Clear(two, one, walls[i]); }
-                    if (walls[i] is { Count: > 0 } && Edge(one, two, walls[i], out var edge, out var leaves))
+                    if (walls[i] is { Count: > 0 } && Way(ref one, ref two, walls[i], out var edge, out var leaves))
                     {
                         // Round an edge it runs as over a pulley: each side pulls towards the edge.
                         V3 d1 = edge - one, d2 = two - leaves; double l1 = d1.Length, l2 = d2.Length;
-                        if (l1 > .01 && l2 > .01) { len = l1 + (leaves - edge).Length + l2; da[i] = d1 * (1 / l1); db[i] = d2 * (1 / l2); }
+                        if (l1 > .01 && l2 > .01) { len = l1 + (leaves - edge).Length + l2; da[i] = d1 * (1 / l1); db[i] = d2 * (1 / l2); round = true; if (tiedA && A.On == null) can = l2; if (tiedB && B.On == null) can = System.Math.Min(can, l1); }
                     }
                     bend[i] = null;
                     if (hull[i] is { } ship)
                     {
                         V3 p = ship.In(P[i]), q = ship.In(P[i + 1]); if (i == 0 && A != null) p = Clear(p, q, skin[i]); if (i == n - 1 && B != null) q = Clear(q, p, skin[i]);
-                        if (Edge(p, q, skin[i], out var rail, out var off))
+                        if (Way(ref p, ref q, skin[i], out var rail, out var off))
                         {
                             // The same round the edge of a ship, only that the ship gives way: it feels what the rope presses on it.
                             V3 d1 = rail - p, d2 = q - off; double l1 = d1.Length, l2 = d2.Length;
-                            if (l1 > .01 && l2 > .01) { len = l1 + (off - rail).Length + l2; da[i] = ship.Back(d1 * (1 / l1)); db[i] = ship.Back(d2 * (1 / l2)); (bend[i], bendAt[i]) = (ship, ship.Out((rail + off) * .5)); }
+                            if (l1 > .01 && l2 > .01) { len = l1 + (off - rail).Length + l2; da[i] = ship.Back(d1 * (1 / l1)); db[i] = ship.Back(d2 * (1 / l2)); (bend[i], bendAt[i]) = (ship, ship.Out((rail + off) * .5)); round = true; rim = ship.V(bendAt[i]); if (tiedA && A.On == ship.On) can = l2; if (tiedB && B.On == ship.On) can = System.Math.Min(can, l1); }
                         }
                     }
-                    double c = len - l0;
+                    // From a knot to the edge of the thing it is tied to nothing gets shorter, however hard it is pulled. Only what is beyond the edge does.
+                    // And when the shortest way changes over to another edge, it gets longer without anybody having moved. A rope slides there bit by bit, so that is no stretch. It is taken up until the piece pulls a tenth of what it bears harder than what goes through the whole rope there.
+                    bool own = bend[i] is { } mine && Follows(mine.On); double over0 = own && round ? System.Math.Max(0, System.Math.Min(len - (P[i + 1] - P[i]).Length, len - l0 * (1 + .5 * Stretch))) : 0;
+                    if (was[i] >= 0)
+                    {
+                        double went = ((V[i] - rim).Length + (V[i + 1] - rim).Length) * h + .002 + (i == 0 ? hopA : 0) + (i == n - 1 ? hopB : 0), jump = len - was[i];
+                        double full = own || give[i] > 0 ? l0 * (1 + Stretch * (.1 + Through(i) / Breaks)) : 0;
+                        if (jump > went && own) give[i] += System.Math.Min(jump - went, System.Math.Max(0, len - give[i] - full)); else if (jump < -went) give[i] = System.Math.Max(0, give[i] + jump + went);
+                        double free = give[i] > 0 ? full - (len - give[i]) : 0; if (free > 0) { double back = System.Math.Min(give[i], System.Math.Min(.2 * h, free)); give[i] -= back; taken += back; }
+                    }
+                    // Just tied, or just loaded: what the edge makes longer than the rope can stretch was never there.
+                    else if (was[i] == -1) give[i] = over0;
+                    // Wound in or let out it has other pieces. They share what there was, and nothing is added to it: a winch would let its load down with every piece.
+                    else { give[i] = System.Math.Min(carry, over0); carry -= give[i]; }
+                    was[i] = len; double c = System.Math.Min(len - give[i] - l0, can);
                     dl[i] = c > 0 ? stiff * c / (stiff * h + damp) : c / h;
                     push[i] = System.Math.Max(0, push[i]);
                 }
+                carry = 0;
                 if (Turns) V[n] = EndV;
                 for (int i = 0; i <= n; i++) { mask[i] = Touching(i); Bite(i, h); if (mask[i] != 0) Lean(i); }
                 // Begin with what was needed a moment ago.
@@ -356,7 +416,7 @@ namespace AtlasCore.Physics
             {
                 rhs[i] = db[i].Dot(V[i + 1]) - da[i].Dot(V[i]) + dl[i] - soft * push[i];
                 if (bend[i] is { } over) rhs[i] -= (db[i] - da[i]).Dot(over.V(bendAt[i]));
-                dr[i] = GiveOf(i, da[i], da[i]) + GiveOf(i + 1, db[i], db[i]) + soft;
+                dr[i] = (bend[i] is { } bent ? GiveRound(i, bent) : GiveOf(i, da[i], da[i]) + GiveOf(i + 1, db[i], db[i])) + soft;
                 off[i] = i + 1 < n ? -GiveOf(i + 1, db[i], da[i + 1]) : 0;
                 on[i] = true;
             }
@@ -391,6 +451,8 @@ namespace AtlasCore.Physics
                 push[i] += more;
                 Haul(i, more);
             }
+            // Harder than the brake: the drum runs, and the rope feels no more than that.
+            if (Turns && Drum.Slips(push[n - 1], Length, h)) { V[n] = EndV; Pull(h, t); }
         }
         double[] slack = System.Array.Empty<double>();
         void Take(int i, double v) { if (slack.Length < Pieces) slack = new double[Pieces]; slack[i] = v; }
@@ -410,10 +472,19 @@ namespace AtlasCore.Physics
         /// <summary>What holds the drum, and who winds. The rope has pulled already as hard as a moment ago: what is left is what it runs with.</summary>
         void Turn(double h)
         {
-            var d = Drum; if (d.Fast) return; double rub = (d.Drag + d.Each * Length) * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
-            if (d.Pull > 0) d.V = System.Math.Max(d.V - d.Pull * h / d.Kg, System.Math.Min(d.V, -System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1]))));
+            var d = Drum; if (d.Fast) return; if (d.Pull <= 0) { d.V = System.Math.Min(d.V, d.Out); return; } double rub = d.Holds(Length) * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
+            d.V = System.Math.Max(d.V - d.Pull * h / d.Kg, System.Math.Min(d.V, -System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1]))));
             d.V = System.Math.Min(d.V, d.Out);
         }
+
+        /// <summary>
+        /// Does this edge come along when the rope pulls? It does if the rope is tied to the very thing that has the edge, and that gives way more easily than what holds the other end. Then no pull makes the way round it any shorter.
+        /// So with a crate that is lashed to the ground, to the sled it lies on or to a ship. Not with a winch on a cart that stands on the ground and lifts more than the cart weighs: there the load comes up, and the cart stays. If the ground holds both or neither, the lighter one comes along.
+        /// Every other edge stays behind: over a quay, or over the rail of a ship with a lighter load outside, a rope is exactly as long as it is.
+        /// </summary>
+        bool Follows(RopeWeight edge) => edge is { Moves: true, Give: > 0 } && (A?.On == edge && B != null && Stands(B.On, edge) || B?.On == edge && A != null && Stands(A.On, edge));
+
+        static bool Stands(RopeWeight o, RopeWeight edge) => o == edge || o is not { Moves: true, Give: > 0 } || (o.Stands == edge.Stands ? o.Give <= edge.Give : o.Stands);
 
         /// <summary>A piece pulls its two ends towards each other, and presses on the edge that it runs over.</summary>
         void Haul(int i, double p) { Kick(i, da[i] * p); Kick(i + 1, db[i] * -p); bend[i]?.Push((db[i] - da[i]) * p, bendAt[i]); }
@@ -421,15 +492,24 @@ namespace AtlasCore.Physics
         double GiveOf(int i, V3 a, V3 b)
         {
             if (i == 0 && A != null) return A.Give(a);
-            if (i == Pieces && B != null) return B.Give(a) + (Turns && !Drum.Fast ? 1 / Drum.Kg : 0);
+            if (i == Pieces && B != null) return B.Give(a) + (Turns && !Drum.Stands ? 1 / Drum.Kg : 0);
             int m = mask[i]; if (lean[i] is { } h) (a, b) = (h.Into(a), h.Into(b));
             return w[i] * (((m & 3) == 0 ? a.X * b.X : 0) + ((m & 12) == 0 ? a.Y * b.Y : 0) + ((m & 48) == 0 ? a.Z * b.Z : 0));
+        }
+
+        /// <summary>The same for a piece that goes round the edge of a ship. The ship gives way at the edge too, and an end that is tied to it moves with it. Left out, a light load is pulled more than twice as hard as it should be, and more every time.</summary>
+        double GiveRound(int i, RopeHull over)
+        {
+            V3 one = da[i], two = db[i], line = two - one, turn = (bendAt[i] - over.Middle - over.On.Went).Cross(line); double give = 0;
+            if (i == 0 && A != null && A.On == over.On) { line += one; turn += A.Arm.Cross(one); } else give += GiveOf(i, one, one);
+            if (i == Pieces - 1 && B != null && B.On == over.On) { line -= two; turn -= B.Arm.Cross(two); if (Turns && !Drum.Stands) give += 1 / Drum.Kg; } else give += GiveOf(i + 1, two, two);
+            return over.On.Moves ? give + over.On.Give * line.Dot(line) + over.On.Spun(turn).Dot(turn) : give;
         }
 
         void Kick(int i, V3 p)
         {
             if (i == 0 && A != null) { A.Push(p); V[0] = A.V; return; }
-            if (i == Pieces && B != null) { B.Push(p); if (Turns && !Drum.Fast) Drum.V -= p.Dot(db[Pieces - 1]) / Drum.Kg; V[i] = EndV; return; }
+            if (i == Pieces && B != null) { B.Push(p); if (Turns && !Drum.Stands) Drum.V -= p.Dot(db[Pieces - 1]) / Drum.Kg; V[i] = EndV; return; }
             int m = mask[i];
             if (lean[i] is { } h)
             {
@@ -572,6 +652,15 @@ namespace AtlasCore.Physics
             return true;
         }
 
+        /// <summary>The way round what is between two points, also when one of them is pressed a little into it or wedged under it. Else it would run straight through for a moment, and each change gives a kick.</summary>
+        static bool Way(ref V3 p, ref V3 q, List<RopeWall> near, out V3 edge, out V3 last)
+        {
+            if (Edge(p, q, near, out edge, out last)) return true;
+            if (near.Count == 0 || !Barred(p, q, near)) return false;
+            V3 a = Clear(p, q, near), b = Clear(q, a, near); if (!Edge(a, b, near, out edge, out last)) return false;
+            (p, q) = (a, b); return true;
+        }
+
         /// <summary>
         /// A knot sits right on the wood. The rope leaves it as from the surface, and on an edge or a corner, where there are two or three surfaces, by the one that makes its way shortest.
         /// Always the shortest: if it were now this side and now that, every change would give a kick to what hangs on it.
@@ -593,6 +682,14 @@ namespace AtlasCore.Physics
                 }
             }
             return best;
+        }
+
+        /// <summary>The edge between two points of a rope, for whoever draws it. The same one that it is reckoned with, also where a point lies a little too deep because it is on its way to the next.</summary>
+        internal static bool Round(V3 p, V3 q, List<RopeWall> near, out RopeWay.Bend bend)
+        {
+            bend = default; if (near.Count == 0) return false; p = Clear(p, q, near); q = Clear(q, p, near);
+            if (!Edge(p, q, near, out var edge, out var last) || (edge - p).Length < .01 || (q - last).Length < .01) return false;
+            bend = new RopeWay.Bend(edge, last); return true;
         }
 
         /// <summary>Something solid stands in the straight line between two points, or one of them is in it.</summary>
@@ -831,7 +928,7 @@ namespace AtlasCore.Physics
             if (Turns) cDot -= Drum.V;
 
             double wEff = soft;
-            if (Turns && !Drum.Fast) wEff += 1.0 / Drum.Kg;
+            if (Turns && !Drum.Stands) wEff += 1.0 / Drum.Kg;
             for (int bi = 0; bi < rBodyCount; bi++)
             {
                 var ow = rW[bi];
@@ -841,7 +938,6 @@ namespace AtlasCore.Physics
             if (wEff <= 1e-12) return;
 
             double dlNow = System.Math.Max(-rLambda, (cDot + bias - soft * rLambda) / wEff);
-            if (dlNow == 0) return;
             rLambda += dlNow;
             for (int bi = 0; bi < rBodyCount; bi++)
             {
@@ -849,7 +945,8 @@ namespace AtlasCore.Physics
                 ow.V -= rJf[bi] * (dlNow * ow.Give);
                 ow.W -= ow.Spun(rJtf[bi] * dlNow);
             }
-            if (Turns && !Drum.Fast) Drum.V += dlNow / Drum.Kg;
+            if (Turns && !Drum.Stands) Drum.V += dlNow / Drum.Kg;
+            if (Turns && Drum.Slips(rLambda, Length, h)) PullReeved(h, t);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -862,7 +959,7 @@ namespace AtlasCore.Physics
                 if (Turns)
                 {
                     if (!Drum.Fast) Turn(h);
-                    var d = Drum; d.V = System.Math.Min(d.V, d.Out); double now = Length + d.V * h;
+                    var d = Drum; if (d.Pull <= 0 && !d.Fast) d.V = System.Math.Max(0, d.V); d.V = System.Math.Min(d.V, d.Out); double now = Length + d.V * h;
                     if (now > d.Most) { now = System.Math.Max(Length, d.Most); d.V = System.Math.Min(0, d.V); } else if (now < d.Least) { now = System.Math.Min(Length, d.Least); d.V = System.Math.Max(0, d.V); }
                     Length = now;
                 }
@@ -907,8 +1004,8 @@ namespace AtlasCore.Physics
             for (int i = 0; i < n; i++) jerk = System.Math.Max(jerk, push[i] / h);
             if (Turns)
             {
-                // What runs off the drum makes the rope longer. At its end the drum stops dead, and the rope feels it.
-                var d = Drum; d.V = System.Math.Min(d.V, d.Out); double now = Length + d.V * h;
+                // What runs off the drum makes the rope longer. At its end the drum stops dead, and the rope feels it. A brake winds nothing in.
+                var d = Drum; if (d.Pull <= 0 && !d.Fast) d.V = System.Math.Max(0, d.V); d.V = System.Math.Min(d.V, d.Out); double now = Length + d.V * h;
                 if (now > d.Most) { now = System.Math.Max(Length, d.Most); d.V = System.Math.Min(0, d.V); } else if (now < d.Least) { now = System.Math.Min(Length, d.Least); d.V = System.Math.Max(0, d.V); }
                 Length = now;
             }
@@ -917,7 +1014,7 @@ namespace AtlasCore.Physics
                 if (i == 0 && A != null) { P[0] = A.At(t + h); continue; }
                 if (i == n && B != null) { P[n] = B.At(t + h); continue; }
                 if (mask[i] != 0) { Lean(i); Rub(i, 0); Slip(i); }
-                var v = V[i]; double fast = v.Length; if (fast > 60) { v *= 60 / fast; V[i] = v; }
+                var v = V[i] = Held(V[i]);
                 var q = P[i] + v * h;
                 Keep(walls[System.Math.Min(i, n - 1)], ref q, ref v);
                 int k = i < n && hull[i] != null ? i : i - 1;
@@ -956,12 +1053,13 @@ namespace AtlasCore.Physics
             for (int i = 0; i < Pieces; i++) if (Load[i] > Tension) { Tension = Load[i]; Tightest = i; }
             for (int i = 0; i <= Pieces; i++)
             {
-                if (!P[i].Sound || !V[i].Sound) { P[i] = A?.From ?? B?.From ?? (i > 0 ? P[i - 1] : new V3()); V[i] = new V3(); System.Array.Clear(push); System.Array.Clear(Load); }
-                fast = System.Math.Max(fast, V[i].Length); Extra[i] = 0;
+                if (!P[i].Sound || !V[i].Sound) { P[i] = A?.From ?? B?.From ?? (i > 0 ? P[i - 1] : new V3()); V[i] = new V3(); System.Array.Clear(push); System.Array.Clear(Load); System.Array.Clear(give); System.Array.Fill(was, -2); carry = 0; }
+                V[i] = Held(V[i]); fast = System.Math.Max(fast, V[i].Length); Extra[i] = 0;
             }
             // At rest is what has not got anywhere for a while. Small tremors do not count. Never sleep while a drum is actively turning or winding.
             bool drumActive = Turns && (System.Math.Abs(Drum.V) > .01 || Drum.Pull > 0);
-            bool moved = fast > .5 || still.Length != P.Length || drumActive;
+            // And as long as it takes up what an edge had made too long, it is not done either.
+            bool moved = fast > .5 || still.Length != P.Length || drumActive || taken > .02 * dt; taken = 0;
             for (int i = 0; i <= Pieces && !moved; i++) moved = (P[i] - still[i]).Length > .06;
             if (moved)
             {

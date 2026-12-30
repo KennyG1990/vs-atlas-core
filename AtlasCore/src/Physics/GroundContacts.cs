@@ -189,44 +189,50 @@ namespace AtlasCore.Physics
                 int rimStep = body.Simple && map.Rim.Length > 32 ? System.Math.Max(1, map.Rim.Length / 32) : 1;
                 for (int i = chunk.Rim; i < chunk.RimEnd; i += rimStep)
                 {
-                    var f = map.Rim[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r; var v = lin + ang.Cross(r);
-                    var q = p + v * dt;                                                   // where this corner would be a step from now
-                    int bx = (int)System.Math.Floor(q.X), by1 = (int)System.Math.Floor(q.Y), bz = (int)System.Math.Floor(q.Z);
-                    if (ground && land.Solid(bx, by1, bz))
+                    var f = map.Rim[i]; Side(f, turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z), ground, by, false);
+                }
+            }
+            // A corner that runs into the side of something, or of what has fallen over also into its top. What hangs has no feet of its own on another body, so there it stands with its corners.
+            void Side((int X, int Y, int Z) f, V3 r, bool ground, List<SubGridBody> by, bool hangs)
+            {
+                var p = at + r; var v = lin + ang.Cross(r);
+                var q = p + v * dt;                                                   // where this corner would be a step from now
+                int bx = (int)System.Math.Floor(q.X), by1 = (int)System.Math.Floor(q.Y), bz = (int)System.Math.Floor(q.Z);
+                if (ground && land.Solid(bx, by1, bz))
+                {
+                    bp.Set(bx, by1, bz);
+                    var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
+                    if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                     {
-                        bp.Set(bx, by1, bz);
-                        var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                        if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
+                        if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d))
                         {
-                            if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over, out var n, out double d))
-                            {
-                                double rimMu = 1.0; byte rimKind = SurfGround;
-                                if (n.Y > .5) ClassifySurface(b, ba, snowProbe, bx, by1, bz, out rimMu, out rimKind);
-                                (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt, SurfaceId = b.Id, SurfaceKind = rimKind, SurfaceMu = rimMu });
-                                double approach = -v.Dot(n);
-                                if (approach >= 0.5) RecordLand(p, f, n, approach, b.BlockMaterial);
-                            }
+                            double rimMu = 1.0; byte rimKind = SurfGround;
+                            if (n.Y > .5) ClassifySurface(b, ba, snowProbe, bx, by1, bz, out rimMu, out rimKind);
+                            (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt, SurfaceId = b.Id, SurfaceKind = rimKind, SurfaceMu = rimMu });
+                            double approach = -v.Dot(n);
+                            if (approach >= 0.5) RecordLand(p, f, n, approach, b.BlockMaterial);
                         }
                     }
-                    if (by == null) continue;
-                    foreach (var o in by)
-                    {
-                        var ro = p - Rope.Of(o.Position); var off = ro + v * dt; if (off.Dot(off) > (o.BoundingRadius + 1) * (o.BoundingRadius + 1)) continue;
-                        var rel = v - Rope.Of(o.LinearVelocity) - Rope.Of(o.AngularVelocity).Cross(ro);
-                        var l = o.Turn.In(ro + rel * dt) + Rope.Of(o.LocalCenterOfMass);
-                        int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z);
-                        if (!o.Map.HasHard(cx, cy, cz)) continue;
-                        var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
-                        if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz), over || o.Turn.Out(0, 1, 0).Y < .85, out var n, out double d)) continue;
-                        n = o.Turn.Out(n);
-                        MovingContact(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o }, cx, cy, cz);
-                    }
+                }
+                if (by == null) return;
+                foreach (var o in by)
+                {
+                    var ro = p - Rope.Of(o.Position); var off = ro + v * dt; if (off.Dot(off) > (o.BoundingRadius + 1) * (o.BoundingRadius + 1)) continue;
+                    var rel = v - Rope.Of(o.LinearVelocity) - Rope.Of(o.AngularVelocity).Cross(ro);
+                    var l = o.Turn.In(ro + rel * dt) + Rope.Of(o.LocalCenterOfMass);
+                    int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z);
+                    if (!o.Map.HasHard(cx, cy, cz)) continue;
+                    var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
+                    if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz), hangs || over || o.Turn.Out(0, 1, 0).Y < .85, out var n, out double d)) continue;
+                    n = o.Turn.Out(n);
+                    MovingContact(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o }, cx, cy, cz);
                 }
             }
             for (int i = 0; i < map.Hung.Length; i++)
             {
+                var r = turn.Out(map.Hung[i] - com); var mid = (map.Hung[i & ~7] + map.Hung[i | 7]) * .5; Side(((int)System.Math.Floor(mid.X), (int)System.Math.Floor(mid.Y), (int)System.Math.Floor(mid.Z)), r, true, near, true);
                 if (!over && (i & 7) > 3) continue;
-                var r = turn.Out(map.Hung[i] - com); var p = at + r; int wx = (int)System.Math.Floor(p.X), wz = (int)System.Math.Floor(p.Z), y0 = (int)System.Math.Floor(p.Y - .02), onY = 0; double top = double.NegativeInfinity; Block on = null;
+                var p = at + r; int wx = (int)System.Math.Floor(p.X), wz = (int)System.Math.Floor(p.Z), y0 = (int)System.Math.Floor(p.Y - .02), onY = 0; double top = double.NegativeInfinity; Block on = null;
                 for (int y = y0; y <= y0 + 1 && land.Solid(wx, y, wz); y++)
                 {
                     bp.Set(wx, y, wz); var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid); double was = top; if (b == null || b.Id == 0 || b.IsLiquid() || brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) break;

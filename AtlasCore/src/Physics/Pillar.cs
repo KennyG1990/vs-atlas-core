@@ -1,0 +1,110 @@
+using System;
+using System.Collections.Generic;
+
+namespace AtlasCore.Physics
+{
+    /// <summary>One block of a pillar: the bending moment its joint bears, the pressure in newtons on a square metre, what it weighs, and whether it is the ground.</summary>
+    internal readonly record struct PillarBlock(double Joint, double Press, double Kg, bool Ground);
+
+    /// <summary>A pull somewhere on a pillar, in newtons, with where it takes hold. A stay only holds against others: up to as much, and only the way it points.</summary>
+    internal readonly record struct PillarPull(V3 At, V3 Force, bool Stay = false);
+
+    /// <summary>
+    /// What stands under a block, down to the ground, and what it bears. A pillar is a beam that is held at its foot: the pull at its top, times the height, bends every joint on the way down, and the
+    /// weight on it presses the joints together. A foot twice as wide bears four times the moment. A stay to the ground takes the sideways pull away, then only the weight is left.
+    /// </summary>
+    internal sealed class Pillar
+    {
+        /// <summary>How far a pillar may spread from the block at its top, and how deep it is followed down.</summary>
+        internal const int Wide = 4, Deep = 96;
+        /// <summary>Solid as far as a pillar may spread, so many heights in a row: that is a hill or a great building, and no pillar any more. A floor is thinner.</summary>
+        const int Massive = 3;
+
+        readonly struct Cell { public readonly int X, Z; public readonly PillarBlock B; public Cell(int x, int z, PillarBlock b) => (X, Z, B) = (x, z, b); }
+        readonly List<(int Y, List<Cell> Cells)> levels = new();
+        readonly HashSet<(int, int, int)> all = new();
+        public int TopX { get; private set; } public int TopY { get; private set; } public int TopZ { get; private set; }
+        /// <summary>It reaches the ground. One that ends in the air bears nothing.</summary>
+        public bool Stands { get; private set; }
+        public int Height => levels.Count;
+        public bool Has(int x, int y, int z) => all.Contains((x, y, z));
+        /// <summary>Changes when a block of it does that bears something. What lies beside it does not count.</summary>
+        public long Mark { get; private set; }
+
+        /// <param name="block">What is at a place. Nothing, if nothing solid is there.</param>
+        public static Pillar Under(int x, int y, int z, Func<int, int, int, PillarBlock?> block)
+        {
+            var p = new Pillar { TopX = x, TopY = y, TopZ = z }; if (block(x, y, z) is not { } top) return p;
+            if (top.Ground) { p.Stands = true; return p; }
+            var seeds = new List<(int X, int Z)> { (x, z) }; long mark = 17; int massive = 0;
+            for (int h = y; h > y - Deep && seeds.Count > 0; h--)
+            {
+                var cells = new List<Cell>(); var seen = new HashSet<(int, int)>(); var queue = new Queue<(int X, int Z)>(); bool ground = false;
+                foreach (var s in seeds) if (seen.Add(s)) queue.Enqueue(s);
+                int first = queue.Count;
+                while (queue.Count > 0)
+                {
+                    var (cx, cz) = queue.Dequeue(); bool seed = first-- > 0;
+                    if (block(cx, h, cz) is not { } b) continue;
+                    if (b.Ground) { ground |= seed; continue; }
+                    cells.Add(new Cell(cx, cz, b)); p.all.Add((cx, h, cz));
+                    foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) }) { int nx = cx + dx, nz = cz + dz; if (System.Math.Abs(nx - x) <= Wide && System.Math.Abs(nz - z) <= Wide && seen.Add((nx, nz))) queue.Enqueue((nx, nz)); }
+                }
+                if (ground) { p.Stands = true; break; }
+                if (cells.Count == 0) break;
+                p.levels.Add((h, cells)); seeds.Clear(); double least = Least(cells); foreach (var c in cells) { seeds.Add((c.X, c.Z)); if (c.B.Joint >= least) mark = unchecked(mark + (((c.X * 1000003L + c.Z) * 1000003 + h) * 1000003 + (long)c.B.Joint) * 6364136223846793005L); }
+                massive = cells.Count == (2 * Wide + 1) * (2 * Wide + 1) ? massive + 1 : 0; if (massive >= Massive) { p.Stands = true; break; }
+            }
+            p.Mark = mark; return p;
+        }
+
+        /// <summary>From here on a block of this height counts as part of the pillar: half as strong as the strongest there. The rest lies or stands beside it.</summary>
+        static double Least(List<Cell> cells) { double most = 0; foreach (var c in cells) most = System.Math.Max(most, c.B.Joint); return most / 2; }
+
+        /// <summary>How much of its strength these pulls use: at 1 it gives way. With where: the height of the weakest joint, the one under the blocks of that height.</summary>
+        public double Used(IReadOnlyList<PillarPull> pulls, out int weakest)
+        {
+            weakest = TopY; if (Height == 0) return Stands ? 0 : double.PositiveInfinity; if (!Stands) { weakest = levels[^1].Y; return double.PositiveInfinity; }
+            var held = Stayed(pulls); double worst = 0, weight = 0;
+            foreach (var (y, cells) in levels)
+            {
+                foreach (var c in cells) weight += c.B.Kg * 9.81;
+                // Snow on a beam or a bale beside the foot moves the middle and breaks early, and still the pillar stands: what breaks off was not needed. So it is reckoned with and without what is weak, and the better one counts.
+                double least = Least(cells), used = Bent(y, cells, 0); if (used > 0 && cells.Exists(c => c.B.Joint < least)) used = System.Math.Min(used, Bent(y, cells, least));
+                if (used > worst) (worst, weakest) = (used, y);
+            }
+            return worst;
+
+            double Bent(int y, List<Cell> cells, double least)
+            {
+                double area = 0, mx = 0, mz = 0; foreach (var c in cells) if (c.B.Joint >= least) { area++; mx += c.X + .5; mz += c.Z + .5; } mx /= area; mz /= area;
+                // Everything over this joint: the sideways pull times its height over it, and a pull down beside the middle.
+                double bendX = 0, bendZ = 0, down = weight;
+                foreach (var f in held) { double up = f.At.Y - y; if (up < 0) continue; bendX += f.Force.X * up - f.Force.Y * (f.At.X - mx); bendZ += f.Force.Z * up - f.Force.Y * (f.At.Z - mz); down -= f.Force.Y; }
+                double bend = System.Math.Sqrt(bendX * bendX + bendZ * bendZ), ux = bend > 1e-9 ? bendX / bend : 1, uz = bend > 1e-9 ? bendZ / bend : 0, stiff = 0;
+                foreach (var c in cells) if (c.B.Joint >= least) { double d = (c.X + .5 - mx) * ux + (c.Z + .5 - mz) * uz; stiff += 1.0 / 12 + d * d; }
+                double press = System.Math.Max(0, down) / area; double used = 0;
+                foreach (var c in cells)
+                {
+                    if (c.B.Joint < least) continue; double d = System.Math.Abs((c.X + .5 - mx) * ux + (c.Z + .5 - mz) * uz) + .5, bent = bend * d / stiff, bears = c.B.Joint * 6;                 // newtons on a square metre
+                    used = System.Math.Max(used, System.Math.Max((bent - press) / System.Math.Max(1, bears), (bent + press) / System.Math.Max(1, c.B.Press)));
+                }
+                return used;
+            }
+        }
+
+        /// <summary>Each stay takes as much of the sideways pull as it can and as is there. It is far stiffer than the pillar, so it takes that first. What it pulls down with rests on the pillar.</summary>
+        static List<PillarPull> Stayed(IReadOnlyList<PillarPull> pulls)
+        {
+            var held = new List<PillarPull>(); foreach (var p in pulls) if (!p.Stay) held.Add(p);
+            foreach (var s in pulls)
+            {
+                if (!s.Stay) continue; double strong = s.Force.Length; if (strong < 1) continue;
+                var way = s.Force * (1 / strong); double flat = System.Math.Sqrt(way.X * way.X + way.Z * way.Z), against = 0; if (flat < .1) continue;
+                foreach (var h in held) against -= (h.Force.X * way.X + h.Force.Z * way.Z) / flat;
+                if (against > 0) held.Add(new PillarPull(s.At, way * System.Math.Min(against / flat, strong)));
+            }
+            return held;
+        }
+    }
+}
