@@ -61,6 +61,12 @@ namespace AtlasCore.Physics
         /// <summary>Somebody has it in hand, or it has a pawl and never lets anything out again. Then nothing that pulls on the rope moves it: it goes at the pace of whoever turns it, or it stands.
         /// Were it loose in between, a heavy load would drag it along by fits and starts, and every tremor of a tight rope would take it one tooth further.</summary>
         public bool Fast;
+        /// <summary>What it takes to turn it with this much rope out.</summary>
+        public double Holds(double length) => Drag + Each * length;
+        /// <summary>Up to this share of what it holds the brake stands like a rock, and nothing that the rope does moves the drum. Above it, it may slip at any moment.</summary>
+        public const double Sure = .8;
+        public bool Stands => Fast || Stuck;
+        public bool Stuck;
     }
 
     /// <summary>A solid box, and which of its sides have something solid right behind them (west east down up north south).</summary>
@@ -391,6 +397,8 @@ namespace AtlasCore.Physics
                 push[i] += more;
                 Haul(i, more);
             }
+            // A jerk harder than the brake: it slips at once, not only a moment later, or the rope would feel all of it.
+            if (Turns && Drum.Stuck && push[n - 1] > Drum.Holds(Length) * h) { Drum.Stuck = false; Drum.V = (push[n - 1] - Drum.Holds(Length) * h) / Drum.Kg; V[n] = EndV; Pull(h, t); }
         }
         double[] slack = System.Array.Empty<double>();
         void Take(int i, double v) { if (slack.Length < Pieces) slack = new double[Pieces]; slack[i] = v; }
@@ -410,9 +418,12 @@ namespace AtlasCore.Physics
         /// <summary>What holds the drum, and who winds. The rope has pulled already as hard as a moment ago: what is left is what it runs with.</summary>
         void Turn(double h)
         {
-            var d = Drum; if (d.Fast) return; double rub = (d.Drag + d.Each * Length) * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
+            var d = Drum; if (d.Fast) return; double rub = d.Holds(Length) * h / d.Kg; d.V = System.Math.Abs(d.V) <= rub ? 0 : d.V - System.Math.Sign(d.V) * rub;
             if (d.Pull > 0) d.V = System.Math.Max(d.V - d.Pull * h / d.Kg, System.Math.Min(d.V, -System.Math.Min(d.Speed, d.Power / System.Math.Max(1, Load[Pieces - 1]))));
             d.V = System.Math.Min(d.V, d.Out);
+            // A brake that holds does not give way to every tremor of the rope. Were it only stopped afterwards, it would take a little rope in whenever the pull drops and let it out when it rises, and a rope that
+            // slides over an edge would swing itself up on that.
+            d.Stuck = d.Pull <= 0 && System.Math.Abs(d.V) < .5 && System.Math.Max(Load[Pieces - 1], push[Pieces - 1] / h) < d.Holds(Length) * RopeDrum.Sure; if (d.Stuck) d.V = 0;
         }
 
         /// <summary>A piece pulls its two ends towards each other, and presses on the edge that it runs over.</summary>
@@ -421,7 +432,7 @@ namespace AtlasCore.Physics
         double GiveOf(int i, V3 a, V3 b)
         {
             if (i == 0 && A != null) return A.Give(a);
-            if (i == Pieces && B != null) return B.Give(a) + (Turns && !Drum.Fast ? 1 / Drum.Kg : 0);
+            if (i == Pieces && B != null) return B.Give(a) + (Turns && !Drum.Stands ? 1 / Drum.Kg : 0);
             int m = mask[i]; if (lean[i] is { } h) (a, b) = (h.Into(a), h.Into(b));
             return w[i] * (((m & 3) == 0 ? a.X * b.X : 0) + ((m & 12) == 0 ? a.Y * b.Y : 0) + ((m & 48) == 0 ? a.Z * b.Z : 0));
         }
@@ -429,7 +440,7 @@ namespace AtlasCore.Physics
         void Kick(int i, V3 p)
         {
             if (i == 0 && A != null) { A.Push(p); V[0] = A.V; return; }
-            if (i == Pieces && B != null) { B.Push(p); if (Turns && !Drum.Fast) Drum.V -= p.Dot(db[Pieces - 1]) / Drum.Kg; V[i] = EndV; return; }
+            if (i == Pieces && B != null) { B.Push(p); if (Turns && !Drum.Stands) Drum.V -= p.Dot(db[Pieces - 1]) / Drum.Kg; V[i] = EndV; return; }
             int m = mask[i];
             if (lean[i] is { } h)
             {
@@ -907,8 +918,8 @@ namespace AtlasCore.Physics
             for (int i = 0; i < n; i++) jerk = System.Math.Max(jerk, push[i] / h);
             if (Turns)
             {
-                // What runs off the drum makes the rope longer. At its end the drum stops dead, and the rope feels it.
-                var d = Drum; d.V = System.Math.Min(d.V, d.Out); double now = Length + d.V * h;
+                // What runs off the drum makes the rope longer. At its end the drum stops dead, and the rope feels it. A brake winds nothing in.
+                var d = Drum; if (d.Pull <= 0 && !d.Fast) d.V = System.Math.Max(0, d.V); d.V = System.Math.Min(d.V, d.Out); double now = Length + d.V * h;
                 if (now > d.Most) { now = System.Math.Max(Length, d.Most); d.V = System.Math.Min(0, d.V); } else if (now < d.Least) { now = System.Math.Min(Length, d.Least); d.V = System.Math.Max(0, d.V); }
                 Length = now;
             }
