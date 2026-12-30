@@ -64,6 +64,23 @@ static class DeckBench
         public double Lean => Math.Asin(Math.Clamp(Sled.DirectionToWorld(new Vec3d(1, 0, 0)).Y, -1, 1)) * 180 / Math.PI;
     }
 
+    /// <summary>Somebody walks from the ground onto a deck that begins a bit higher, and somebody comes down on it from above. The part of the game that holds feet on a bridge is asked itself, sixty times a second.</summary>
+    static void Feet()
+    {
+        const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public; var ask = typeof(CollisionPatches).GetMethod("ApplySpanCollision", all); var s = new Scene(300, 98100, .02, 2, 10.02); var reg = new SideRegistry(EnumAppSide.Server); reg.Spans[s.Bridge.Id] = s.Bridge;
+        Vintagestory.API.Common.Entities.EntityPos Pos(double x, double y) => new(x, y, 10);
+        Vintagestory.API.Common.EntityAgent Who(long id) { var e = (Vintagestory.API.Common.EntityAgent)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Vintagestory.API.Common.EntityPlayer)); e.EntityId = id; e.World = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>(); return e; }
+        // How high the deck is at its beginning is the height the ground lies lower.
+        double Deck(double x) => s.Bridge.Sim.QueryFoot(x, 10, 10, .3, out _, out _, out _, out var top, out _, out _, out _) ? top.Y : double.NaN;
+        double Moves(Vintagestory.API.Common.EntityAgent e, Vintagestory.API.Common.Entities.EntityPos at, double vx, double floor) { var to = new Vec3d(at.X + vx, Math.Max(at.Y + at.Motion.Y, floor), at.Z); var args = new object[] { reg, e, at, 1f, to, .6f, .3, .3, to.Y <= floor + 1e-9 ? to.Y : double.MinValue }; ask.Invoke(null, args); to = (Vec3d)args[4]; double up = to.Y - at.Y; at.SetPos(to.X, to.Y, to.Z); return up; }
+        string told = ""; bool ok = true; foreach (double lower in new[] { .24, .36, .6 })
+        {
+            double ground = Deck(8.3) - lower; var e = Who(5); e.OnGround = true; var at = Pos(7, ground); double most = 0; int k = 0; for (; k < 120 && at.X < 11; k++) most = Math.Max(most, Moves(e, at, .05, at.X < 8 ? ground : -99)); reg.SpanCarriers.TryRemove(5, out _); double off = Math.Abs(at.Y - Deck(at.X)); ok &= most < .15 && off < .02 && at.X > 10.9; told += FormattableString.Invariant($" {lower}: {most:0.00} in one go, then {off:0.00} off the deck;");
+        }
+        Check("whoever walks from the ground onto a bridge is lifted a little at a time", ok, $"{told}");
+        { double deck = Deck(12); var e = Who(6); var at = Pos(12, deck + .5); at.Motion.Y = -.2; double low = 9; for (int k = 0; k < 20; k++) { Moves(e, at, 0, -99); low = Math.Min(low, at.Y - deck); if (e.OnGround) at.Motion.Y = 0; } Check("whoever comes down on it is held at once", e.OnGround && low > -.13 && Math.Abs(at.Y - deck) < .01, $"never deeper than {-low:0.00}, now {at.Y - deck:0.00} above it"); }
+    }
+
     public static int All()
     {
         bad = 0;
@@ -110,6 +127,6 @@ static class DeckBench
             var s = new Scene(300, 98100, .02, 14, 13); double low = 99; for (int k = 0; k < 10 / Dt; k++) { s.Step(0); low = Math.Min(low, s.Low(2).Y); } Check("let fall from three blocks it is caught", Math.Abs(s.Off()) < .1 && s.Low(2).Y > 8 && s.Bridge.Sim.State == 0, $"{10 - low:0.00} down at the lowest, {10 - s.Low(2).Y:0.00} in the end, {s.Off():0.00} off the deck");
             var u = new Scene(300, 98100, .02, 14, 5); u.Sled.LinearVelocity = new Vec3d(0, 6, 0); double high = 0; bool caught = false; for (int k = 0; k < 60; k++) { u.Sled.LinearVelocity.Y = 3 + Air.Gravity * Dt; u.Step(0); high = Math.Max(high, u.Low(2).Y); caught |= u.Kg > 0; } Check("what is lifted from below does not hang on the deck", !caught && high > 9, $"went up to {high:0.0}");
         }
-        Console.WriteLine(bad == 0 ? "DECK_BENCH ALL PASS" : $"DECK_BENCH {bad} FAILED"); return bad;
+        Feet(); Console.WriteLine(bad == 0 ? "DECK_BENCH ALL PASS" : $"DECK_BENCH {bad} FAILED"); return bad;
     }
 }

@@ -61,6 +61,12 @@ static class StackBench
             Check($"a cart that is pulled as hard as it weighs gets up a {what}", ok, $"{string.Join("; ", told)}");
         }
         { var slow = Roll("slab", true, 2.5, 0); var quick = Roll("slab", true, 7, 0); double left = quick.Speed * quick.Speed, brought = 49 - 2 * Air.Gravity * .5, takes = 2.5; while (takes < 9 && Roll("slab", true, takes, 0).Got < 16) takes += .1; Check("one that nobody pulls pays for the height with its speed", slow.Got < 13.5 && slow.High < .3 && quick.Got > 16 && left < brought && quick.Speed > 1, $"2.5: {Said(slow)}; 7: {Said(quick)}, without any loss it would be {Math.Sqrt(brought):0.0}; it takes {takes:0.0} to get up"); }
+        // Two wolves before a laden cart: a quarter of its weight. There the run-up counts. Close to the least speed little things decide, so it is looked at from where it is sure.
+        foreach (var (what, sure) in new[] { ("slab", 2.0), ("stairs", 4.0) })
+        {
+            var told = new List<string>(); foreach (double fast in new[] { 1.0, 3, 5 }) told.Add(FormattableString.Invariant($"{fast:0}: {Said(Roll(what, true, fast, .25))}")); double least = .5; while (least < 9 && Roll(what, true, least, .25).Got < 17) least += .1; string stops = ""; for (int k = 0; k < 31; k++) if (Roll(what, true, sure + k * .1, .25).Got < 17) stops += FormattableString.Invariant($" {sure + k * .1:0.0}");
+            Check($"with a quarter of its weight a cart gets up a {what} from {sure:0} blocks a second on", least > 1 && stops == "", $"{string.Join("; ", told)}; the least is {least:0.0}, stopped at:{(stops == "" ? " none" : stops)}");
+        }
         { var r = Roll("block", true, 3, 1); var s = Roll("slab", false, 3, 1); Check("a full block stops a cart, and half of one stops runners", r.Got < 12.6 && r.High < .3 && s.Got < 12.6 && s.High < .3, $"block: {Said(r)}; runners: {Said(s)}"); }
         { var r = Roll("snow", true, 1.5, .2); Check("deep snow is no more to a cart than a low edge", r.Got > 17 && Math.Abs(r.High - .25) < .05, $"{Said(r)}"); }
         // Down again it goes on the same curve and does not drop. On level ground a wheel costs hardly more than any other foot.

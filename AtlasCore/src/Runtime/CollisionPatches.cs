@@ -276,9 +276,9 @@ namespace AtlasCore.Runtime
             if (bestSpan != null && bestY >= floorAlready - 1e-3)
             {
                 // Smooth step-up so walking onto a sagging bridge feels grounded without snapping the camera
-                newPosition.Y = wasOnSpan && prevSpan.SpanId == bestSpan.Id
-                    ? System.Math.Min(bestY, System.Math.Max(newPosition.Y, entityPos.Y + 0.12 * System.Math.Max(0.25, dtFactor)))
-                    : bestY;
+                // From the ground onto its end as well. Whoever comes down on it is held at once.
+                bool climbs = wasOnSpan && prevSpan.SpanId == bestSpan.Id || entity.OnGround && entityPos.Motion.Y > -.1;
+                newPosition.Y = climbs ? System.Math.Min(bestY, System.Math.Max(newPosition.Y, entityPos.Y + 0.12 * System.Math.Max(0.25, dtFactor))) : bestY;
 
                 // Soft handrail lateral guard when intact handrails exist (can still jump over)
                 if (bestSpan.Spec.HasHandrails && bestSpan.Sim.State == 0 && !bestSpan.Sim.SingleCable && System.Math.Abs(bestV) > 0.88 && entityPos.Y < bestY + 0.55)
