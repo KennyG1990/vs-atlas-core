@@ -27,6 +27,8 @@ namespace AtlasCore.Physics
 
         /// <summary>What a wheel gets over: half a block, and the snow that lies on it.</summary>
         internal const double Kerb = .65;
+        /// <summary>From here on a wheel that runs against an edge strikes it, in blocks a second. Below that it rolls up.</summary>
+        const double Blow = 3;
         /// <summary>From how far away it begins to go up.</summary>
         const double Ahead = 1;
         [System.ThreadStatic] static (double From, double Up)[] edgesOf;
@@ -77,6 +79,8 @@ namespace AtlasCore.Physics
             onWorld = false; if (decks == null) body.Decks = null;
             // Whatever has fallen over lies on its sides: there every corner can stand on something, and what was its underside is one side among others.
             List<Contact> hits = null; var map = body.Map; var turn = body.Turn; bool over = turn.Out(0, 1, 0).Y < .85, brushes = body.Brushes;
+            // What stands on wheels may lean back as far as stairs are steep. To its side it falls over like everything else.
+            if (over && map.Wheels != null && turn.Out(0, 1, 0).Y > .65 && System.Math.Abs((map.WheelRoll == 1 ? turn.Out(0, 0, 1) : turn.Out(1, 0, 0)).Y) < .3) over = false;
             var ba = world.BlockAccessor; var bp = new BlockPos(0); var snowProbe = new BlockPos(0); V3 at = Rope.Of(body.Position), com = Rope.Of(body.LocalCenterOfMass), lin = Rope.Of(body.LinearVelocity), ang = Rope.Of(body.AngularVelocity);
             // Keep the actual target cell. A supporting foot is sampled
             // slightly inwards, while a rim uses its predicted position.
@@ -170,7 +174,7 @@ namespace AtlasCore.Physics
                             if (approach >= 0.5) RecordLand(p, f, new V3(0, 1, 0), approach, topMat);
                         }
                     }
-                    if (ground && fRoll is 1 or 2) Climb(r, qx, p.Y, qz, fRoll);
+                    if (ground && fRoll is 1 or 2) Climb(f, r, qx, p.Y, qz, fRoll);
                     if (by == null) continue;
                     foreach (var o in by)
                     {
@@ -223,10 +227,10 @@ namespace AtlasCore.Physics
             }
             // A wheel meets the edge of a slab or of a stair as something round does. From a little before the edge it goes up on a curve that is level at its foot and at its top, so nothing of its speed gets lost in a blow:
             // the height costs what it is worth, out of the speed it brings along or out of the pull. Down behind the edge it is the same curve. On level ground that is one look at the land ahead and behind.
-            void Climb(V3 r, double x, double y, double z, byte roll)
+            void Climb((int X, int Y, int Z) f, V3 r, double x, double y, double z, byte roll)
             {
                 var to = turn.Out(roll == 1 ? 1 : 0, 0, roll == 1 ? 0 : 1); double flat = System.Math.Sqrt(to.X * to.X + to.Z * to.Z); if (flat < .7) return; double dx = to.X / flat, dz = to.Z / flat; int low = (int)System.Math.Floor(y + .04), here = (int)System.Math.Floor(x), there = (int)System.Math.Floor(z);
-                double ground = double.NegativeInfinity, need = 0, slope = 0, top = 0;
+                double ground = double.NegativeInfinity, need = 0, slope = 0, top = 0; var of = EnumBlockMaterial.Air;
                 for (int way = -1; way <= 1; way += 2)
                 {
                     double vx = dx * way, vz = dz * way; int x1 = (int)System.Math.Floor(x + vx * Ahead), z1 = (int)System.Math.Floor(z + vz * Ahead), count = 0;
@@ -235,7 +239,7 @@ namespace AtlasCore.Physics
                         if (!land.Solid(cx, cy, cz)) continue;
                         foreach (var s in Boxes(cx, cy, cz))
                         {
-                            double up = s == null ? 0 : cy + s.Y2; if (up < y + .02 || count == edges.Length) continue;
+                            double up = s == null ? 0 : cy + s.Y2; if (s == null || up < y - Kerb || count == edges.Length) continue;
                             // Where the way enters this box, and whether it does at all.
                             double from = 0, end = Ahead; void Cut(double at, double v, double a, double e) { if (System.Math.Abs(v) < 1e-6) { if (at < a || at > e) end = -1; return; } double p = (a - at) / v, q = (e - at) / v; from = System.Math.Max(from, System.Math.Min(p, q)); end = System.Math.Min(end, System.Math.Max(p, q)); }
                             Cut(x - cx, vx, s.X1, s.X2); Cut(z - cz, vz, s.Z1, s.Z2); if (end <= from || from <= 0) continue;
@@ -243,18 +247,39 @@ namespace AtlasCore.Physics
                         }
                     }
                     if (count == 0) continue;
-                    if (double.IsNegativeInfinity(ground)) for (int cy = low; cy >= low - 1 && double.IsNegativeInfinity(ground); cy--) if (land.Solid(here, cy, there) && Filled(Boxes(here, cy, there), x - here, z - there) is > 0 and var full && cy + full < y + .1) ground = cy + full;
+                    if (double.IsNegativeInfinity(ground)) ground = Floor(x, y, z);
                     if (double.IsNegativeInfinity(ground)) return; if (top < ground) top = ground;
                     // One step after the other. What is too high for one, or stands right behind an edge, is a wall and ends it.
                     double at0 = ground; for (int k = 0; k < count; k++)
                     {
                         double h = edges[k].Up - at0; if (h < .02) continue; bool blocked = h > Kerb; for (int m = k + 1; m < count && edges[m].From < edges[k].From + .05; m++) blocked |= edges[m].Up - at0 > Kerb; if (blocked) break;
+                        if (of == EnumBlockMaterial.Air) { bp.Set((int)System.Math.Floor(x + vx * (edges[k].From + .01)), (int)System.Math.Floor(edges[k].Up - .01), (int)System.Math.Floor(z + vz * (edges[k].From + .01))); of = ba.GetBlock(bp, BlockLayersAccess.MostSolid)?.BlockMaterial ?? EnumBlockMaterial.Stone; }
                         at0 = edges[k].Up; double over = System.Math.Min(Ahead, 1.5 * h), u = 1 - edges[k].From / over; if (u <= 0) continue; need += h * u * u * (3 - 2 * u); slope += way * 6 * h / over * u * (1 - u); top = System.Math.Max(top, at0);
                     }
                 }
                 if (need < .001) return; if (ground + need > top) (need, slope) = (top - ground, 0);
-                double size = System.Math.Sqrt(1 + slope * slope), deep = (ground + need - y) / size; var n = new V3(-dx * slope / size, 1 / size, -dz * slope / size); var arm = new V3(x - at.X, r.Y, z - at.Z);
-                if (deep > -.02 - System.Math.Max(0, -(lin + ang.Cross(arm)).Dot(n)) * dt) (hits ??= new()).Add(new Contact { R = arm, N = n, Depth = deep, RollAxis = roll, SurfaceMu = 1 });
+                var arm = new V3(x - at.X, r.Y, z - at.Z); var v = lin + ang.Cross(arm); double along = v.X * dx + v.Z * dz;
+                V3 Out(double s) { double size = System.Math.Sqrt(1 + s * s); return new V3(-dx * s / size, 1 / size, -dz * s / size); }
+                if (-v.Dot(Out(slope)) is >= Blow and var blow) RecordLand(at + r, f, Out(slope), blow, of);
+                // Nobody flies higher than the edge is, however fast they are: what is faster goes into it, and that costs it speed.
+                double most = System.Math.Sqrt(2 * Air.Gravity * System.Math.Max(.02, top - ground)), rises = System.Math.Abs(along * slope); if (rises > most) slope *= most / rises;
+                var n = Out(slope); double deep = (ground + need - y) * n.Y;
+                // It has not rolled in here: somebody has put it down before an edge, or an edge before it. There it stands on the ground, and goes up when it is moved against the edge. Right at the foot of the curve it is held by the ground as well.
+                bool put = deep > .02 + 1.5 * v.Length * dt; if ((put || need < .06) && along * System.Math.Sign(slope) < .05) return; if (put) deep = 0;
+                if (deep > -.02 - System.Math.Max(0, -v.Dot(n)) * dt) (hits ??= new()).Add(new Contact { R = arm, N = n, Depth = deep, RollAxis = roll, SurfaceMu = 1 });
+            }
+            // What a wheel stands on or would come down on: at most the block below.
+            double Floor(double x, double y, double z)
+            {
+                int cx = (int)System.Math.Floor(x), cz = (int)System.Math.Floor(z), low = (int)System.Math.Floor(y + .04);
+                for (int cy = low; cy >= low - 1; cy--) if (land.Solid(cx, cy, cz) && Filled(Boxes(cx, cy, cz), x - cx, z - cz) is > 0 and var full && cy + full < y + .1) return cy + full;
+                return double.NegativeInfinity;
+            }
+            // How high something is filled at this place, from this block up. Beyond all wheels if there is a hollow in it.
+            double Upto(int cx, int cy, int cz, double x, double z)
+            {
+                for (int up = 0; up < 2; up++) { double full = Filled(Boxes(cx, cy + up, cz), x - cx, z - cz); if (full < .999) return up > 0 || full > 0 && !land.Solid(cx, cy + 1, cz) ? cy + up + full : double.PositiveInfinity; if (!land.Solid(cx, cy + up + 1, cz)) return cy + up + full; }
+                return double.PositiveInfinity;
             }
             Cuboidf[] Boxes(int x, int y, int z) { bp.Set(x, y, z); var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid); return b == null || b.Id == 0 || b.IsLiquid() || brushes && b.BlockMaterial == EnumBlockMaterial.Leaves ? System.Array.Empty<Cuboidf>() : b.GetCollisionBoxes(ba, bp) ?? System.Array.Empty<Cuboidf>(); }
             // A corner that runs into the side of something, or of what has fallen over also into its top. What hangs has no feet of its own on another body, so there it stands with its corners.
@@ -274,7 +299,7 @@ namespace AtlasCore.Physics
                         if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d, v.Y > .5))
                         {
                             // Ahead and behind a wheel does not run against a low edge, it goes up on it. At its side it does.
-                            if (roll != 0 && n.Y < .5 && System.Math.Abs(n.Dot(turn.Out(roll == 1 ? 1 : 0, 0, roll == 1 ? 0 : 1))) > .7 && Filled(boxes, q.X - bx, q.Z - bz) - (q.Y - by1) < Kerb && !land.Solid(bx, by1 + 1, bz)) goto beside;
+                            if (roll != 0 && n.Y < .5 && System.Math.Abs(n.Dot(turn.Out(roll == 1 ? 1 : 0, 0, roll == 1 ? 0 : 1))) > .7 && Upto(bx, by1, bz, q.X, q.Z) - (body.Decks != null ? q.Y : Floor(p.X + n.X * .1, p.Y, p.Z + n.Z * .1)) < Kerb) goto beside;
                             double rimMu = 1.0; byte rimKind = SurfGround;
                             if (n.Y > .5) ClassifySurface(b, ba, snowProbe, bx, by1, bz, out rimMu, out rimKind);
                             (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt, SurfaceId = b.Id, SurfaceKind = rimKind, SurfaceMu = rimMu });

@@ -36,6 +36,7 @@ static class StackBench
     /// </summary>
     static void Wheels(Action<string, bool, FormattableString> Check)
     {
+        double Energy(SubGridBody b) { var w = b.AngularVelocity; var i = b.Spin(new Vec3d(0, 0, 1)); return b.Mass * (.5 * b.LinearVelocity.LengthSq() + Air.Gravity * b.Position.Y) + .5 * w.Z * w.Z / i.Z; }
         SubGridBody Cart(bool rolls, double x)
         {
             HungBench.Make(8, "roller", 0, EnumBlockMaterial.Wood, false).Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse(rolls ? "{\"atlasMass\":40,\"atlasRoll\":true,\"atlasRollAxis\":\"x\"}" : "{\"atlasMass\":40,\"atlasRunner\":\"iron\",\"atlasRollAxis\":\"x\"}"));
@@ -59,7 +60,7 @@ static class StackBench
             var told = new List<string>(); bool ok = true; foreach (double fast in new[] { 1.0, 3, 5 }) { var r = Roll(what, true, fast, 1); ok &= r.Got > 17 && Math.Abs(r.High - high) < .05 && r.Tips < .2; told.Add($"{fast:0}: {Said(r)}"); }
             Check($"a cart that is pulled as hard as it weighs gets up a {what}", ok, $"{string.Join("; ", told)}");
         }
-        { var slow = Roll("slab", true, 2.5, 0); var quick = Roll("slab", true, 7, 0); double left = quick.Speed * quick.Speed, brought = 49 - 2 * Air.Gravity * .5; Check("one that nobody pulls pays for the height with its speed", slow.Got < 13.5 && slow.High < .3 && quick.Got > 16 && left < brought && quick.Speed > 1, $"2.5: {Said(slow)}; 7: {Said(quick)}, without any loss it would be {Math.Sqrt(brought):0.0}"); }
+        { var slow = Roll("slab", true, 2.5, 0); var quick = Roll("slab", true, 7, 0); double left = quick.Speed * quick.Speed, brought = 49 - 2 * Air.Gravity * .5, takes = 2.5; while (takes < 9 && Roll("slab", true, takes, 0).Got < 16) takes += .1; Check("one that nobody pulls pays for the height with its speed", slow.Got < 13.5 && slow.High < .3 && quick.Got > 16 && left < brought && quick.Speed > 1, $"2.5: {Said(slow)}; 7: {Said(quick)}, without any loss it would be {Math.Sqrt(brought):0.0}; it takes {takes:0.0} to get up"); }
         { var r = Roll("block", true, 3, 1); var s = Roll("slab", false, 3, 1); Check("a full block stops a cart, and half of one stops runners", r.Got < 12.6 && r.High < .3 && s.Got < 12.6 && s.High < .3, $"block: {Said(r)}; runners: {Said(s)}"); }
         { var r = Roll("snow", true, 1.5, .2); Check("deep snow is no more to a cart than a low edge", r.Got > 17 && Math.Abs(r.High - .25) < .05, $"{Said(r)}"); }
         // Down again it goes on the same curve and does not drop. On level ground a wheel costs hardly more than any other foot.
@@ -72,8 +73,34 @@ static class StackBench
             double Costs(bool rolls) { Edge("slab"); var cart = Cart(rolls, 2); Run(.3); var none = new List<SubGridBody>(); double best = 1e9; for (int n = 0; n < 30; n++) { var clock = Stopwatch.StartNew(); for (int k = 0; k < 200; k++) { cart.LinearVelocity.Y -= Air.Gravity * Dt; GroundContacts.Solve(cart, world, land, none, Dt); } best = Math.Min(best, clock.Elapsed.TotalMilliseconds * 5); } return best; }
             double plain = Costs(false), wheels = Costs(true); Check("wheels on level ground cost next to nothing", wheels - plain < 5, $"{wheels:0.0} microseconds a step for a cart of four wheels, {plain:0.0} on runners");
         }
-        // Half of it up on the slab it stands there: it does not roll away by itself, and nothing lifts it.
-        { Edge("slab"); var cart = Cart(true, 9.3); cart.SetPose(cart.Position.AddCopy(0, .3, 0), new AtlasQuatD(0, 0, Math.Sin(.07), Math.Cos(.07))); Run(3); var was = cart.Position.Clone(); Run(3); Check("a cart that stands with its front wheels on a slab stays there", cart.Position.DistanceTo(was) < .05 && cart.LinearVelocity.Length() < .05, $"moved by {cart.Position.DistanceTo(was):0.00}"); }
+        // Wherever a wheel stands before an edge, on it or behind it, there it stays: nothing pushes it away and nothing lifts it. For the first second it is held, until it stands.
+        {
+            double most = 0, up = 0, worst = 0; for (double x = 7; x < 9.4; x += .1) { Edge("slab"); var cart = Cart(true, x); double front = Math.Max(0, x + 3.9 - 12) > 0 ? .5 : 0, lean = Math.Asin(front / 3.8) / 2; cart.SetPose(cart.Position.AddCopy(0, front / 2 + .02, 0), new AtlasQuatD(0, 0, Math.Sin(lean), Math.Cos(lean))); for (int k = 0; k < 1 / Dt; k++) { Run(Dt); cart.LinearVelocity.X = 0; } double was = cart.Position.X, high = cart.Position.Y; Run(4); if (Math.Abs(cart.Position.X - was) > most) (most, worst) = (Math.Abs(cart.Position.X - was), x + 4 - 12); up = Math.Max(up, cart.Position.Y - high); }
+            Check("a cart that is put down close to an edge or half over it stays there", most < .12 && up < .05, $"moved by {most:0.00} at the most, with its front {worst:0.0} behind the edge, and up by {up:0.00}");
+        }
+        // Over a gap there is nothing to go up on: the far side is a wall as high as it is from the ground in the gap.
+        {
+            string gaps = ""; bool ok = true; foreach (double fast in new[] { 1.0, 2.5 }) { Edge("slab"); foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 10).ToList()) HungBench.Yard.At[at] = HungBench.Yard.Known["game:rock"]; land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, _) => y == 9 || y == 10 && x != 14); foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 10 && k.Item1 < 14).ToList()) HungBench.Yard.At[at] = HungBench.Yard.Known["game:slab"];
+                var cart = Cart(true, 7); cart.SetPose(cart.Position.AddCopy(0, .5, 0), cart.Rotation); Run(.3); cart.LinearVelocity.X = fast; double e0 = Energy(cart), most = 0, high = 0; for (int k = 0; k < 8 / Dt; k++) { Run(Dt); most = Math.Max(most, (Energy(cart) - e0) / cart.Mass); high = Math.Max(high, cart.LocalToWorld(new Vec3d()).Y - 10); } ok &= most < .3 && high < .75; gaps += FormattableString.Invariant($" {fast}: {high:0.00} high, gained {most:0.0} J/kg;"); }
+            Check("nothing lifts a cart over a gap for nothing", ok, $"{gaps}");
+        }
+        // A flight of four, as steep as stairs are. It is hauled up with a rope.
+        {
+            Start(); var rock = HungBench.Make(11, "rock", 0, EnumBlockMaterial.Stone, false); var step = HungBench.Make(9, "stair", 0, EnumBlockMaterial.Stone, false); step.CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, .5f, 1), new Cuboidf(.5f, .5f, 0, 1, 1, 1) }; land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, _) => y == 9 || y is > 9 and < 14 && x >= y + 2);
+            foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 > 9 && k.Item1 == k.Item2 + 2).ToList()) HungBench.Yard.At[at] = step;
+            var cart = Cart(true, 6); Run(.3); double lean = 0; for (int k = 0; k < 14 / Dt && cart.LocalToWorld(new Vec3d()).X < 17; k++) { var way = cart.DirectionToWorld(new Vec3d(1, 0, 0)); if (cart.LinearVelocity.Dot(way) < 1.5) cart.LinearVelocity.Add(way * (1.3 * Air.Gravity * Dt)); Run(Dt); lean = Math.Max(lean, Math.Acos(Math.Min(1, cart.DirectionToWorld(new Vec3d(0, 1, 0)).Y)) * 57.3); }
+            var low = cart.LocalToWorld(new Vec3d()); Check("a cart is hauled up a whole flight of stairs", low.X > 16.9 && Math.Abs(low.Y - 14) < .1, $"to {low.X:0.0}, {low.Y - 10:0.00} up, leant {lean:0} degrees");
+        }
+        // As fast as an aircraft touches down. From half a block it hops by one at the most, and whoever listens hears of the blow.
+        {
+            string all = ""; bool ok = true; foreach (double fast in new[] { 3.0, 10, 15 }) { Edge("slab"); var cart = Cart(true, 6); Run(.3); cart.PopTerrainStrikes(); cart.LinearVelocity.X = fast; double e0 = Energy(cart), high = 0, lean = 0, gain = 0, rest = cart.Position.Y; for (int k = 0; k < 3 / Dt; k++) { Run(Dt); high = Math.Max(high, cart.Position.Y); lean = Math.Max(lean, Math.Acos(Math.Min(1, cart.DirectionToWorld(new Vec3d(0, 1, 0)).Y)) * 57.3); gain = Math.Max(gain, (Energy(cart) - e0) / cart.Mass); } double hit = cart.PopTerrainStrikes().Select(s => s.Speed).DefaultIfEmpty(0).Max(); high -= rest; ok &= high < 1.6 && lean < 35 && gain < .1 && (fast < 5 ? hit < 3 : hit > 3); all += FormattableString.Invariant($" {fast}: up to {high:0.0}, leant {lean:0}, blow {hit:0.0}, left {cart.LinearVelocity.X:0.0};"); }
+            Check("a fast wheel is not thrown up by a slab, and strikes it", ok, $"{all}");
+        }
+        // Snow: a wheel sinks in, and has fifteen hundredths of its load against it.
+        {
+            double Way(bool snow) { Start(); var under = HungBench.Yard.Known["game:rock"]; if (snow) { under = HungBench.Make(12, "snowblock", 0, EnumBlockMaterial.Snow, false); } land = HungBench.Ground(world, under, (_, y, _) => y == 9); var cart = Cart(true, 4); Run(.3); double from = cart.Position.X; cart.LinearVelocity.X = 3; Run(6); return cart.Position.X - from; }
+            double soft = Way(true), hard = Way(false), want = 9 / (2 * .15 * Air.Gravity); Check("snow brakes a wheel", Math.Abs(soft - want) < .3 && hard > 2 * want, $"rolls on for {soft:0.0} in snow, should be {want:0.0}, and for {hard:0.0} on rock");
+        }
     }
     static void Sleep(SubGridBody b) { b.IsSleeping = true; b.LinearVelocity = new Vec3d(); b.AngularVelocity = new Vec3d(); b.Footing.Rest(b, all.ToDictionary(o => o.Id), world.BlockAccessor); }
     static readonly Dictionary<Guid, SubGridBody> known = new(); static void Doze() => Footing.Relieve(all, known);
