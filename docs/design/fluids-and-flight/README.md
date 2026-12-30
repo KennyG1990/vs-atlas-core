@@ -1,6 +1,6 @@
 # Fluids and flight: a course in the handbook
 
-Requested on 2026-12-25: a whole course that one can read in the game, as in the theory part of the training for aircraft mechanics. From what a fluid is to how a helicopter lands without an engine. **The text is written in full, in the files below.** Nothing is in the game yet.
+Goal: a whole course that one can read in the game, as in the theory part of the training for aircraft mechanics. From what a fluid is to how a helicopter lands without an engine. **The text is written in full, in the files below.** Nothing is in the game yet.
 
 **For whom:** a motivated teenager can follow it, an aircraft mechanic can sign it. Nobody has to read it to play. It is about the real world and true there. Only chapter 16 speaks about the game.
 

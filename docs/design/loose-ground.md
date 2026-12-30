@@ -1,6 +1,6 @@
 # Loose ground slides
 
-**Wanted:** the ground follows physics too. Requested on 26 December 2026.
+**Goal:** the ground follows physics too.
 
 **Today:** the game lets sand and gravel drop straight down, and now and then to the side. Rock can cave in, if the world has that switched on. A wall of sand ten blocks high stands for ever as long as something is below it.
 
