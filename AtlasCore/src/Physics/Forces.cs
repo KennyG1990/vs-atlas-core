@@ -632,6 +632,8 @@ namespace AtlasCore.Physics
                     fy += weight; tx -= q.Z * weight; tz += q.X * weight;
                 }
             }
+            // Rooms that stand open to the sea. What is in them counts when they are closed again.
+            if (map.Open != null) foreach (var open in map.Open) if (open.Runs(body.Deep(open.Low) + .5, dt)) body.Wake();
             body.AddAmbientForce(new Vec3d(0, fy, 0)); body.AccumulatedTorque.Add(tx, 0, tz);
             return under;
         }

@@ -244,10 +244,16 @@ namespace AtlasCore.Physics
         static int Name(int x0, int bed, int z0, int x1, int z1) => 1 + (x0 | bed << 4 | z0 << 8 | x1 << 12 | z1 << 16);
         internal static int Name(Cuboidf box) { static int At(float v) => (int)(v * Carved.N); return Name(At(box.X1), At(box.Y1), At(box.Z1), At(box.X2) - 1, At(box.Z2) - 1); }
         Dictionary<(int, int, int), Carved> worked; Dictionary<(int, int, int, int), (Basin In, double Dry)> parts;
+        Dictionary<(int, int, int), double> loose;
+        /// <summary>How much water has room in a place, if all of it is open: what a chest or a cask takes up is left out.</summary>
+        double Full((int X, int Y, int Z, int Pool) p)
+        {
+            var c = (p.X, p.Y, p.Z); if (p.Pool == Whole) return 1 - (loose?.GetValueOrDefault(c) ?? 0); foreach (var (at, room) in Places(c)) if (at == p) return room; return 0;
+        }
         /// <summary>All places of a cell where water can stand, in a room or not.</summary>
         IEnumerable<((int X, int Y, int Z, int Pool) At, double Room)> Places((int X, int Y, int Z) c)
         {
-            if (Shut(c) == Sealed) yield break; if (worked?.GetValueOrDefault(c) is not { } cut) { yield return ((c.X, c.Y, c.Z, Whole), 1); yield break; }
+            if (Shut(c) == Sealed) yield break; if (worked?.GetValueOrDefault(c) is not { } cut) { yield return ((c.X, c.Y, c.Z, Whole), 1 - (loose?.GetValueOrDefault(c) ?? 0)); yield break; }
             foreach (var p in cut.Pools) yield return ((c.X, c.Y, c.Z, Name(p.X0, p.Base, p.Z0, p.X1, p.Z1)), p.Bits / 4096.0);
         }
         /// <summary>Is the same block there as in the other map, as far as water is concerned?</summary>
@@ -673,6 +679,7 @@ namespace AtlasCore.Physics
             // What stands in a dry cell pushes no water aside of its own: the cell does that. It leaves less room for water that comes in.
             void Block(in Cell c, double fill, double mid, double half)
             {
+                if (fill > 0 && !c.Tight) (map.loose ??= new())[(c.X, c.Y, c.Z)] = System.Math.Min(.95, fill);
                 if (fill <= 0 || map.BasinAt(c.X, c.Y, c.Z) is not { } room) { Lies(c.X, c.Y, c.Z, fill, mid, half); return; }
                 room.Stand((c.X, c.Y, c.Z), fill); double dry = room.Brim.GetValueOrDefault((c.X, c.Y, c.Z), 1); if (dry < 1) Lies(c.X, c.Y, c.Z, fill * (1 - dry), (1 + dry) / 2, (1 - dry) / 2);
             }
@@ -715,20 +722,20 @@ namespace AtlasCore.Physics
         {
             if (old == null) return;
             var full = old.Bags.FindAll(b => b.Volume > 0); foreach (var b in Bags) if (b.Volume > 0 && Nearest(full, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea, b.Here) = (was.Celsius, was.Outside, was.AboveSea, was.Here);
-            var opened = Opened(old, deep);
+            var best = new (double Weight, double Air, bool Tank)[Basins.Count]; var opened = Opened(old, deep, best);
 
             // 1. The water of each old room goes where its places are now, so that a new bulkhead divides it and none is lost or made. A block that was changed says nothing: it may be the very wall between two rooms.
-            var bestOldForNew = new (Basin Old, double Overlap)[Basins.Count]; var overlaps = new double[Basins.Count];
-            double over = 0; double Fill(Holed hole, double water) { double room = -hole.Water; foreach (var (r, _) in hole.Places.Values) room += r; room = System.Math.Clamp(water, 0, System.Math.Max(0, room)); hole.Water += room; return water - room; }
+            var overlaps = new double[Basins.Count]; double over = 0;
+            static double Fill(Holed hole, double water) { double more = System.Math.Clamp(water, 0, System.Math.Max(0, hole.Size - hole.Water)); hole.Water += more; return water - more; }
             foreach (var was in old.Basins)
             {
                 double total = 0; Array.Clear(overlaps);
                 foreach (var (at, room) in was.Spots()) if (Same(old, (at.X, at.Y, at.Z)) && Of(at) is { } b) { overlaps[b.Number] += room; total += room; }
-                if (total == 0) foreach (var (at, room) in was.Spots()) if (!Same(old, (at.X, at.Y, at.Z)) && Basins.Find(o => o.Contains(at.X, at.Y, at.Z)) is { } b) { overlaps[b.Number] += room; total += room; }          // a room of a block or two
+                if (total == 0 && opened?.ContainsKey(was) != true) foreach (var (at, room) in was.Spots()) if (!Same(old, (at.X, at.Y, at.Z)) && Basins.Find(o => o.Contains(at.X, at.Y, at.Z)) is { } b) { overlaps[b.Number] += room; total += room; }          // a room of a block or two
                 double left = was.Water;
                 for (int ni = 0; ni < Basins.Count; ni++)
                 {
-                    if (overlaps[ni] <= 0) continue; var nb = Basins[ni]; if (overlaps[ni] > bestOldForNew[ni].Overlap) bestOldForNew[ni] = (was, overlaps[ni]);
+                    if (overlaps[ni] <= 0) continue; var nb = Basins[ni]; if (overlaps[ni] > best[ni].Weight) best[ni] = (overlaps[ni], was.Air, was.IsTank);
                     double had = nb.Water; nb.Water = System.Math.Min(nb.Volume, had + was.Water * (overlaps[ni] / total)); left -= nb.Water - had;
                 }
                 // What the rooms that are left cannot hold stands in the part that is open now, or runs out there. How much of it can stay is told by the sea when it is shut.
@@ -737,10 +744,10 @@ namespace AtlasCore.Physics
             if (over > 1e-9 && opened != null) foreach (var hole in opened.Values) over = Fill(hole, over);
             if (deep != null) foreach (var b in Basins)
             {
-                double sea = 0; foreach (var (at, room) in b.Spots()) if (Known(old, at) is < 1 and var known && Dry(at) is var now && now > known) sea += Under(deep, (at.X, at.Y, at.Z)) * room * (1 - known / now);
+                double sea = 0; foreach (var (at, _) in b.Spots()) if (Known(old, at) is < 1 and var known && Dry(at) is var now && now > known) sea += Wet(deep, (at.X, at.Y, at.Z), known, now) * Full(at);
                 if (sea > 0) b.Water = System.Math.Min(b.Volume, b.Water + sea);
             }
-            for (int ni = 0; ni < Basins.Count; ni++) if (bestOldForNew[ni].Old is { } was) (Basins[ni].Air, Basins[ni].IsTank) = (was.Air, was.IsTank);
+            foreach (var b in Basins) if (best[b.Number] is { Weight: > 0 } was) (b.Air, b.IsTank) = (was.Air, was.Tank);
 
             // 2. Re-home each dynamic leak individually to AT MOST ONE new basin by spatial containment/adjacency (never duplicated on split, never wiped on centroid shift).
             foreach (var was in old.Basins)
@@ -794,80 +801,91 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>
-        /// A room that was dry and stands open since then: its places and how much water each has room for, the water that was in it at that time, and when that was. Nothing is reckoned until it is closed again.
+        /// A room that was dry and stands open since then: its places, each from how far up to how far up, and the water in it. While it lies in the sea, more runs in through a hole of one block.
         /// Walls that were taken out since then are in it as well, the sea gets to them through the same hole. They are not its own: when nothing else is left, it is forgotten.
         /// </summary>
-        internal sealed class Holed { public readonly Dictionary<(int X, int Y, int Z, int Pool), (double Room, bool Own)> Places = new(); public double Water; public long Since; }
+        internal sealed class Holed
+        {
+            public readonly Dictionary<(int X, int Y, int Z, int Pool), (double From, double To, bool Own)> Places = new(); public double Water, Size; public (int X, int Y, int Z) Low; public bool IsTank;
+            /// <param name="head">How high the sea stands above the bottom of its lowest place.</param>
+            /// <returns>Whether more of it came in.</returns>
+            public bool Runs(double head, double dt) { if (!(head > 0) || Water >= Size) return false; Water = System.Math.Min(Size, Water + .6 * System.Math.Sqrt(2 * Air.Gravity * head) * dt); return true; }
+        }
         /// <summary>One for each room, so that the water of a flooded one does not go over into a dry one.</summary>
         internal List<Holed> Open;
-        /// <summary>What time it is, in milliseconds.</summary>
-        internal static System.Func<long> Clock = () => Environment.TickCount64;
+        /// <summary>How much of a cell between these two heights lies under the sea.</summary>
+        static double Wet(System.Func<(int X, int Y, int Z), double> deep, (int X, int Y, int Z) c, double from, double to) { if (deep == null) return 0; double d = deep(c) + .5; return double.IsNaN(d) ? 0 : System.Math.Max(0, System.Math.Min(to, d) - from); }
 
-        static double Under(System.Func<(int X, int Y, int Z), double> deep, (int X, int Y, int Z) c) { if (deep == null) return 0; double d = deep(c); return double.IsNaN(d) ? 0 : System.Math.Clamp(d + .5, 0, 1); }
-
-        /// <summary>How much water stands in open rooms by now: no more than the sea would leave in them, and no more than runs in through a hole of one block in that time.</summary>
-        internal static double Now(Holed open, System.Func<(int X, int Y, int Z), double> deep)
+        /// <summary>How much of the water in a room that stands open would stay there: no more than the sea leaves in it.</summary>
+        internal double Inside(Holed open, System.Func<(int X, int Y, int Z), double> deep)
         {
-            double most = 0, head = 0; if (deep != null) foreach (var (at, (room, own)) in open.Places) if (deep((at.X, at.Y, at.Z)) + .5 is > 0 and var d) { most += System.Math.Min(d, 1) * room; if (own) head = System.Math.Max(head, d); }
-            return System.Math.Min(most, open.Water + .6 * System.Math.Sqrt(2 * Air.Gravity * head) * System.Math.Max(0, Clock() - open.Since) / 1000);
+            double most = 0; foreach (var (at, (from, to, _)) in open.Places) most += Wet(deep, (at.X, at.Y, at.Z), from, to) * Full(at); return System.Math.Min(most, open.Water);
         }
 
         /// <summary>Keeps in mind which places of a room the sea can now get at, and says which old room that was. A room that was closed again takes along the water that stood in its places.</summary>
-        Dictionary<Basin, Holed> Opened(HullMap old, System.Func<(int X, int Y, int Z), double> deep)
+        Dictionary<Basin, Holed> Opened(HullMap old, System.Func<(int X, int Y, int Z), double> deep, (double Weight, double Air, bool Tank)[] best)
         {
-            Dictionary<Basin, Holed> of = null; HashSet<(int, int, int, int)> told = null; HashSet<(int, int, int)> loose = null;
+            Dictionary<Basin, Holed> of = null; HashSet<(int, int, int, int)> told = null; HashSet<(int, int, int)> left = null; var turned = new List<(int, int, int, int)>();
             // Of a block that was changed, the places that it has now stand for those that it had.
-            void Follow((int X, int Y, int Z, int Pool) p, double room, bool own, Holed into, List<(int, int, int, int)> changed, Action<Basin, (int X, int Y, int Z), double> closed)
+            void Follow((int X, int Y, int Z, int Pool) p, double from, double to, bool own, Holed into, Action<(int X, int Y, int Z, int Pool), double, double> closed)
             {
                 var c = (p.X, p.Y, p.Z);
                 if (Same(old, c))
                 {
-                    if (Shut(c) == Sealed) return; double was = old.Dry(p), now = Dry(p), part = closed == null ? now / was : was < 1 ? System.Math.Max(0, now - was) / (1 - was) : 0;          // of a place at the rim only what lies above it stands open
-                    if (part > 0) closed?.Invoke(Of(p), c, room * part); if (part < 1) into.Places[p] = (room * (1 - part), own); return;
+                    if (Shut(c) == Sealed) return; double now = Dry(p); if (closed != null && now > from) closed(p, from, System.Math.Min(to, now));          // at the rim only what lies above it stands open
+                    if (System.Math.Max(from, now) is var low && low < to) into.Places[p] = (low, to, own); return;
                 }
-                foreach (var (q, r) in Places(c)) if ((told ??= new()).Add(q))
+                foreach (var (q, _) in Places(c)) if ((told ??= new()).Add(q))
                 {
-                    double now = Dry(q); if (now < 1) { into.Places[q] = (r * (1 - now), false); if (own) changed.Add(q); }
-                    if (now > 0 && closed != null && !old.Basins.Exists(o => o.Contains(c.X, c.Y, c.Z))) closed(Of(q), c, r * now);
+                    double now = Dry(q); if (now < 1) { into.Places[q] = (now, 1, false); if (own) turned.Add(q); } if (now > 0 && closed != null && !old.Basins.Exists(o => o.Contains(c.X, c.Y, c.Z))) closed(q, 0, now);
                 }
             }
-            bool Stays(Holed open, List<(int, int, int, int)> changed)
+            bool Stays(Holed open)
             {
-                bool any = false; foreach (var (_, own) in open.Places.Values) if (own) { any = true; break; } if (!any) { told?.ExceptWith(changed); foreach (var p in open.Places.Keys) (loose ??= new()).Add((p.X, p.Y, p.Z)); return false; } foreach (var q in changed) open.Places[q] = (open.Places[q].Room, true); (Open ??= new()).Add(open); return true;
+                bool any = false; foreach (var (_, _, own) in open.Places.Values) if (own) { any = true; break; }
+                if (any) { foreach (var q in turned) open.Places[q] = open.Places[q] with { Own = true }; (Open ??= new()).Add(open); } else { told?.ExceptWith(turned); foreach (var p in open.Places.Keys) (left ??= new()).Add((p.X, p.Y, p.Z)); }
+                turned.Clear(); return any;
             }
-            var turned = new List<(int, int, int, int)>();
             if (old.Open != null) foreach (var had in old.Open)
             {
-                var kept = new Holed { Since = had.Since }; turned.Clear(); double shut = 0; double[] held = null, most = null;
-                void Closed(Basin b, (int X, int Y, int Z) c, double room) { held ??= new double[Basins.Count]; most ??= new double[Basins.Count]; shut += room; held[b.Number] += room; most[b.Number] += Under(deep, c) * room; }
-                foreach (var (at, (room, own)) in had.Places) Follow(at, room, own, kept, turned, Closed);
-                double all = shut; foreach (var (room, _) in kept.Places.Values) all += room;
-                if (held != null) { double inside = Now(had, deep); foreach (var b in Basins) if (held[b.Number] > 0) b.Water = System.Math.Min(b.Volume, b.Water + System.Math.Min(most[b.Number], inside * held[b.Number] / all)); }
-                if (all > 0) kept.Water = had.Water * (1 - shut / all); Stays(kept, turned);
+                var kept = new Holed { IsTank = had.IsTank }; double shut = 0; double[] held = null, most = null;
+                void Closed((int X, int Y, int Z, int Pool) p, double from, double to)
+                {
+                    held ??= new double[Basins.Count]; most ??= new double[Basins.Count]; int k = Of(p).Number; double full = Full(p), room = (to - from) * full; shut += room; held[k] += room; most[k] += Wet(deep, (p.X, p.Y, p.Z), from, to) * full;
+                }
+                foreach (var (at, (from, to, own)) in had.Places) Follow(at, from, to, own, kept, Closed); double all = shut; foreach (var (at, (from, to, _)) in kept.Places) all += (to - from) * Full(at);
+                if (held != null)
+                {
+                    double inside = old.Inside(had, deep); foreach (var b in Basins) if (held[b.Number] is > 0 and var part)
+                    {
+                        b.Water = System.Math.Min(b.Volume, b.Water + System.Math.Min(most[b.Number], inside * part / all)); if (part > best[b.Number].Weight) best[b.Number] = (part, 1, had.IsTank);
+                    }
+                }
+                if (all > 0) kept.Water = had.Water * (1 - shut / all); Stays(kept);
             }
             foreach (var was in old.Basins)
             {
-                var open = new Holed { Since = Clock() }; turned.Clear(); foreach (var (at, room) in was.Spots()) Follow(at, room, true, open, turned, null); if (Stays(open, turned)) (of ??= new())[was] = open;
+                var open = new Holed { IsTank = was.IsTank }; foreach (var (at, _) in was.Spots()) Follow(at, 0, old.Dry(at), true, open, null); if (Stays(open)) (of ??= new())[was] = open;
             }
-            // Walls beside it that are gone since the last map, and those behind them. The same for what was left of a room that is forgotten.
             if (Open != null) foreach (var open in Open)
             {
+                // Walls beside it that are gone since the last map, and those behind them. The same for what was left of a room that is forgotten.
                 var todo = new Stack<(int X, int Y, int Z)>(); foreach (var p in open.Places.Keys) todo.Push((p.X, p.Y, p.Z));
                 while (todo.TryPop(out var c)) foreach (var (dx, dy, dz) in FaceDirs)
                 {
-                    var o = (c.X + dx, c.Y + dy, c.Z + dz); if (Shut(o) == Sealed || old.Shut(o) != Sealed && loose?.Contains(o) != true) continue; bool any = false;
-                    foreach (var (q, r) in Places(o)) if (Dry(q) is < 1 and var now && !Open.Exists(e => e.Places.ContainsKey(q))) { open.Places[q] = (r * (1 - now), false); any = true; } if (any) todo.Push(o);
+                    var o = (c.X + dx, c.Y + dy, c.Z + dz); if (Shut(o) == Sealed || old.Shut(o) != Sealed && left?.Contains(o) != true) continue; bool any = false;
+                    foreach (var (q, _) in Places(o)) if (Dry(q) is < 1 and var now && !Open.Exists(e => e.Places.ContainsKey(q))) { open.Places[q] = (now, 1, false); any = true; } if (any) todo.Push(o);
                 }
+                // A block that was set there has pushed out what it is large.
+                open.Size = 0; open.Low = (0, int.MaxValue, 0); foreach (var (at, (from, to, own)) in open.Places) { open.Size += (to - from) * Full(at); if (own && at.Y < open.Low.Y) open.Low = (at.X, at.Y, at.Z); } open.Water = System.Math.Min(open.Water, open.Size);
             }
-            // A block that was set there has pushed out what it is large.
-            if (Open != null) foreach (var open in Open) { double room = 0; foreach (var (r, _) in open.Places.Values) room += r; open.Water = System.Math.Min(open.Water, room); }
             return of;
         }
 
-        /// <summary>Of how much of this place is it known what was there before: a room, one that stood open, or a wall? Everything else is the sea.</summary>
+        /// <summary>How far up in this place is it known what was there before: a room, one that stood open, or a wall? Everything above is the sea.</summary>
         double Known(HullMap old, (int X, int Y, int Z, int Pool) p)
         {
-            var c = (p.X, p.Y, p.Z); if (old.Shut(c) == Sealed) return 1; if (Same(old, c)) return old.Open != null && old.Open.Exists(o => o.Places.ContainsKey(p)) ? 1 : old.Dry(p);
+            var c = (p.X, p.Y, p.Z); if (old.Shut(c) == Sealed) return 1; if (Same(old, c)) { double up = old.Dry(p); if (old.Open != null) foreach (var o in old.Open) if (o.Places.TryGetValue(p, out var part)) up = System.Math.Max(up, part.To); return up; }
             if (old.Basins.Exists(b => b.Contains(p.X, p.Y, p.Z))) return 1; foreach (var (q, _) in old.Places(c)) if (old.Open != null && old.Open.Exists(o => o.Places.ContainsKey(q))) return 1; return 0;
         }
 
