@@ -944,14 +944,14 @@ namespace AtlasCore
 
         static bool ApplyBodyTerrainFloor(SubGridBody body, IWorldAccessor world, SideRegistry reg, out bool worldFloorHit)
         {
-            var min = body.LocalMin;
+            var min = body.LocalMin; var hangs = body.Map.HungAt;
             double maxPen = 0.0;
             SubGridBody deckHit = null;
 
             foreach (var c in body.Cells())
             {
                 if (c.Y > min.Y + 0.5) continue; // Bottom hull layer only
-                var wp = body.LocalToWorld(new Vec3d(c.X + 0.5, c.Y, c.Z + 0.5));
+                var wp = body.LocalToWorld(hangs != null && hangs.TryGetValue(c, out var h) ? new Vec3d(c.X + (h.X1 + h.X2) / 2, c.Y + h.Y1, c.Z + (h.Z1 + h.Z2) / 2) : new Vec3d(c.X + 0.5, c.Y, c.Z + 0.5));
                 int bx = (int)System.Math.Floor(wp.X);
                 int by = (int)System.Math.Floor(wp.Y);
                 int bz = (int)System.Math.Floor(wp.Z);
