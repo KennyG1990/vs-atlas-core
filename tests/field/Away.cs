@@ -8,6 +8,7 @@ using AtlasCore.Runtime;
 using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
 using Vintagestory.API.MathTools;
+using Vintagestory.API.Server;
 using Vintagestory.Server;
 
 public sealed partial class FieldChecks
@@ -41,6 +42,10 @@ public sealed partial class FieldChecks
         // Another world from the same save.
         var other=new SideRegistry(EnumAppSide.Server);AtlasSaveStore.DeserializeInto(AtlasSaveStore.Serialize(reg),other,api.World);var away=typeof(SideRegistry).GetProperty("Away",hidden).GetValue(other);
         var saved=(Vec3d)away.GetType().GetMethod("Where",hidden).Invoke(away,new object[]{other,"sailor",ba,null});Check(saved!=null && Off(saved,ship.LocalToWorld(stood))<.01,"the place aboard is in the save");
+        // The server falls over while somebody is aboard. Nobody has left, and still the last save knows where they stood.
+        var pilot=Somebody("pilot",ship.LocalToWorld(stood),ship);system.GetType().GetMethod("KeepAboard",hidden).Invoke(system,new object[]{reg,new IServerPlayer[]{pilot.Who}});var fell=new SideRegistry(EnumAppSide.Server);AtlasSaveStore.DeserializeInto(AtlasSaveStore.Serialize(reg),fell,api.World);
+        object Kept(SideRegistry r)=>typeof(SideRegistry).GetProperty("Away",hidden).GetValue(r);Vec3d Of(SideRegistry r)=>(Vec3d)Kept(r).GetType().GetMethod("Where",hidden).Invoke(Kept(r),new object[]{r,"pilot",ba,null});Kept(reg).GetType().GetMethod("Saved",hidden).Invoke(Kept(reg),null);
+        Check(Of(fell) is {} p1 && Off(p1,ship.LocalToWorld(stood))<.01 && Of(reg)==null,"after a crash the crew is aboard the ship that comes back, and nobody else is");reg.EntityCarriers.TryRemove(pilot.Who.Entity.EntityId,out _);
 
         // The ship is gone: the ground below it, not the air.
         var where=ship.LocalToWorld(stood);physics.RemoveBody(ship.Id);back=game.GetJoinPosition(sailor.Client).XYZ;Log($"without a ship they are {back.Y-o.Y-21:F2} above the land");

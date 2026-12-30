@@ -37,7 +37,7 @@ namespace AtlasCore.Runtime
         /// <summary>Of these, who came up at the surface, because their place is under water now. They are not aboard.</summary>
         readonly HashSet<string> swim = new();
 
-        internal void Clear() { spots.Clear(); placed.Clear(); swim.Clear(); }
+        internal void Clear() { spots.Clear(); aboard.Clear(); placed.Clear(); swim.Clear(); }
 
         /// <summary>Do they still stand there? Whoever flies off through everything keeps the deck they stood on last, and must not be brought back to it.</summary>
         internal static bool Still(Physics.SubGridBody body, Vec3d at, EntityPos now) => at != null && now.Dimension == 0 && body.LocalToWorld(at).SquareDistanceTo(now.XYZ) <= 12 * 12;
@@ -89,7 +89,12 @@ namespace AtlasCore.Runtime
                 if (has((int)System.Math.Floor(s.At.X), (int)System.Math.Floor(s.At.Y - .1), (int)System.Math.Floor(s.At.Z))) spots[who] = s with { Body = part };
         }
 
-        internal List<AtlasAwayDto> Pack() => spots.Select(x => new AtlasAwayDto { Player = x.Key, Body = x.Value.Body == Guid.Empty ? null : x.Value.Body.ToString("N"), X = x.Value.At.X, Y = x.Value.At.Y, Z = x.Value.At.Z, Wet = x.Value.Wet, Load = x.Value.Load }).ToList();
+        readonly Dictionary<string, Spot> aboard = new();
+        /// <summary>Who is in the game and aboard while it is saved. When the server falls over before they leave, the save knows where on the ship they were. For this one save only.</summary>
+        internal void Aboard(string player, (Guid Body, Vec3d At)? stood, bool wet, bool load) { if (player != null && stood is { } s) aboard[player] = new(s.Body, s.At.Clone(), wet, load); }
+        internal void Saved() => aboard.Clear();
+
+        internal List<AtlasAwayDto> Pack() => spots.Concat(aboard.Where(x => !spots.ContainsKey(x.Key))).Select(x => new AtlasAwayDto { Player = x.Key, Body = x.Value.Body == Guid.Empty ? null : x.Value.Body.ToString("N"), X = x.Value.At.X, Y = x.Value.At.Y, Z = x.Value.At.Z, Wet = x.Value.Wet, Load = x.Value.Load }).ToList();
         internal void Unpack(List<AtlasAwayDto> from)
         {
             Clear(); foreach (var d in from ?? new()) if (d.Player != null && new Vec3d(d.X, d.Y, d.Z) is var at && Physics.SubGridBody.IsFinite(at)) spots[d.Player] = new(Guid.TryParse(d.Body, out var id) ? id : Guid.Empty, at, d.Wet, d.Load);

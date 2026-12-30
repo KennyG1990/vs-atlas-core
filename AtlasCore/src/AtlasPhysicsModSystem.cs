@@ -264,7 +264,8 @@ namespace AtlasCore
         {
             if (sapi?.WorldManager?.SaveGame == null) return;
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
-            byte[] bytes = AtlasSaveStore.Serialize(reg);
+            KeepAboard(reg, sapi.World.AllOnlinePlayers.OfType<IServerPlayer>());
+            byte[] bytes; try { bytes = AtlasSaveStore.Serialize(reg); } finally { reg.Away.Saved(); }
             sapi.WorldManager.SaveGame.StoreData(AtlasSaveStore.SaveKey, bytes);
             sapi.Logger.Notification($"[atlasphysics] saved {reg.Bodies.Count} sub-grid bodies, {reg.Joints.GetAllHandles().Count} joints to SaveGame ({bytes.Length} bytes)");
         }
@@ -1324,10 +1325,19 @@ namespace AtlasCore
             players[from.Entity.EntityId] = (id, l, sapi.World.ElapsedMilliseconds);
         }
 
+        /// <summary>For this save: where on a ship everybody stands who is in the game. After a crash she comes back from it and may sail on, while her crew is still joining one by one.</summary>
+        void KeepAboard(SideRegistry reg, IEnumerable<IServerPlayer> who) { foreach (var p in who) if (p?.Entity is { } e) { var (stood, wet, load) = Stood(reg, e); reg.Away.Aboard(p.PlayerUID, stood, wet, load); } }
+
         /// <summary>Somebody leaves the game. Where they stood on a ship is kept for when they come back.</summary>
         void Leaves(IServerPlayer who)
         {
             if (who?.Entity is not { } e || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
+            var (stood, wet, load) = Stood(reg, e); reg.Away.Leaves(who.PlayerUID, stood, wet, load);
+        }
+
+        /// <summary>Where on a body somebody is right now, whether their head is under water there, and whether the body is a mere load.</summary>
+        ((Guid, Vec3d)?, bool Wet, bool Load) Stood(SideRegistry reg, EntityPlayer e)
+        {
             (Guid, Vec3d)? On()
             {
                 if (!e.Alive) return null;
@@ -1339,7 +1349,7 @@ namespace AtlasCore
                     if (b.BlockCount > 0 && b.WorldToLocal(e.Pos.XYZ) is var l && l.X > b.LocalMin.X - .5 && l.X < b.LocalMax.X + .5 && l.Z > b.LocalMin.Z - .5 && l.Z < b.LocalMax.Z + .5 && l.Y > b.LocalMin.Y - .2 && l.Y < b.LocalMax.Y + 2.5) return (b.Id, l);
                 return null;
             }
-            var stood = On(); reg.Away.Leaves(who.PlayerUID, stood, Away.Under(reg, sapi.World.BlockAccessor, e.Pos.XYZ), stood is { } s && reg.Bodies.TryGetValue(s.Item1, out var body) && body.Loose);
+            var stood = On(); return (stood, Away.Under(reg, sapi.World.BlockAccessor, e.Pos.XYZ), stood is { } s && reg.Bodies.TryGetValue(s.Item1, out var body) && body.Loose);
         }
 
         /// <summary>Their game has loaded, and the ship has gone on meanwhile. They stand where they stood, and their own game is told: from now on it says itself where they are.</summary>
