@@ -62,6 +62,23 @@ static class SpanBench
         }
     }
 
+    // The same with a cut at every place. The cut sits on a whole bay, so with another number of them one part can be too short for where it hangs, and has to be taken in slowly.
+    internal static void HauledAnywhere()
+    {
+        foreach (var (what, breaks, stretch) in new[] { ("flax", 39240.0, .08), ("chain", 98100, .02) }) foreach (double by in new[] { -1.5, 1.5 })
+        {
+            int cases = 0, other = 0; double fast = 0, most = 0; string worst = "";
+            foreach (double span in new[] { 12.0, 20 }) foreach (bool both in new[] { false, true }) for (int c = 1; c <= 9; c++)
+            {
+                double len = span * 1.0725 + (by < 0 ? 1.5 : 0); var r = new Ribbon(0, 1.4, len, .35, 18, breaks, stretch); r.Lay(new V3(0, 0, 0), new V3(0, 0, 1.4), new V3(span, 0, 0), new V3(span, 0, 1.4)); for (double t = 0; t < 4; t += Dt) r.Step(Dt, default);
+                int cut = (int)(r.N * c / 10.0), bays = r.N; r.SeverCable(false, cut); if (both) r.SeverCable(true, cut); for (double t = 0; t < 10; t += Dt) r.Step(Dt, default); cases++;
+                for (int i = 1; i <= 6; i++) { r.SetLength(len + by * i / 6); for (double t = 0; t < (i == 6 ? 3 : .5); t += Dt) { r.Step(Dt, default); fast = Math.Max(fast, Math.Max(r.VL.Max(p => p.Length), r.VR.Max(p => p.Length))); if (r.Strain > most) (most, worst) = (r.Strain, FormattableString.Invariant($"{span:0} blocks, cut at {c}0 % on {(both ? "both sides" : "one side")}")); } }
+                if (r.N != bays) other++;
+            }
+            Check($"a bridge of {what} that is cut anywhere and gets {Math.Abs(by):0.0} blocks {(by < 0 ? "shorter" : "longer")} does not jerk", other > cases / 2 && fast < 14 && most < .7, $"{cases} cases, {other} with another number of bays, fastest {fast:0.0} blocks a second, pull {most * 100:0} % at most, {worst}");
+        }
+    }
+
     /// <summary>What becomes of a bridge that loses its first post, whose posts stand back from the edge, or whose end is turned by its ship.</summary>
     internal static int Posts()
     {
@@ -536,7 +553,7 @@ static class SpanBench
             Check("past its end the deck holds whoever has a foot on it, and nobody else", wrong.Count == 0, $"{wrong.Count} of {asked} places wrong: {string.Join("; ", wrong.Take(4))}");
         }
 
-        Posts(); Hauled();
+        Posts(); Hauled(); HauledAnywhere();
 
         // Banks seldom face each other exactly. A deck between posts that stand askew bears what the square one does, and is as stiff when somebody walks at its edge.
         {

@@ -316,8 +316,8 @@ namespace AtlasCore.Physics
             Allocate(targetN);
             Carry(oldL, oldVL, wholeL, L, VL, IntactL); Carry(oldR, oldVR, wholeR, R, VR, IntactR);
             if (savedTowers != null) SetupTowers(savedTowers, sags, overs);
-            // What was still being drawn together goes on at that pace.
-            if (open) Reopen();
+            // What was still being drawn together goes on at that pace. And a cut sits on a whole bay, so what is left on one side of it can have become too short: that is taken in slowly as well.
+            if (open || State != 0) Reopen(.25);
             SetPlanks(oldPlanks);
             UpdateBounds();
             Wake();
@@ -475,11 +475,11 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>The same for a bridge that was saved while its ends were still being drawn together.</summary>
-        public void Reopen()
+        public void Reopen(double share = 1)
         {
             for (int i = 0; i < N; i++)
             {
-                double far = SegLen * (1 + Stretch); if (IntactL[i] && (L[i + 1] - L[i]).Length > far) openL[i] = (L[i + 1] - L[i]).Length - SegLen; if (!SingleCable && IntactR[i] && (R[i + 1] - R[i]).Length > far) openR[i] = (R[i + 1] - R[i]).Length - SegLen;
+                double far = SegLen * (1 + share * Stretch); if (IntactL[i] && (L[i + 1] - L[i]).Length > far) openL[i] = (L[i + 1] - L[i]).Length - SegLen; if (!SingleCable && IntactR[i] && (R[i + 1] - R[i]).Length > far) openR[i] = (R[i + 1] - R[i]).Length - SegLen;
                 open |= openL[i] > 0 || openR[i] > 0;
             }
             // What is further off than a load stretches it was still being taken up when the world was saved. Only under the heaviest load has one hanger more than a quarter of what the cables bear, and then the deck gives a few hundredths for a moment.
