@@ -3,6 +3,7 @@ using AtlasCore;
 using AtlasCore.Api;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
+using Vintagestory.API.Server;
 
 public sealed partial class FieldChecks
 {
@@ -36,6 +37,46 @@ public sealed partial class FieldChecks
         var body=physics.Assemble("Hay cart",found,new System.Collections.Generic.Dictionary<string,string>());
         Check(body.BlockCount==found.Count && ba.GetBlock(P(0,22,0)).Id==0,"and nothing of the load is left standing");
         Log($"mass {body.Mass:F0} kg");
+        Claimed(physics);
         Done();
+    }
+
+    // A ship in somebody's claimed harbour. The game is asked for a chest and for breaking a block aboard, by a stranger, by the owner of the ship and by the owner of the harbour.
+    void Claimed(IAtlasPhysicsApi physics)
+    {
+        int deck=Id("planks-oak-ud");var spot=P(60,20,0);ba.SetBlock(deck,spot);
+        var ship=physics.Assemble("Claimed",new[]{spot},new System.Collections.Generic.Dictionary<string,string>());ship.IsAnchored=true;
+        var block=physics.LivePos(ship.Id,0,0,0);Check(block!=null,"the block aboard has a place of its own");
+        var claims=api.World.Claims;var harbour=LandClaim.CreateClaim("Harbour",1);harbour.OwnedByPlayerUid="harbour";harbour.Areas.Add(new Cuboidi(spot.AddCopy(-5,-5,-5),spot.AddCopy(5,5,5)));claims.Add(harbour);
+        // What the game asks last, for a click as well as for breaking, and for a chest once more when it is opened.
+        bool May(string who,EnumBlockAccessFlags what)=>claims.TestAccess(Person.Called(who),block,what)==EnumWorldAccessResponse.Granted;
+        string Who(EnumBlockAccessFlags what)=>string.Join(" ",new[]{"stranger","owner","mate","harbour"}.Where(w=>May(w,what)));
+        try
+        {
+            string all="stranger owner mate harbour",use=Who(EnumBlockAccessFlags.Use),hack=Who(EnumBlockAccessFlags.BuildOrBreak);
+            Log($"without an owner: use {use}, break {hack}");Check(use==all && hack==all,"a body that says nothing of its owners stays open");
+            ship.SetTag("atlasOwners","owner, mate");use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
+            Log($"with owners: use {use}, break {hack}");Check(use=="owner mate harbour" && hack=="owner mate harbour","a claim keeps strangers from what is aboard, and nobody else");
+            harbour.AllowUseEveryone=true;use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
+            Check(use==all && hack=="owner mate harbour","what a claim allows everybody it allows aboard too");harbour.AllowUseEveryone=false;
+            ship.SetPose(ship.Position.AddCopy(0,40,0),new AtlasQuatD(0,0,0,1));Check(Who(EnumBlockAccessFlags.Use)==all,"outside the claim everybody can use it");
+        }
+        finally{claims.Remove(harbour);physics.RemoveBody(ship.Id);}
+    }
+
+    // A player of the server without a game behind it: as much of one as the game asks about before it looks at the claims.
+    class Person : Vintagestory.Server.ServerPlayer
+    {
+        string uid;
+        Person() : base(null,null) {}
+        public static Person Called(string who)
+        {
+            void Set(System.Type on,object it,string field,object to)=>on.GetField(field,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).SetValue(it,to);
+            var data=new Vintagestory.Server.ServerWorldPlayerData{GameMode=EnumGameMode.Survival};Set(typeof(Vintagestory.Server.ServerWorldPlayerData),data,"Entityplayer",new EntityPlayer());Set(typeof(Vintagestory.Server.ServerWorldPlayerData),data,"connected",true);
+            var p=(Person)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Person));p.uid=who;p.serverdata=new Vintagestory.Server.ServerPlayerData();Set(typeof(Vintagestory.Server.ServerPlayer),p,"worlddata",data);return p;
+        }
+        public override string PlayerUID=>uid;
+        public override IPlayerRole Role {get=>new Vintagestory.Common.PlayerRole();set{}}
+        public override bool HasPrivilege(string code)=>code==Privilege.useblock || code==Privilege.buildblocks;
     }
 }
