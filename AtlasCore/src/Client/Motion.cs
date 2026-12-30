@@ -47,7 +47,7 @@ namespace AtlasCore.Client
         double now => clock.Elapsed.TotalSeconds;
         FieldInfo cameraFrom, physicsFrom;
         object camera;
-        double sendIn, sinceContact; long lastContact; bool saidAboard, saidSpan;
+        double sendIn, sinceContact; long lastContact, saidRides; bool saidAboard, saidSpan;
 
         readonly RopeView ropes;
 
@@ -158,16 +158,19 @@ namespace AtlasCore.Client
             TellServer(reg, dt);
         }
 
+        /// <summary>Whose feet are on the deck for this player: their own, or those of the animal they steer.</summary>
+        static Entity Feet(EntityPlayer me) => me.MountedOn?.MountSupplier is { Controller: { } steers, OnEntity: { } mount } && steers.EntityId == me.EntityId ? mount : me;
+
         void CarrySelfSpan(SideRegistry reg)
         {
-            var me = capi.World.Player.Entity;
+            var self = capi.World.Player.Entity; var me = Feet(self);
             if (!reg.SpanCarriers.TryGetValue(me.EntityId, out var sc) || !reg.Spans.TryGetValue(sc.SpanId, out var span)) return;
             if (capi.World.ElapsedMilliseconds - sc.LastContactMs > 250 || span.Sim.State is 3 or 4 or 5) { reg.SpanCarriers.TryRemove(me.EntityId, out _); return; }
             if (!span.Sim.SampleSurface(sc.U, sc.V, out var nowSurf, out _, out _)) return;
             var nowW = Rope.Of(nowSurf);
             var delta = nowW - sc.LastSurfacePos;
             sc.LastSurfacePos = nowW;
-            if (delta.LengthSq() > 1e-10 && delta.LengthSq() < 4.0) { var to = me.Pos.XYZ + delta; to.Y += CollisionPatches.KeptUp(me, me.Pos.XYZ, to, () => CollisionPatches.Under(span, me, to)); MoveSelf(to); }
+            if (delta.LengthSq() > 1e-10 && delta.LengthSq() < 4.0) { var to = me.Pos.XYZ + delta; to.Y += CollisionPatches.KeptUp(me, me.Pos.XYZ, to, () => CollisionPatches.Under(span, me, to)); if (me == self) MoveSelf(to); else MoveMount(me, to); }
         }
 
         /// <summary>Puts this player exactly there, in all three places at once.</summary>
@@ -178,6 +181,14 @@ namespace AtlasCore.Client
             if (physicsFrom != null && me.GetBehavior<EntityBehaviorPlayerPhysics>() is { } phys && physicsFrom.GetValue(phys) is Vec3d p1) p1.Set(to);
             if (cameraFrom?.GetValue(camera) is Vec3d p2) p2.Add(by);
             me.Pos.SetPos(to.X, to.Y, to.Z);
+        }
+
+        /// <summary>The same for the animal under this player, and the player goes along.</summary>
+        void MoveMount(Entity mount, Vec3d to)
+        {
+            var by = to - mount.Pos.XYZ; Find();
+            if (physicsFrom != null && mount.GetBehavior<EntityBehaviorControlledPhysics>() is { } phys && physicsFrom.GetValue(phys) is Vec3d p1) p1.Add(by);
+            mount.Pos.SetPos(to.X, to.Y, to.Z); MoveSelf(capi.World.Player.Entity.Pos.XYZ + by);
         }
 
         void Place(SubGridBody body, Track t)
@@ -294,15 +305,17 @@ namespace AtlasCore.Client
                 net.SendPacket(new AtlasAboardPacket { BodyId = body.Id.ToString("N"), X = (float)l.X, Y = (float)l.Y, Z = (float)l.Z });
             }
 
-            if (!reg.SpanCarriers.TryGetValue(me.EntityId, out var sc) || !reg.Spans.ContainsKey(sc.SpanId) || capi.World.ElapsedMilliseconds - sc.LastContactMs > 250)
+            // Who rides stands on nothing themselves. The animal speaks for both, and when they get off the server sees it again by itself.
+            var feet = Feet(me); long rides = feet == me ? 0 : feet.EntityId; if (saidSpan && saidRides != rides) { if (saidRides == 0) net.SendPacket(new AtlasSpanRidePacket()); saidSpan = false; }
+            if (!reg.SpanCarriers.TryGetValue(feet.EntityId, out var sc) || !reg.Spans.ContainsKey(sc.SpanId) || capi.World.ElapsedMilliseconds - sc.LastContactMs > 250)
             {
-                if (saidSpan) net.SendPacket(new AtlasSpanRidePacket());
+                if (saidSpan) net.SendPacket(new AtlasSpanRidePacket { Rides = rides });
                 saidSpan = false;
             }
             else
             {
-                saidSpan = true;
-                net.SendPacket(new AtlasSpanRidePacket { SpanId = sc.SpanId.ToString("N"), U = (float)sc.U, V = (float)sc.V });
+                saidSpan = true; saidRides = rides;
+                net.SendPacket(new AtlasSpanRidePacket { SpanId = sc.SpanId.ToString("N"), U = (float)sc.U, V = (float)sc.V, Rides = rides });
             }
         }
 

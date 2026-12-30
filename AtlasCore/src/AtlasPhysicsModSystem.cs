@@ -1310,13 +1310,15 @@ namespace AtlasCore
         void OnSpanRide(IServerPlayer from, AtlasSpanRidePacket m)
         {
             if (from?.Entity == null || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
-            if (string.IsNullOrEmpty(m?.SpanId)) { reg.SpanCarriers.TryRemove(from.Entity.EntityId, out _); return; }
+            // Whoever rides moves the animal on their own computer, and only that knows where it stands. They can speak for the one under them and for no other.
+            Entity who = from.Entity; if (m?.Rides is > 0 and var under) { if (from.Entity.MountedOn?.MountSupplier?.OnEntity is not { } mount || mount.EntityId != under) return; who = mount; }
+            if (string.IsNullOrEmpty(m?.SpanId)) { reg.SpanCarriers.TryRemove(who.EntityId, out _); return; }
             if (!Guid.TryParse(m.SpanId, out var sid) || !reg.Spans.TryGetValue(sid, out var span)) return;
             if (!float.IsFinite(m.U) || !float.IsFinite(m.V)) return;
             double u = System.Math.Clamp(m.U, 0, 1), v = System.Math.Clamp(m.V, -1, 1);
             if (!span.Sim.SampleSurface(u, v, out var surf, out _, out _)) return;
-            if (Rope.Of(surf).SquareDistanceTo(from.Entity.Pos.XYZ) > 10 * 10) return;
-            reg.SpanCarriers[from.Entity.EntityId] = new SpanCarrierState
+            if (Rope.Of(surf).SquareDistanceTo(who.Pos.XYZ) > 10 * 10) return;
+            reg.SpanCarriers[who.EntityId] = new SpanCarrierState
             {
                 SpanId = sid, U = u, V = v, LastSurfacePos = Rope.Of(surf), LastContactMs = sapi.World.ElapsedMilliseconds
             };
@@ -1664,7 +1666,7 @@ namespace AtlasCore
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (reg == null || cells == null || !reg.Bodies.TryGetValue(id, out var body)) return null;
             var want = new HashSet<(int, int, int)>(cells.Select(c => (c.X, c.Y, c.Z))); var mine = body.SnapshotCells().Where(c => want.Contains((c.X, c.Y, c.Z))).ToList(); if (mine.Count == 0 || mine.Count >= body.BlockCount) return null;
-            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) if (k != "atlas.keepChunks") made.SetTag(k, v);
+            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) if (k != "atlas.keepChunks") made.SetTag(k, v); foreach (var (k, v) in body.ServerTags) made.SetServerTag(k, v);
             made.SetBlocks(mine.Select(c => (c.X, c.Y, c.Z, c.BlockCode, c.BlockEntityNbt))); made.Draw();
             // Every block keeps its own place in the body, and with it its place in the world and its speed.
             (made.RotationQuat, made.PrevRotationQuat) = (body.RotationQuat, body.PrevRotationQuat); made.Position = body.LocalToWorld(made.LocalCenterOfMass); made.PrevPosition = body.PrevLocalToWorld(made.LocalCenterOfMass);
@@ -1967,6 +1969,7 @@ namespace AtlasCore
         public void SetSpanSlat(Guid id, int index, bool present) => spans?.SetSlat(id, index, present);
         public void SetSpanSlatMass(Guid id, double slatKgPerBlock) => spans?.SetSlatMass(id, slatKgPerBlock);
         public void CutSpanCable(Guid id, bool rightSide, double along) => spans?.CutCable(id, rightSide, along);
+        public bool MendSpanCable(Guid id, bool rightSide, RopeEnd a, RopeEnd b) => spans?.MendCable(id, rightSide, a, b) == true;
         public event System.Action<ISpan> SpanBroke;
         public event System.Action<ISpan, bool> SpanCableCut;
         public event System.Action<ISpan, int> SpanEndCameOff;

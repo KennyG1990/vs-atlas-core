@@ -27,8 +27,10 @@ public sealed partial class FieldChecks
             var origin=P(-5,12,0);
             ba.SetBlock(wood,origin);
             body=sim.Assemble("berth check",new[]{origin},new Dictionary<string,string>{{"fieldMirror","1"}});
-            body.IsAnchored=true;
+            body.IsAnchored=true;body.SetServerTag("fieldSecret","1 2 3");body.SetServerTag("gone","x");body.SetServerTag("gone",null);
         }
+        var packet=AtlasCore.Persistence.AtlasSaveStore.ToSnapshotDto((AtlasCore.Physics.SubGridBody)body);
+        Check(body.ServerTags.Count==1 && body.ServerTags["fieldSecret"]=="1 2 3" && !body.Tags.ContainsKey("fieldSecret") && packet.ServerTags==null && packet.Tags.All(t=>t.Key!="fieldSecret"),restored?"what only the server knows about a body is there after a restart, and in no packet":"what only the server knows about a body is in no packet");
         BlockPos Live(int x,int y,int z)=>sim.LivePos(body.Id,x,y,z);
         void Sync()=>body.SetBlock(0,0,0,log);
         if(!restored)

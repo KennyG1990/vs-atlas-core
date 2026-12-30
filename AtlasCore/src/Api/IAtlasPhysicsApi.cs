@@ -378,6 +378,13 @@ namespace AtlasCore.Api
         IReadOnlyDictionary<string, string> Tags { get; }
 
         void SetTag(string key, string value);
+        /// <summary>
+        /// What only the server knows about this body. Saved with it like the tags, and never sent to anybody: for places and settings that are nobody else's business. Always empty on a player's side.
+        /// A key here has nothing to do with a tag of the same name.
+        /// </summary>
+        IReadOnlyDictionary<string, string> ServerTags { get; }
+        /// <summary>Server only. Nothing as value takes it away.</summary>
+        void SetServerTag(string key, string value);
         /// <summary>Local positions of all blocks of this body.</summary>
         IReadOnlyList<BlockPos> GetBlockPositions();
         string GetBlockCode(int lx, int ly, int lz);
@@ -688,6 +695,12 @@ namespace AtlasCore.Api
         /// <summary>Server only. Updates deck slat mass (kg per linear block) when decking material changes (e.g. bamboo, planks, logs, stone masonry, steel grate).</summary>
         void SetSpanSlatMass(Guid id, double slatKgPerBlock);
         void CutSpanCable(Guid id, bool rightSide, double along);
+        /// <summary>
+        /// Server only. Puts a whole cable in the place of a torn one, between these two knots and as long as the other one, or ties one again that came off its post. The deck comes level within a few seconds, with whoever
+        /// stands on it, and the bridge is <see cref="SpanState.Intact"/> from the call on. The torn rope is gone, and that side has a new one of its own. False, and nothing has changed, when that side is whole, when both
+        /// are torn, for a bridge on one rope, and when a knot holds nothing or the two lie further apart than the cable is long.
+        /// </summary>
+        bool MendSpanCable(Guid id, bool rightSide, RopeEnd a, RopeEnd b);
         /// <summary>Server only. A span cable snapped under overload.</summary>
         event System.Action<ISpan> SpanBroke;
         /// <summary>Server only. A span cable was cut (true = right rail).</summary>
