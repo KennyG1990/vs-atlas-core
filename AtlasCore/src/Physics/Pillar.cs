@@ -3,8 +3,8 @@ using System.Collections.Generic;
 
 namespace AtlasCore.Physics
 {
-    /// <summary>One block of a pillar: the bending moment the joint of a full block bears, the pressure in newtons on a square metre, what it weighs, whether it is the ground, and how much of its square metre it fills. A fence post a sixteenth.</summary>
-    internal readonly record struct PillarBlock(double Joint, double Press, double Kg, bool Ground, double Area = 1);
+    /// <summary>One block of a pillar: the bending moment the joint of a full block bears, the pressure in newtons on a square metre, what it weighs, whether it is the ground, how much of its square metre it fills, and whether it is earth. A fence post fills a sixteenth.</summary>
+    internal readonly record struct PillarBlock(double Joint, double Press, double Kg, bool Ground, double Area = 1, bool Earth = false);
 
     /// <summary>A pull somewhere on a pillar, in newtons, with where it takes hold. A stay only holds against others: up to as much, and only the way it points.</summary>
     internal readonly record struct PillarPull(V3 At, V3 Force, bool Stay = false);
@@ -37,7 +37,7 @@ namespace AtlasCore.Physics
         {
             var p = new Pillar { TopX = x, TopY = y, TopZ = z }; if (block(x, y, z) is not { } top) return p;
             if (top.Ground) { p.Stands = true; return p; }
-            var seeds = new List<(int X, int Z)> { (x, z) }; long mark = 17; int massive = 0;
+            var seeds = new List<(int X, int Z)> { (x, z) }; long mark = 17; int massive = 0; var earth = new List<(long Mark, int Cells)>();
             for (int h = y; h > y - Deep && seeds.Count > 0; h--)
             {
                 var cells = new List<Cell>(); var seen = new HashSet<(int, int)>(); var queue = new Queue<(int X, int Z)>(); bool ground = false;
@@ -53,8 +53,12 @@ namespace AtlasCore.Physics
                 }
                 if (ground) { p.Stands = true; break; }
                 if (cells.Count == 0) break;
-                p.levels.Add((h, cells)); seeds.Clear(); double least = Least(cells); foreach (var c in cells) { seeds.Add((c.X, c.Z)); if (Strong(c) >= least) mark = unchecked(mark + (((c.X * 1000003L + c.Z) * 1000003 + h) * 1000003 + (long)c.B.Joint + (long)(c.B.Area * 4096) * 7919) * 6364136223846793005L); }
-                massive = cells.Count == (2 * Wide + 1) * (2 * Wide + 1) ? massive + 1 : 0; if (massive >= Massive) { p.Stands = true; break; }
+                p.levels.Add((h, cells)); seeds.Clear(); double least = Least(cells); long dug = 0; foreach (var c in cells) { seeds.Add((c.X, c.Z)); if (Strong(c) < least) continue; long more = unchecked((((c.X * 1000003L + c.Z) * 1000003 + h) * 1000003 + (long)c.B.Joint + (long)(c.B.Area * 4096) * 7919) * 6364136223846793005L); mark = unchecked(mark + more); if (c.B.Earth) dug = unchecked(dug + more); }
+                earth.Add((dug, cells.FindAll(c => c.B.Earth).Count));
+                massive = cells.Count == (2 * Wide + 1) * (2 * Wide + 1) ? massive + 1 : 0; if (massive < Massive) continue;
+                // It is a hill. Its earth is land and not part of what stands on it: one may dig there, and a stay that is tied down there holds.
+                for (int i = p.levels.Count - 1; i >= 0 && (i >= p.levels.Count - Massive || earth[i].Cells > cells.Count / 2); i--) { mark = unchecked(mark - earth[i].Mark); foreach (var c in p.levels[i].Cells) if (c.B.Earth) p.all.Remove((c.X, p.levels[i].Y, c.Z)); }
+                p.Stands = true; break;
             }
             p.Mark = mark; return p;
         }

@@ -52,6 +52,15 @@ public sealed partial class FieldChecks
             Slab(-20,10,lane-1,lane+3);var low=Low(from,to);for(int x=0;x<=10;x++)for(int z=lane-1;z<=lane+3;z++)ba.SetBlock(low.Id,P(x,20,z));
             edges.Add((low.CollisionBoxes[0].Y2,low,Sled("edge",-7,lane)));lane+=7;
         }
+        // The same half block for a cart on four wheels, and a flight of two.
+        api.World.GetBlock(Id("log-placed-birch-ud")).Attributes=new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasMass\":60,\"atlasRoll\":true,\"atlasRollAxis\":\"x\"}"));
+        ISubGridBody Cart(double x,double z){var b=Put("cart","planks-birch-ud",4,1,3,x,floor+1.01,z);foreach(var (i,k) in new[]{(0,0),(3,0),(0,2),(3,2)})b.SetBlock(i,-1,k,"game:log-placed-birch-ud");b.SetPose(b.Position+(new Vec3d(o.X+x,floor+1.01,o.Z+z)-b.LocalToWorld(new Vec3d())),new AtlasQuatD(0,0,0,1));return b;}
+        double Tread(ISubGridBody b)=>Foot(b)-1;var half=edges[2].Block;double step=edges[2].High;var carts=new List<ISubGridBody>();
+        foreach(int stairs in new[]{1,2}){Slab(-20,14,lane-1,lane+4);for(int x=0;x<=14;x++)for(int z=lane-1;z<=lane+4;z++)if(stairs==2 && x>0){ba.SetBlock(rock,P(x,20,z));}else ba.SetBlock(half.Id,P(x,20,z));carts.Add(Cart(-7,lane));lane+=8;}
+        // A hull on the bottom of a basin with a hole beside its floor: a floor of stone, the rest of planks, a hold of 42 cubic metres. The hole is closed after some seconds.
+        int sea=Id("water-still-7");for(int x=28;x<=42;x++)for(int z=-36;z<=-18;z++)for(int y=19;y<=33;y++){if(y==19 || x is 28 or 42 || z is -36 or -18)ba.SetBlock(rock,P(x,y,z));else if(y<33)ba.SetBlock(sea,P(x,y,z),BlockLayersAccess.Fluid);}
+        var hulk=sim.CreateBody("loads hulk",new Vec3d(o.X+33,floor+.02,o.Z-31));for(int x=0;x<5;x++)for(int y=0;y<4;y++)for(int z=0;z<9;z++)if((y is 0 or 3 || x is 0 or 4 || z is 0 or 8) && !(x==0 && y==1 && z==4))hulk.SetBlock(x,y,z,y==0?"game:rock-granite":"game:planks-oak-ud");
+        hulk.SetPose(hulk.Position+(new Vec3d(o.X+33,floor+.02,o.Z-31)-hulk.LocalToWorld(new Vec3d())),new AtlasQuatD(0,0,0,1));int rooms=-1;double holds=0,lay=0,rose=0;
         // A joint to somebody who is not there.
         bool joined=sim.TryCreateJoint(new JointSpec{Type=JointType.RevoluteHinge,BodyAId=still.Id,BodyBId=Guid.NewGuid(),LocalAnchorA=new Vec3d(1,1,1),LocalAnchorB=new Vec3d(),Stiffness=1},out _,out string whyNot);
 
@@ -61,6 +70,9 @@ public sealed partial class FieldChecks
             if(act==0 && time>4){act=1;empty=first.Tension;stands=Sled("stands",6,-16,Middle(first)+.05);falls=Sled("falls",6,-8,Middle(second)+3);}
             if(time>1 && time<9.5){Drive(over,3);double x=over.LocalToWorld(new Vec3d(2,0,1)).X-o.X;if(x is >2 and <14){double a=Above(third,over);overLow=Math.Min(overLow,a);overTop=Math.Max(overTop,a);}}
             if(time>1 && time<4)foreach(var e in edges)Drive(e.Body,3);
+            if(time>1 && time<5)foreach(var c in carts)Drive(c,3);
+            if(rooms<0 && time>9){rooms=hulk.Cavities.Count;lay=Foot(hulk);hulk.SetBlock(0,1,4,"game:planks-oak-ud");}
+            if(rooms>=0 && time<20){holds=hulk.Cavities.Sum(c=>c.Water);rose=Math.Max(rose,Foot(hulk)-lay);}
             if(act>0 && time>7)deepest=Math.Min(deepest,Math.Min(Above(first,stands),Above(second,falls)));
             // Everything on the first floor is asleep by now, or it says that it is not.
             if(act==1 && (time>12 && new[]{top,rides,stays,dug,still}.All(b=>b.IsSleeping) || time>20))
@@ -80,6 +92,8 @@ public sealed partial class FieldChecks
             Log($"dug from {dugFrom:F2} to {Foot(dug):F2}, the other one woke: {wokeStill}");
             Log($"on a bridge: a sled of {stands.Mass:F0} kg, the pull went from {empty:F0} to {first.Tension:F0} N, never deeper than {deepest:F2} in the deck; drawn over {overLow:F2} to {overTop:F2} above it, came to {over.LocalToWorld(new Vec3d()).X-o.X:F1} and {Foot(over):F2} high; bridges {first.State} {second.State} {third.State}");
             foreach(var e in edges)Log($"an edge of {e.High:F3} ({e.Block.Code}): the sled got to {e.Body.LocalToWorld(new Vec3d(4,0,1)).X-o.X:F1}, {Foot(e.Body):F2} high");
+            foreach(var c in carts)Log($"a cart on four wheels and an edge of {step:F3}: got to {c.LocalToWorld(new Vec3d(4,0,1)).X-o.X:F1}, {Tread(c):F2} high");
+            Log($"a hull of {hulk.Mass:F0} kg on the bottom at {lay:F2}: {rooms} rooms while it was open, {holds:F1} cubic metres of water in it after it was closed, rose by {rose:F2}");
             Log($"a joint to nobody: {joined}, {whyNot}");
             Check(top.Mass>under.Mass*8 && under.Mass<320,"the stone weighs eight times as much as the sled");
             Check(slept,"what lies on something falls asleep");
@@ -92,6 +106,9 @@ public sealed partial class FieldChecks
             Check(first.Tension>empty*1.2,"the bridge bears the sled");
             Check(overLow>-.12 && over.LocalToWorld(new Vec3d()).X-o.X>16 && Math.Abs(Foot(over))<.1,"a sled is drawn over a bridge from bank to bank");
             Check(edges.All(e=>e.High<.3?e.Body.LocalToWorld(new Vec3d(4,0,1)).X-o.X>1:e.Body.LocalToWorld(new Vec3d(4,0,1)).X-o.X<.3),"a sled passes an edge of a quarter block and stops at half a block");
+            Check(carts[0].LocalToWorld(new Vec3d(4,0,1)).X-o.X>3 && Math.Abs(Tread(carts[0])-step)<.1,"a cart on wheels gets over half a block");
+            Check(carts[1].LocalToWorld(new Vec3d(4,0,1)).X-o.X>3 && Math.Abs(Tread(carts[1])-1)<.1,"and up two of them one after the other");
+            Check(rooms==0 && holds>40 && rose<.3,"a hold that is closed on the bottom is full, and the hull stays down");
             Check(edges.All(e=>Foot(e.Body)>-.05),"nothing is pulled through ground that is one block thick");
             Check(!joined && whyNot!=null,"a joint to a body that is not there is refused");
             Done();

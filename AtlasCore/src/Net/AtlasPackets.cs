@@ -423,6 +423,14 @@ namespace AtlasCore.Net
         [ProtoMember(5)] public bool OverrideActive;
     }
 
+    /// <summary>To one player: the ships near them whose crew they are, and those they came with, by their ids. The game asks on their side as well before it opens anything.</summary>
+    [ProtoContract]
+    public sealed class AtlasRightsPacket
+    {
+        [ProtoMember(1)] public string[] Crew;
+        [ProtoMember(2)] public string[] Came;
+    }
+
     public static class AtlasPackets
     {
         public const string ChannelName = "atlasphysics";
@@ -441,6 +449,7 @@ namespace AtlasCore.Net
             ch.RegisterMessageType<AtlasSpansPacket>();
             ch.RegisterMessageType<AtlasSpanRidePacket>();
             ch.RegisterMessageType<AtlasSeaPacket>();
+            ch.RegisterMessageType<AtlasRightsPacket>();
         }
     }
 }

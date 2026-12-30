@@ -514,7 +514,7 @@ namespace AtlasCore.Runtime
             var boxes = b.GetCollisionBoxes(ba, at); if (boxes is not { Length: > 0 }) return null;
             if (!piled && Ground(b)) return new PillarBlock(0, 0, 0, true);
             double joint = Matter.JointMoment(b); string code = b.FirstCodePart();
-            return new PillarBlock(joint, code is "hay" or "strawbedding" ? .1e6 : joint * 6 * 12, Weights.Of(b, boxes), false, Weights.Bears(boxes));
+            return new PillarBlock(joint, code is "hay" or "strawbedding" ? .1e6 : joint * 6 * 12, Weights.Of(b, boxes), false, Weights.Bears(boxes), piled);
         }
 
         /// <summary>What may press down on this block from above, in newtons. With at: what somebody says is there, in place of the world.</summary>

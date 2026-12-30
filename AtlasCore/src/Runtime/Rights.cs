@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AtlasCore.Api;
+using AtlasCore.Net;
 using AtlasCore.Physics;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
@@ -37,27 +38,32 @@ namespace AtlasCore.Runtime
 
         /// <summary>
         /// Is this player in a group with one of the owners right now? The game knows that of owners who are not there as well, so no mod has to keep a list of its crew.
-        /// Only the server knows it. A player's own game lets whoever is in any group at all try, and the server has the last word.
+        /// A group that anybody can join by themselves is no crew. Only the server knows all this, and tells a player's own game about the ships near them.
         /// </summary>
-        static bool Mates(ICoreAPI api, IPlayer player, IEnumerable<string> owners)
+        static bool Mates(ICoreAPI api, IPlayer player, SubGridBody body)
         {
-            var mine = player.Groups?.Where(g => g is { GroupUid: > 0, Level: not EnumPlayerGroupMemberShip.None }).Select(g => g.GroupUid).ToList(); if (mine is not { Count: > 0 }) return false; if (api is not ICoreServerAPI server) return true;
-            return owners.Any(o => server.PlayerData.GetPlayerDataByUid(o)?.PlayerGroupMemberships is { } theirs && mine.Any(g => theirs.TryGetValue(g, out var m) && m is { Level: not EnumPlayerGroupMemberShip.None }));
+            if (api is not ICoreServerAPI server) return AtlasGridRegistry.ForSide(EnumAppSide.Client)?.Guests.ToldCrew.Contains(body.Id) == true;
+            bool Open(int id) => server.Groups?.PlayerGroupsById is { } all && all.TryGetValue(id, out var g) && string.Equals(g?.JoinPolicy, "everyone", StringComparison.OrdinalIgnoreCase);
+            var mine = player.Groups?.Where(g => g is { GroupUid: > 0, Level: not EnumPlayerGroupMemberShip.None } && !Open(g.GroupUid)).Select(g => g.GroupUid).ToList(); if (mine is not { Count: > 0 }) return false;
+            return Named(body, Owners).Any(o => server.PlayerData.GetPlayerDataByUid(o)?.PlayerGroupMemberships is { } theirs && mine.Any(g => theirs.TryGetValue(g, out var m) && m is { Level: not EnumPlayerGroupMemberShip.None }));
         }
+
+        internal static bool Owned(SubGridBody body) => Named(body, Owners).Any() || GroupsOf(body).Any();
+        /// <summary>Is she theirs, or are they of her crew?</summary>
+        internal static bool Crew(ICoreAPI api, IPlayer player, SubGridBody body) => Named(body, Owners).Contains(player.PlayerUID) || GroupsOf(body).Any(g => player.GetGroup(g) is { Level: not EnumPlayerGroupMemberShip.None }) || Mates(api, player, body);
 
         /// <summary>The claim that keeps this player from this block aboard. Nothing when they may, and for every block that is not aboard.</summary>
         static LandClaim Foreign(ICoreAPI api, IPlayer player, BlockPos pos, EnumBlockAccessFlags what)
         {
-            if (Berths.At(api.Side, pos) is not { } body || !Named(body, Owners).Any() && !GroupsOf(body).Any()) return null;
-            if (Named(body, Owners).Contains(player.PlayerUID) || GroupsOf(body).Any(g => player.GetGroup(g) is { Level: not EnumPlayerGroupMemberShip.None }) || Mates(api, player, Named(body, Owners))) return null;
+            if (Berths.At(api.Side, pos) is not { } body || !Owned(body) || Crew(api, player, body)) return null;
             bool use = what == EnumBlockAccessFlags.Use;
             if (player.WorldData?.CurrentGameMode == EnumGameMode.Creative && player.HasPrivilege(use ? Privilege.useblockseverywhere : Privilege.buildblockseverywhere)) return null;
             if (Berths.Real(api.Side, pos) is not { } at || api.World.Claims?.Get(at) is not { Length: > 0 }) return null;
             // A door is one that people may walk through where the claim lets them pass. Its upper half only knows where the door itself is, and the game asks there.
             bool Way(BlockPos p) => api.World.BlockAccessor.GetBlock(p)?.GetInterface<IClaimTraverseable>(api.World, p) is { } way && way.AllowTraverse();
             bool door = use && (Way(pos) || api.World.BlockAccessor.GetBlock(pos) is IMultiblockOffset part && part.GetControlBlockPos(pos) is { } whole && Way(whole));
-            // Whoever came with the ship is not locked in. Only the server knows who that is: a player's own game lets everybody aboard try.
-            if (door && (api.Side == EnumAppSide.Client ? Inside(body, player.Entity) : AtlasGridRegistry.ForSide(EnumAppSide.Server)?.Guests.Came(player.PlayerUID, body.Id) == true)) return null;
+            // Whoever came with the ship is not locked in. Only the server knows who that is, and tells their own game.
+            if (door && AtlasGridRegistry.ForSide(api.Side)?.Guests is { } guests && (api.Side == EnumAppSide.Client ? guests.ToldCame.Contains(body.Id) : guests.Came(player.PlayerUID, body.Id))) return null;
             return Closed(api, player, at, what, door);
         }
 
@@ -66,6 +72,13 @@ namespace AtlasCore.Runtime
         {
             if (who == null || body.BlockCount == 0) return false; var l = body.WorldToLocal(Berths.Real(who).XYZ);
             return l.X > body.LocalMin.X - .5 && l.X < body.LocalMax.X + .5 && l.Z > body.LocalMin.Z - .5 && l.Z < body.LocalMax.Z + .5 && l.Y > body.LocalMin.Y - .5 && l.Y < body.LocalMax.Y + 2.5;
+        }
+
+        /// <summary>Does she lie, all of her, where nobody minds this player?</summary>
+        internal static bool Free(ICoreAPI api, IPlayer player, SubGridBody body)
+        {
+            Vec3d lo = body.LocalMin, hi = body.LocalMax; double y = (lo.Y + hi.Y) / 2; bool At(double x, double z) => Closed(api, player, body.LocalToWorld(new Vec3d(x, y, z)).AsBlockPos, EnumBlockAccessFlags.Use) == null;
+            return At((lo.X + hi.X) / 2, (lo.Z + hi.Z) / 2) && At(lo.X, lo.Z) && At(lo.X, hi.Z) && At(hi.X, lo.Z) && At(hi.X, hi.Z);
         }
 
         /// <summary>The claim that keeps this player from doing that at this place in the world.</summary>
@@ -82,28 +95,48 @@ namespace AtlasCore.Runtime
     }
 
     /// <summary>
-    /// Who came with a ship: whoever is aboard, and was so at some place where no claim keeps them from anything. In somebody's harbour they may open the doors and hatches of this ship, and nothing else, or they would sit in a cabin that is locked.
-    /// Whoever steps aboard in that harbour did not come with her. It ends when they leave the ship, and is kept with their place on deck when they leave the game.
+    /// Who came with a ship: whoever is aboard, and was so while all of her lay where no claim keeps them from anything. In somebody's harbour they may open the doors and hatches of this ship, and nothing else, or they would sit in a cabin that is locked.
+    /// Whoever steps aboard in that harbour did not come with her. It ends when they leave the ship, and is kept with their place on deck when they leave the game. On a crate on her deck they are still aboard her.
     /// </summary>
     internal sealed class Guests
     {
-        readonly Dictionary<string, (Guid Body, bool Came)> aboard = new(); double lookedAt;
+        readonly Dictionary<(string Player, Guid Body), bool> aboard = new(); readonly Dictionary<string, string> told = new(); double lookedAt;
+        /// <summary>In a player's own game: the ships near them whose crew they are, and those they came with.</summary>
+        internal readonly HashSet<Guid> ToldCrew = new(), ToldCame = new();
 
-        internal void Clear() { aboard.Clear(); lookedAt = 0; }
-        internal bool Came(string player, Guid body) => player != null && aboard.TryGetValue(player, out var g) && g.Came && g.Body == body;
+        internal void Clear() { aboard.Clear(); told.Clear(); ToldCrew.Clear(); ToldCame.Clear(); lookedAt = 0; }
+        internal bool Came(string player, Guid body) => player != null && aboard.TryGetValue((player, body), out bool came) && came;
 
         /// <summary>They stand on this body, or are back on it with what was known of them when they left the game.</summary>
-        internal void On(string player, Guid body, bool came = false) { if (player != null && (!aboard.TryGetValue(player, out var g) || g.Body != body || came && !g.Came)) aboard[player] = (body, came); }
+        internal void On(string player, Guid body, bool came = false) { if (player != null && (!aboard.TryGetValue((player, body), out bool had) || came && !had)) aboard[(player, body)] = came; }
 
-        /// <summary>Once a second: who has left the ship, and who is at a place by now where nobody minds them.</summary>
-        internal void Look(ICoreAPI api, SideRegistry reg, double time)
+        /// <summary>A part has come off a body. Whoever came with the whole came with the part, if they are on it: who is not is taken out at the next look.</summary>
+        internal void Parts(Guid body, Guid part) { foreach (var (k, came) in aboard.Where(x => x.Key.Body == body).ToList()) On(k.Player, part, came); }
+
+        /// <summary>Once a second: who has left the ship, and who is on one by now that lies where nobody minds them. What changes for somebody their own game is told, so that no door opens there and shuts again.</summary>
+        internal void Look(ICoreAPI api, SideRegistry reg, double time, System.Action<IServerPlayer, AtlasRightsPacket> tell = null)
         {
             if (time - lookedAt < 1 && time >= lookedAt) return; lookedAt = time;
-            foreach (var (who, g) in aboard.ToArray())
+            foreach (var (k, came) in aboard.ToArray())
             {
-                if (api.World.PlayerByUid(who) is not { Entity: { } e } p || !reg.Bodies.TryGetValue(g.Body, out var body) || !Rights.Inside(body, e)) { aboard.Remove(who); continue; }
-                if (!g.Came && Rights.Closed(api, p, Berths.Real(e).AsBlockPos, EnumBlockAccessFlags.Use) == null) aboard[who] = (g.Body, true);
+                if (api.World.PlayerByUid(k.Player) is not { Entity: { } e } p || !reg.Bodies.TryGetValue(k.Body, out var body) || !Rights.Inside(body, e)) { aboard.Remove(k); continue; }
+                if (!came && Rights.Free(api, p, body)) aboard[k] = true;
             }
+            if (tell == null) return; var owned = reg.Bodies.Values.Where(b => b.BlockCount > 0 && Rights.Owned(b)).ToList(); var there = new HashSet<string>();
+            foreach (var p in api.World.AllOnlinePlayers.OfType<IServerPlayer>())
+            {
+                if (p.ConnectionState != EnumClientState.Playing || p.Entity is not { } e) continue; there.Add(p.PlayerUID); var at = Berths.Real(e).XYZ;
+                var near = owned.FindAll(b => b.Position.SquareDistanceTo(at) < (b.BoundingRadius + 24) * (b.BoundingRadius + 24)); string[] Of(System.Predicate<SubGridBody> which) => near.FindAll(which).Select(b => b.Id.ToString("N")).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                var now = new AtlasRightsPacket { Crew = Of(b => Rights.Crew(api, p, b)), Came = Of(b => Came(p.PlayerUID, b.Id)) }; string all = string.Join(",", now.Crew) + "|" + string.Join(",", now.Came);
+                if ((told.TryGetValue(p.PlayerUID, out var had) ? had : "|") == all) continue; told[p.PlayerUID] = all; tell(p, now);
+            }
+            foreach (var gone in told.Keys.Where(k => !there.Contains(k)).ToList()) told.Remove(gone);
+        }
+
+        internal void Told(AtlasRightsPacket m)
+        {
+            void Take(HashSet<Guid> into, string[] from) { into.Clear(); foreach (var s in from ?? Array.Empty<string>()) if (Guid.TryParse(s, out var id)) into.Add(id); }
+            Take(ToldCrew, m?.Crew); Take(ToldCame, m?.Came);
         }
     }
 }
