@@ -219,6 +219,19 @@ static class StackBench
             Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, _) => y is 9 or 12 || y == 11 && x is 10 or 11); Block Bar(int id, string code, float from, float to) { var b = HungBench.Make(id, code, 0, EnumBlockMaterial.Wood, false); b.CollisionBoxes = new[] { new Cuboidf(from, 0, 0, to, 1, 1) }; return b; } Block bar0 = Bar(7, "one", 0, .1f), bar1 = Bar(8, "other", .9f, 1); foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 11).ToList()) HungBench.Yard.At[at] = at.Item1 == 10 ? bar0 : bar1;
             var lifted = Put("crate", 10.5, 10.2, 10.3); pulls[lifted] = lifted.Mass * 1.05 * Air.Gravity; Run(4); double top = lifted.LocalToWorld(new Vec3d(0, 1, 0)).Y; Check("a crate that rises slowly gets up to the ceiling", top is > 11.95 and < 12.02, $"its top is at {top - 12:0.00} from it, {lifted.LocalToWorld(new Vec3d()).X - 10.5:0.00} aside");
         }
+        // Rafts from very light to heavy, let down on still water flat and leaning. Each comes to rest as deep as it is heavy. The water stands seven eighths high in its block.
+        foreach (double kg in new[] { 5.0, 7, 14, 29, 40, 100, 400 }) foreach (bool leans in new[] { false, true })
+        {
+            Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (_, _, _) => false); HungBench.Fill(land, 20); HungBench.Make(12, "plate", 0, EnumBlockMaterial.Wood, false).Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse(FormattableString.Invariant($"{{\"atlasMass\":{kg}}}")));
+            var plate = Put("plate", 13, 20 - kg / 1000 + .1, 14, 5, 3); if (leans) plate.SetPose(plate.Position, new AtlasQuatD(0, 0, Math.Sin(.06), Math.Cos(.06))); double Foot() => plate.LocalToWorld(new Vec3d(2.5, 0, 1.5)).Y - 19.875; double top = -9, late = 0, leant = 0;
+            for (int k = 0; k < 20 / Dt; k++)
+            {
+                Forces.Apply(plate, world, land, Array.Empty<IBuoyancyField>(), default, Dt); plate.LinearVelocity = plate.LinearVelocity + plate.AccumulatedForce * (Dt / plate.Moves); plate.AngularVelocity = plate.AngularVelocity + plate.Spin(plate.AccumulatedTorque) * Dt; plate.AccumulatedForce.Set(0, 0, 0); plate.AccumulatedTorque.Set(0, 0, 0); if (plate.LinearVelocity.Length() > 35) plate.LinearVelocity *= 35 / plate.LinearVelocity.Length(); HungBench.Move(plate, Dt);
+                top = Math.Max(top, Foot()); if (k * Dt > 10) { late = Math.Max(late, plate.LinearVelocity.Length()); leant = Math.Max(leant, Math.Acos(Math.Clamp(plate.DirectionToWorld(new Vec3d(0, 1, 0)).Y, -1, 1)) * 57.3); }
+            }
+            Check(FormattableString.Invariant($"a raft of {kg} kg on a square block lies still on still water") + (leans ? ", let down leaning" : ""), top < .3 && late < .05 && leant < 1 && Math.Abs(Foot() + kg / 1000) < .01, $"never higher than {top:0.00}, after ten seconds at most {late:0.000} a second and leaning {leant:0.0}, {-Foot():0.000} deep");
+        }
+        HungBench.Yard.Wet = null;
         // A sled on a bridge never sleeps, the stone on it does. When their land is not loaded for five minutes the sled is left alone, and the stone may not go on pressing.
         Start(); sled = Put("sled", 10, 10, 10, 3, 3); stone = Put("stone", 11, 11, 11); Run(1); Sleep(stone); paused.Add(sled.Id); Run(300); paused.Clear(); double jolt = 0; for (int k = 0; k < 40; k++) { Run(Dt); jolt = Math.Max(jolt, sled.LinearVelocity.Length() + sled.AngularVelocity.Length() + stone.LinearVelocity.Length()); } Check("what sleeps on a body that is left alone does not pile up weight on it", jolt < .1 && Near(Ground(sled), 2800), $"after five minutes it moves with {jolt:0.00} at most, {Ground(sled):0} kg on the ground");
         // Aboard a ship that floats: a stone on a sled, and one that sleeps on the deck.

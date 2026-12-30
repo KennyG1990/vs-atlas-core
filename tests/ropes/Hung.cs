@@ -44,6 +44,13 @@ static class HungBench
         for (int x = 0; x < 32; x++) for (int y = 0; y < 32; y++) for (int z = 0; z < 32; z++) if (solid(x, y, z)) { Yard.At[(x, y, z)] = rock; int k = y << 10 | z << 5 | x, q = (y >> 2) << 6 | (z >> 2) << 3 | x >> 2; bits[k >> 6] |= 1ul << (k & 63); parts[q >> 6] |= 1ul << (q & 63); }
         part.GetField("Solid").SetValue(section, bits); part.GetField("SolidParts").SetValue(section, parts); part.GetField("Checked").SetValue(section, 0L); ((IDictionary)typeof(Land).GetField("sections", inside).GetValue(land)).Add((0, 0, 0), section); return land;
     }
+    /// <summary>Water in that land up to a height, everywhere where there is no block.</summary>
+    internal static void Fill(Land land, int high)
+    {
+        const BindingFlags inside = BindingFlags.NonPublic | BindingFlags.Instance; var section = ((IDictionary)typeof(Land).GetField("sections", inside).GetValue(land))[(0, 0, 0)]; var bits = new ulong[512]; var parts = new ulong[8]; Yard.Wet = (_, y, _) => y < high;
+        for (int k = 0; k < high << 10; k++) { bits[k >> 6] |= 1ul << (k & 63); int q = (k >> 12) << 6 | (k >> 7 & 7) << 3 | (k & 31) >> 2; parts[q >> 6] |= 1ul << (q & 63); }
+        section.GetType().GetField("Wet").SetValue(section, bits); section.GetType().GetField("WetParts").SetValue(section, parts);
+    }
     /// <summary>One step on, with the speed that the contacts have left it.</summary>
     internal static void Move(SubGridBody b, double dt)
     {

@@ -479,6 +479,8 @@ namespace AtlasCore.Physics
                 V3 aL = turn.In(new V3(w.Z, 0, -w.X));
                 V3 upNegL = turn.In(new V3(0, -1, 0));
                 double lmx = 0, lmy = 0, lmz = 0;
+                // What the ripples take is added up on its own: the area at the surface, its speed, and how that turns the body, in its own frame and in that of the world.
+                double area = 0, slow = 0, smx = 0, smy = 0, smz = 0, stx = 0, stz = 0;
                 var wets = map.Wets;
                 foreach (var b in map.Bulks)
                 {
@@ -538,7 +540,9 @@ namespace AtlasCore.Physics
                                 double inv2h = 0.5 / half;
                                 double part = (depth + half) * inv2h;
                                 cube = part * c.Fill;
-                                lift = Air.Water * cube * G - 1300.0 * System.Math.Min(1, c.Fill * inv2h) * ((v.Y + aL.X * dx + aL.Y * dy + aL.Z * dz) - bVy);
+                                lift = Air.Water * cube * G;
+                                double open = System.Math.Min(1, c.Fill * inv2h), takes = open * ((v.Y + aL.X * dx + aL.Y * dy + aL.Z * dz) - bVy);
+                                area += open; slow += takes; smx += dx * takes; smy += dy * takes; smz += dz * takes;
                             }
                             under += cube; fy += lift; lmx += dx * lift; lmy += dy * lift; lmz += dz * lift;
                         }
@@ -559,9 +563,15 @@ namespace AtlasCore.Physics
                         }
                         double cube = part * c.Fill, lift = Air.Water * cube * G;
                         // A hull that bobs relative to the wave surface makes radiating ripples that carry the energy off.
-                        if (part < 1) lift -= 1300.0 * System.Math.Min(1, c.Fill / (2 * c.Half)) * ((v.Y + w.Z * r.X - w.X * r.Z) - waveVy);
+                        if (part < 1) { double open = System.Math.Min(1, c.Fill / (2 * c.Half)), takes = open * ((v.Y + w.Z * r.X - w.X * r.Z) - waveVy); area += open; slow += takes; stx -= r.Z * takes; stz += r.X * takes; }
                         under += cube; fy += lift; tx -= r.Z * lift; tz += r.X * lift;
                     }
+                }
+                if (area > 0)
+                {
+                    // The force holds for a whole step. On a hull of a few kilograms it would take more than the speed there is, and throw it out of still water. So it takes half of that at the most: from 33 kg on a square block on it is what it always was.
+                    double ripples = System.Math.Min(1300.0, body.Moves / (2 * area * dt));
+                    fy -= ripples * slow; lmx -= ripples * smx; lmy -= ripples * smy; lmz -= ripples * smz; tx -= ripples * stx; tz -= ripples * stz;
                 }
                 if (lmx != 0 || lmy != 0 || lmz != 0)
                 {
