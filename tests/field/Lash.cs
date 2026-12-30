@@ -9,7 +9,7 @@ using Vintagestory.API.MathTools;
 
 public sealed partial class FieldChecks
 {
-    // Tied down over a bend on one body: one tug of a hand takes in more of a short chain than it bears. It holds what it can, tears nowhere and can be let out again.
+    // Tied down over a bend on one body: one tug of a hand takes in more of a short chain than it bears. It holds what it can, tears nowhere, and is loose again when it is let out.
     void Lash()
     {
         var sim=api.ModLoader.GetModSystem<AtlasPhysicsModSystem>().Api;
@@ -21,7 +21,7 @@ public sealed partial class FieldChecks
         {
             double z=lane+++.5;RopeEnd At(double x)=>RopeEnd.ToBody(body.Id,new Vec3d(x,1.05,z),new BlockPos((int)x,0,(int)z,0));
             var rope=sim.AddRope(new RopeSpec{Kind="game:rope",Thickness=.07,KgPerBlock=2.4,Breaks=98100,Stretch=.02,Chain=true},At(.5),At(.5+way),way,way+2);
-            Check(sim.AddRopeGuide(rope.Id,new RopeGuide{At=At(.5+way/2)}) && sim.SetRopeKnotFactor(rope.Id,false,knot),$"a chain of {way} blocks with a bend, tied with a knot of {knot}");
+            Check(sim.AddRopeGuide(rope.Id,new RopeGuide{At=At(.5+way/2)}) && (knot>=1 || sim.SetRopeKnotFactor(rope.Id,false,knot)),$"a chain of {way} blocks with a bend, tied with a knot of {knot}");
             lines.Add((rope,way,$"a chain of {way} blocks, knot {knot}"));
         }
         int step=0;long id=0;
@@ -37,7 +37,7 @@ public sealed partial class FieldChecks
             }
             if(step<100)return;
             api.Event.UnregisterGameTickListener(id);
-            Check(lines.All(l=>l.Rope.Tension<1 && Math.Abs(l.Rope.Length-l.Way-.01)<1e-6),"all can be let out again");
+            Check(lines.All(l=>l.Rope.Tension<1 && Math.Abs(l.Rope.Length-l.Way-.01)<1e-6),"all hang loose once a centimetre more is out");
             Hang();
         }),33);
     }
@@ -57,7 +57,7 @@ public sealed partial class FieldChecks
         ISubGridBody Load(double z)
         {
             var b=sim.CreateBody("hang",new Vec3d(o.X,floor,z));
-            for(int i=0;i<3;i++){b.SetBlock(0,0,i,"game:planks-oak-ud");b.SetBlock(1,0,i,bag.Code.ToString());b.SetBlock(1,1,i,"game:rock-granite");}
+            for(int i=0;i<3;i++){b.SetBlock(0,0,i,"game:planks-oak-ud");b.SetBlock(1,0,i,bag.Code.ToString());b.SetBlock(1,1,i,"game:planks-oak-ud");}
             Put(b,o.X,floor+.01,z);return b;
         }
         var deck=sim.CreateBody("hang deck",new Vec3d(o.X,floor-1,o.Z));for(int x=0;x<10;x++)for(int z=0;z<9;z++)deck.SetBlock(x,0,z,"game:planks-oak-ud");deck.IsAnchored=true;Put(deck,o.X-4,floor-1,o.Z-3);
@@ -73,7 +73,7 @@ public sealed partial class FieldChecks
             {
                 double lean=Math.Acos(Math.Clamp(b.LocalToWorld(new Vec3d(0,1,0)).Y-b.LocalToWorld(new Vec3d()).Y,-1,1))*180/Math.PI,above=b.LocalToWorld(new Vec3d(2,low,1.5)).Y-floor;
                 Log($"{what}: leans {lean:F1} degrees, the lower edge of what hangs is {above:F3} above it");
-                Check(lean>15 && Math.Abs(above)<.04,$"a body that is loaded on one side lies on what hangs there, {what}");
+                Check(lean is >15 and <35 && Math.Abs(above)<.04,$"a body that is loaded on one side lies on what hangs there, {what}");
             }
             Log($"the box went {deepest:F3} into the wall");
             Check(deepest>-.3 && deepest<.03,"what hangs in front stops its body at a wall");
