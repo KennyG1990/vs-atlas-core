@@ -377,6 +377,10 @@ namespace AtlasCore.Api
         double BoundingRadius { get; }
         IReadOnlyDictionary<string, string> Tags { get; }
 
+        /// <summary>
+        /// A mod may use any key. One of them means something here: <c>atlasOwners</c>, the player ids of those whose own this body is, with commas between them. With it a land claim protects the blocks aboard like those on
+        /// the ground, from everybody but its owners. Without it nobody is kept from them, wherever the body is. <c>World.Claims.TestAccess</c> gives the same answer for a block aboard.
+        /// </summary>
         void SetTag(string key, string value);
         /// <summary>
         /// What only the server knows about this body. Saved with it like the tags, and never sent to anybody: for places and settings that are nobody else's business. Always empty on a player's side.

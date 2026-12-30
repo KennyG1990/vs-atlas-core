@@ -99,7 +99,7 @@ namespace AtlasCore
             resting = Rests(api);
             if (resting) return;
             if (api.ObjectCache != null) api.ObjectCache[ObjectCacheApiKey] = (IAtlasPhysicsApi)this;
-            CollisionPatches.Install();
+            CollisionPatches.Install(); Rights.Watch(api);
         }
 
         public override void StartServerSide(ICoreServerAPI api)
