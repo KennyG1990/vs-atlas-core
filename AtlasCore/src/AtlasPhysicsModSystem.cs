@@ -325,6 +325,7 @@ namespace AtlasCore
             Doze(reg, list, dt);
             WakeFloatingInWaves(list, dt);
             var aboard = players.Select(p => KeyValuePair.Create(p.Key, p.Value.Body)).Concat(reg.EntityCarriers.Select(c => KeyValuePair.Create(c.Key, c.Value.BodyId))).ToList();
+            Blows.Begin();
             while (owedTime >= StepSeconds)
             {
                 owedTime -= StepSeconds;
@@ -332,7 +333,7 @@ namespace AtlasCore
                 seaWaveFrame = Waves.BuildFrame(simTime, seaWindX, seaWindZ, seaScale);
                 Step(reg, list, StepSeconds);
                 // After every step and not once a tick: a server that hangs takes ten of them at once, and something fast passes right through people meanwhile.
-                Blows.Deal(reg, sapi, simTime, StepSeconds, aboard);
+                Blows.Deal(reg, sapi, simTime, StepSeconds, owedTime, aboard);
             }
             ropes.FlushEntityTethers();
             RideWavesSwimmers(reg, dt);
