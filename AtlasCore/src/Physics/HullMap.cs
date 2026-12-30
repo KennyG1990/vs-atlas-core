@@ -187,6 +187,9 @@ namespace AtlasCore.Physics
         public (int X, int Y, int Z)[] Feet = Array.Empty<(int, int, int)>();     // lower corners of the underside
         /// <summary>Optional per-foot anisotropic gear/runner axis (0 = normal, 1..2 = wheel X/Z, 4..9 = runner grade 0..2 X/Z); null when body has none.</summary>
         internal byte[] FootRoll;
+        /// <summary>For every corner of the outside which way it rolls: only where a wheel stands on it. And the blocks that are wheels.</summary>
+        internal byte[] RimRoll;
+        internal HashSet<(int X, int Y, int Z)> Wheels;
         public (int X, int Y, int Z)[] Rim = Array.Empty<(int, int, int)>();      // corners of every open side and top: what bumps into walls and ceilings
         /// <summary>What hangs on a block of the body stands on the ground with the corners of its own box: eight for each, the four lower ones first.</summary>
         internal V3[] Hung = Array.Empty<V3>();
@@ -602,6 +605,9 @@ namespace AtlasCore.Physics
                     fr[k] = r < 255 ? r : (byte)0;
                 }
                 map.FootRoll = fr;
+                // Runners slide, and are no wheels.
+                foreach (var c in cells) if (c.RollAxis is 1 or 2 && c.Hard && !hard[I(c.X - x0, c.Y - y0, c.Z - z0) - up1]) (map.Wheels ??= new()).Add((c.X, c.Y, c.Z));
+                if (map.Wheels != null) { map.RimRoll = new byte[map.Rim.Length]; for (int k = 0; k < map.Rim.Length; k++) { int at = I(map.Rim[k].X - x0, map.Rim[k].Y - y0, map.Rim[k].Z - z0); if (foot[at] && cornerRoll[at] is 1 or 2) map.RimRoll[k] = cornerRoll[at]; } }
             }
             var chunks = new List<Chunk>(); int fi = 0, ri = 0, oi = 0;
             while (fi < map.Feet.Length || ri < map.Rim.Length || oi < map.Outer.Length)
