@@ -32,6 +32,9 @@ namespace AtlasCore.Runtime
 
         internal void Clear() { spots.Clear(); placed.Clear(); }
 
+        /// <summary>Do they still stand there? Whoever flies off through everything keeps the deck they stood on last, and must not be brought back to it.</summary>
+        internal static bool Still(Physics.SubGridBody body, Vec3d at, EntityPos now) => at != null && now.Dimension == 0 && body.LocalToWorld(at).SquareDistanceTo(now.XYZ) <= 12 * 12;
+
         /// <summary>They leave. Whoever gives up while the game still loads has never been away from where they were.</summary>
         internal void Leaves(string player, (Guid Body, Vec3d At)? stood)
         {
@@ -69,17 +72,18 @@ namespace AtlasCore.Runtime
             Clear(); foreach (var d in from ?? new()) if (d.Player != null && new Vec3d(d.X, d.Y, d.Z) is var at && Physics.SubGridBody.IsFinite(at)) spots[d.Player] = (Guid.TryParse(d.Body, out var id) ? id : Guid.Empty, at);
         }
 
-        /// <summary>The ground or the water right below. The same place as long as the land there is not loaded: the game asks once more when it is.</summary>
+        /// <summary>The ground or the water right below. The same place as long as the land there is not loaded: the game asks once more when it is. It loads only the one column for that, so what lies next to it need not be there.</summary>
         static Vec3d Below(IBlockAccessor ba, Vec3d at)
         {
             const double half = .3; var pos = new BlockPos(0);
             for (int y = (int)System.Math.Floor(at.Y + .1); y > 0; y--)
             {
+                pos.Set((int)System.Math.Floor(at.X), y, (int)System.Math.Floor(at.Z)); if (ba.GetChunkAtBlockPos(pos) == null) return at;
                 double top = double.MinValue;
                 for (int x = (int)System.Math.Floor(at.X - half); x <= (int)System.Math.Floor(at.X + half); x++)
                     for (int z = (int)System.Math.Floor(at.Z - half); z <= (int)System.Math.Floor(at.Z + half); z++)
                     {
-                        pos.Set(x, y, z); if (ba.GetChunkAtBlockPos(pos) == null) return at;
+                        pos.Set(x, y, z); if (ba.GetChunkAtBlockPos(pos) == null) continue;
                         if (ba.GetBlock(pos, BlockLayersAccess.Fluid)?.IsLiquid() == true) top = System.Math.Max(top, y + .5);
                         foreach (var b in ba.GetBlock(pos, BlockLayersAccess.Solid)?.GetCollisionBoxes(ba, pos) ?? Array.Empty<Cuboidf>())
                             if (b != null && x + b.X1 < at.X + half && x + b.X2 > at.X - half && z + b.Z1 < at.Z + half && z + b.Z2 > at.Z - half) top = System.Math.Max(top, y + b.Y2);

@@ -108,7 +108,7 @@ static class Bench
         {
             var boxes = rail ? new List<RopeWall> { new() { Min = new V3(-3, -1, -.5), Max = new V3(0, 0, .5) }, new() { Min = new V3(-.12, 0, -.5), Max = new V3(0, .9, .5), Shut = 4 } } : Enumerable.Range(1, 9).Select(k => new RopeWall { Min = new V3(-1, -k, -.5), Max = new V3(0, 1 - k, .5), Shut = k == 1 ? 4 : 12 }).ToList();
             void Near(V3 lo, V3 hi, List<RopeWall> into) { foreach (var b in boxes) if (b.Max.X > lo.X && b.Min.X < hi.X && b.Max.Y > lo.Y && b.Min.Y < hi.Y && b.Max.Z > lo.Z && b.Min.Z < hi.Z) into.Add(b); }
-            var way = new List<(V3 At, double W)>(); var near = new List<RopeWall>(); double worst = 0, before = 0; int bent = 0, twice = 0; long ticks = 0, rounds = 0;
+            var way = new List<(V3 At, double W)>(); var near = new List<RopeWall>(); double worst = 0, before = 0; int bent = 0, twice = 0; long ticks = 0, rounds = 0; var rungs = new List<(int I, double F)>(); double apart = 0, close = 9, was = 0, link = 0; int count = 0;
             for (int place = 0; place < 40; place++)
             {
                 double d = .1 + .8 * place / 39; var knot = new V3(rail ? -d - .12 : -d, 0, 0); double top = rail ? .9 : 0, len = 7; int n = RopeLine.PiecesFor(len, false); var p = new V3[n + 1];
@@ -129,7 +129,13 @@ static class Bench
                     if (place > 5) { ticks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; rounds++; }
                 }
                 bent += found.Count(b => b != null); twice += found.Count(b => b is { } x && (x.Last - x.Edge).Length > .01); before = Math.Max(before, Deepest(null)); worst = Math.Max(worst, Deepest(found));
+                // Along the way as it is drawn now. By the number of the points instead of by length, rungs stood close together before an edge and far apart behind it.
+                var along = new double[way.Count]; for (int i = 1; i < way.Count; i++) { double l = (way[i].At - way[i - 1].At).Length; along[i] = along[i - 1] + l; link = Math.Max(link, l * 3 * (r.P.Length - 1) / r.Length); }
+                double At((int I, double F) q) => along[q.I] + (along[q.I + 1] - along[q.I]) * q.F; RopeWay.Even(way, r.Length, .224, .32, rungs); count = Math.Max(count, Math.Abs(rungs.Count - 22));
+                for (int i = 1; i < rungs.Count; i++) { double l = At(rungs[i]) - At(rungs[i - 1]); (apart, close) = (Math.Max(apart, l), Math.Min(close, l)); }
+                double old = 0; for (double s = .224; s < r.Length; s += .32) { double q = s / r.Length * (way.Count - 1); int i = Math.Min(way.Count - 2, (int)q); double l = At((i, q - i)); if (old > 0) was = Math.Max(was, l - old); old = l; }
             }
+            Check($"rungs and links over {(rail ? "a railing" : "the edge of a post")} are evenly spaced", apart < .33 && close > .3 && count == 0 && link < 1.6, $"rungs {close:0.000} to {apart:0.000} apart, by points up to {was:0.00}, the longest link is {link:0.00} times the usual one");
             double us = ticks * 1e6 / System.Diagnostics.Stopwatch.Frequency / rounds;
             Check($"a rope over {(rail ? "a railing" : "the edge of a post")} is drawn round it", worst < .01 && before > .03 && bent > 20, $"40 places of the knot, {bent} pieces with an edge, {twice} of them with two, {worst:0.000} deep in the wood at most, {before:0.000} with a curve from point to point. {us:0.0} millionths of a second for each rope without asking for blocks");
         }
@@ -228,6 +234,7 @@ static class Bench
         if (only.Length > 0 && only[0] == "span") { System.Environment.ExitCode = SpanBench.All(); return; }
         if (only.Length > 0 && only[0] == "down") { LetDown(); return; }
         if (only.Length > 0 && only[0] == "wound") { Wound(); return; }
+        if (only.Length > 0 && only[0] == "back") { System.Environment.ExitCode = BackBench.All(); return; }
         if (only.Length > 0 && only[0] == "drawn") { Drawn(); return; }
         if (only.Length > 0 && only[0] == "brakes") { Brakes(); BrakesMore(); Emptied(); return; }
         if (only.Length > 0 && only[0] == "edges") { Edges(only.Length > 1); return; }

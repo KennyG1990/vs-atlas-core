@@ -20,7 +20,9 @@ namespace AtlasCore.Physics
                 if (bends?[i] is { } e)
                 {
                     double l1 = (e.Edge - b).Length, l2 = (e.Last - e.Edge).Length, all = l1 + l2 + (c - e.Last).Length;
-                    way.Add((b, i)); way.Add((e.Edge, i + l1 / all)); if (l2 > .01) way.Add((e.Last, i + (l1 + l2) / all)); continue;
+                    Leg(b, e.Edge, 0, l1); if (l2 > .01) Leg(e.Edge, e.Last, l1, l2); Leg(e.Last, c, l1 + l2, all - l1 - l2); continue;
+                    // As finely divided as the rest: a chain has links of one length.
+                    void Leg(V3 from, V3 to, double at, double l) { int parts = System.Math.Max(1, (int)System.Math.Round(l * steps / all)); for (int k = 0; k < parts; k++) { double f = (double)k / parts; way.Add((from + (to - from) * f, i + (at + l * f) / all)); } }
                 }
                 // Towards an edge it already runs the way the edge lies, not the way the next point does.
                 V3 a = i == 0 ? b : bends?[i - 1] is { } was ? was.Last : p[i - 1], d = i + 1 == n ? c : bends?[i + 1] is { } next ? next.Edge : p[i + 2];
@@ -31,6 +33,18 @@ namespace AtlasCore.Physics
                 }
             }
             way.Add((p[n], n));
+        }
+
+        /// <summary>Places along the drawn way that are equally far apart, for the rungs of a ladder: between which two places of the way each lies, and how far on. The way is told for how long a rope, so that a rung does not come and go while it stretches.</summary>
+        internal static void Even(List<(V3 At, double W)> way, double length, double first, double each, List<(int I, double F)> places)
+        {
+            places.Clear(); double all = 0; for (int i = 0; i + 1 < way.Count; i++) all += (way[i + 1].At - way[i].At).Length;
+            double part = all / System.Math.Max(1e-9, length), gone = 0, next = first * part; int count = (int)System.Math.Ceiling((length - first) / each - 1e-9);
+            for (int i = 0; i + 1 < way.Count && places.Count < count; i++)
+            {
+                double l = (way[i + 1].At - way[i].At).Length; while (places.Count < count && next <= gone + l) { places.Add((i, l < 1e-9 ? 0 : (next - gone) / l)); next += each * part; }
+                gone += l;
+            }
         }
     }
 }
