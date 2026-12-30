@@ -1,6 +1,6 @@
 # Buildings stand on something, or they fall
 
-**Wanted:** buildings follow the same physics as everything else. Requested on 26 December 2026.
+**Goal:** buildings follow the same physics as everything else.
 
 **Today:** take away every wall of a house and the roof stays in the air.
 
