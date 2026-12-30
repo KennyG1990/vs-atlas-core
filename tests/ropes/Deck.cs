@@ -51,6 +51,8 @@ static class DeckBench
             var way = (team - front).Normalize(); double now = Sled.LinearVelocity.Dot(way); if (now >= fast) return; var jolt = way * Math.Min((fast - now) * Sled.Mass, 26 * Dt * (Sled.Mass + (Cargo?.Mass ?? 0)));
             Sled.LinearVelocity += jolt * (1 / Sled.Mass); Sled.AngularVelocity += Sled.Spin(SubGridBody.Cross(front - Sled.Position, jolt));
         }
+        /// <summary>Set down in the open air, a hundred blocks from the bridge.</summary>
+        public void Away() { Sled.SetPose(Sled.Position.AddCopy(0, 100, 0), Sled.Rotation); GroundContacts.Solve(Sled, world, land, null, Dt, out _, null); }
         public double Kg => Sled.Decks?.Sum(l => l.Kg.Sum()) ?? 0;
         public Vec3d Low(double x) => Sled.LocalToWorld(new Vec3d(x, 0, 1));
         /// <summary>How far its underside is from the deck, in the middle and at both ends.</summary>
@@ -79,6 +81,10 @@ static class DeckBench
             // What a light sled carries can be many times its own weight.
             var laden = new Scene(300, 98100, .02, 14, 10); for (int k = 0; k < 6 / Dt; k++) laden.Step(0); laden.With(2600); for (int k = 0; k < 15 / Dt; k++) laden.Step(0); double lies = Math.Abs(laden.Cargo.LocalToWorld(new Vec3d()).DistanceTo(laden.Sled.LocalToWorld(new Vec3d(1, 1, 0)))); Check("a stone of 2.6 t on a sled of 300 kg weighs on the bridge", Math.Abs(laden.Kg - 2900) < 150 && lies < .15 && laden.Bridge.Sim.State == 0, $"{laden.Kg:0} kg of 2900, the stone has moved {lies:0.00} on the sled");
             // Only on the level: where the sled tips over the edge of the bank onto a bridge that sags, a stone that is not tied down slides off.
+            // Let fall from any height, not from one alone: fast enough, no corner is near the deck yet while one stands on it already.
+            string thrown = ""; int fell = 0, lost = 0; double at = 0; for (double h = 12.5; h < 18; h += .1) { at = h; var drop = new Scene(300, 1e7, .02, 14, h); try { for (int k = 0; k < 2.5 / Dt; k++) drop.Step(0); if (drop.Bridge.Sim.State == 0 && drop.Low(2).Y < 6) lost++; } catch (Exception e) { fell++; thrown = e.GetType().Name; } } Check("let fall from 2.5 to 8 blocks it is caught every time", fell == 0 && lost == 0, $"{fell} of 55 falls ended in {(thrown == "" ? "no fault" : thrown)}, {lost} went through");
+            var left = new Scene(300, 98100, .02, 14, 10); for (int k = 0; k < 5 / Dt; k++) left.Step(0); double had = left.Kg; left.Away(); Check("a body that is taken away leaves no weight on the bridge", had > 250 && left.Kg == 0, $"{had:0} kg before, {left.Kg:0} after");
+            var slow = new Scene(300, 98100, .02, 14, 6.5); double top = 0; for (int k = 0; k < 12 / Dt; k++) { slow.Sled.LinearVelocity.Y = .3 + Air.Gravity * Dt; slow.Step(0); slow.Sled.AngularVelocity = new Vec3d(); top = Math.Max(top, slow.Sled.LinearVelocity.Y); } Check("what comes up slowly from below is not lifted onto the deck", top < .5, $"rose with up to {top:0.00} blocks a second, pushed with 0.30");
             var goes = new Scene(300, 98100, .02, 1, 10.02).With(1200); double fast = 0; for (int k = 0; k < 7.5 / Dt; k++) { goes.Step(Math.Min(1.4, .4 * k * Dt)); fast = Math.Max(fast, goes.Sled.LinearVelocity.X); } double slid = goes.Cargo.LocalToWorld(new Vec3d()).DistanceTo(goes.Sled.LocalToWorld(new Vec3d(1, 1, 0))); Check("a stone of 1.2 t is drawn along on it", goes.Low(0).X > 3.5 && slid < .15 && fast is > .5 and < 1.5, $"now at {goes.Low(0).X:0.0}, {fast:0.00} blocks a second, the stone has moved {slid:0.00} on the sled");
         }
         {

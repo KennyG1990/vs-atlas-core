@@ -70,8 +70,20 @@ static class AirBench
         }
     }
 
+    /// <summary>A real body: rising air pushes it as much as falling through still air does.</summary>
+    static void Pushed()
+    {
+        HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear(); HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>(); var world = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>(); HungBench.Make(2, "planks", 0, EnumBlockMaterial.Wood, false); var drag = typeof(Forces).GetMethod("Drag", BindingFlags.NonPublic | BindingFlags.Static);
+        double Push(double rises, double goes)
+        {
+            var b = new SubGridBody(Guid.NewGuid(), "raft", new Vec3d(), world); for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) b.SetBlock(x, 0, z, "game:planks"); _ = b.Map; b.AirDensity = 1.225; b.Wind = new Vec3d(0, rises, 0); b.LinearVelocity = new Vec3d(0, goes, 0);
+            drag.Invoke(null, new object[] { b, null, .025 }); return b.AccumulatedForce.Y + (b.LinearVelocity.Y - goes) * b.Moves / .025;
+        }
+        double still = Push(0, 0), up = Push(6, 0), falls = Push(0, -6), along = Push(6, 6); Check("air that rises pushes a raft up like a fall does", up > 100 && Math.Abs(up - falls) < .01 * falls && Math.Abs(still) < 1 && Math.Abs(along) < 1, $"{up:0} N in air that rises with 6 m/s, {falls:0} N falling with 6 m/s, {along:0} N going up with it");
+    }
+
     public static int All()
     {
-        bad = 0; Local(); Asked(); Rising(); Console.WriteLine(bad == 0 ? "AIR_BENCH ALL PASS" : $"AIR_BENCH {bad} FAILED"); return bad;
+        bad = 0; Local(); Asked(); Rising(); Pushed(); Console.WriteLine(bad == 0 ? "AIR_BENCH ALL PASS" : $"AIR_BENCH {bad} FAILED"); return bad;
     }
 }

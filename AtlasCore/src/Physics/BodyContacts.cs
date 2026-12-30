@@ -168,7 +168,7 @@ namespace AtlasCore.Physics
                             {
                                 bp.Set(bx, y, bz);
                                 var blk = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
-                                if (blk != null && blk.Id != 0 && !blk.IsLiquid() && !(body.Brushes && blk.BlockMaterial == EnumBlockMaterial.Leaves) && blk.GetCollisionBoxes(ba, bp) is var boxes && Inside(boxes, w.X - bx, w.Y - y, w.Z - bz) && !(body.Decks != null && GroundContacts.Sill(boxes, w.Y - y) && !land.Solid(bx, y + 1, bz)))
+                                if (blk != null && blk.Id != 0 && !blk.IsLiquid() && !(body.Brushes && blk.BlockMaterial == EnumBlockMaterial.Leaves) && blk.GetCollisionBoxes(ba, bp) is var boxes && Inside(boxes, w.X - bx, w.Y - y, w.Z - bz) && !((body.Decks != null || body.Footing.Level == 0) && GroundContacts.Sill(boxes, w.Y - y, body.Decks != null ? .35 : .08) && !land.Solid(bx, y + 1, bz)))
                                 {
                                     hits.Land++; hits.Nx -= r.X; hits.Nz -= r.Z;
                                     // For floating/submerged bodies, prioritize underwater/waterline contacts over upper-rail contacts; otherwise pick forward-most along velocity.

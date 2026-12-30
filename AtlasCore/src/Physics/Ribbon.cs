@@ -587,6 +587,9 @@ namespace AtlasCore.Physics
 
         // ------------------------------------------------------------ Physics Step
 
+        /// <summary>No step this time: what stands on it now is asked again in the next one. Else it would pile up while nobody looks, and press all at once.</summary>
+        internal void Skip() => loads.Clear();
+
         /// <summary>Advances the span by dt seconds. Returns true if an overload cable snap occurred this step.</summary>
         public bool Step(double dt, V3 wind, double airDensity = 1.225, Action<V3, V3, List<RopeWall>> solids = null)
         {

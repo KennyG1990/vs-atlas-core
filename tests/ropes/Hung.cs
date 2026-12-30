@@ -21,7 +21,7 @@ static class HungBench
         public static readonly Dictionary<string, Block> Known = new(); public static readonly Dictionary<(int, int, int), Block> At = new(); public static readonly Block None = new() { BlockId = 0, Code = new AssetLocation("game:air") }; public static IBlockAccessor Blocks;
         protected override object Invoke(MethodInfo asked, object[] with) => asked.Name switch
         {
-            "get_BlockAccessor" => Blocks, "get_Api" => HandsBench.Any.Of(typeof(ICoreAPI)), "GetWindSpeedAt" => new Vec3d(), "get_MapSizeY" => 256, "get_Side" => EnumAppSide.Server, "get_Blocks" => Known.Values.ToList(),
+            "get_BlockAccessor" => Blocks, "get_Api" => HandsBench.Any.Of(typeof(ICoreAPI)), "GetWindSpeedAt" => new Vec3d(), "GetChunkAtBlockPos" => HandsBench.Any.Of(typeof(IWorldChunk)), "get_MapSizeY" => 256, "get_Side" => EnumAppSide.Server, "get_Blocks" => Known.Values.ToList(),
             "GetBlock" => with[0] switch { AssetLocation code => Known.GetValueOrDefault(code.ToString(), None), int id => Known.Values.FirstOrDefault(b => b.BlockId == id) ?? None, BlockPos p => At.GetValueOrDefault((p.X, p.Y, p.Z), None), _ => None },
             _ => asked.ReturnType.IsValueType && asked.ReturnType != typeof(void) ? Activator.CreateInstance(asked.ReturnType) : null
         };

@@ -14,7 +14,7 @@ using Vintagestory.API.MathTools;
 static class StackBench
 {
     const double Dt = .025;
-    static IWorldAccessor world; static Land land; static readonly List<SubGridBody> all = new(); static readonly Dictionary<SubGridBody, double> riders = new(), pulls = new();
+    static IWorldAccessor world; static Land land; static readonly List<SubGridBody> all = new(), order = new(); static readonly Dictionary<SubGridBody, double> riders = new(), pulls = new();
     static double Aboard(SubGridBody b) => riders.GetValueOrDefault(b); static double Ground(SubGridBody b) => Footing.OnGround(b, all, Aboard);
 
     static void Start()
@@ -27,17 +27,22 @@ static class StackBench
     {
         var b = new SubGridBody(Guid.NewGuid(), code, new Vec3d(), world); for (int i = 0; i < wide; i++) for (int k = 0; k < deep; k++) b.SetBlock(i, 0, k, "game:" + code); _ = b.Map; b.TakeAir(); b.SetPose(b.Position + (new Vec3d(x, y, z) - b.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1)); all.Add(b); return b;
     }
+    static SubGridBody Shape(string code, double x, double y, double z, params (int X, int Y)[] cells)
+    {
+        var b = new SubGridBody(Guid.NewGuid(), code, new Vec3d(), world); foreach (var c in cells) b.SetBlock(c.X, c.Y, 0, "game:" + code); _ = b.Map; b.TakeAir(); b.SetPose(b.Position + (new Vec3d(x, y, z) - b.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1)); all.Add(b); return b;
+    }
+    static void Sleep(SubGridBody b) { b.IsSleeping = true; b.LinearVelocity = new Vec3d(); b.AngularVelocity = new Vec3d(); b.Footing.Rest(b, all.ToDictionary(o => o.Id), world.BlockAccessor); }
     /// <summary>The same order as on the server: weight, contacts, a step on, and what it has pressed with.</summary>
     static void Run(double seconds, SideRegistry joined = null)
     {
         for (int k = 0; k < seconds / Dt; k++)
         {
-            joined?.Joints.SolveStep(Dt, world, id => all.Find(b => b.Id == id), all, new HashSet<Guid>());
-            foreach (var b in all)
+            joined?.Joints.SolveStep(Dt, world, id => all.Find(b => b.Id == id), all, new HashSet<Guid>()); Footing.FromBelow(all, order);
+            foreach (var b in order)
             {
-                if (b.IsSleeping || b.IsAnchored) continue; b.LinearVelocity = b.LinearVelocity + b.AccumulatedForce * (Dt / b.Moves); b.AngularVelocity = b.AngularVelocity + b.Spin(b.AccumulatedTorque) * Dt; b.AccumulatedForce.Set(0, 0, 0); b.AccumulatedTorque.Set(0, 0, 0);
+                if (b.IsAnchored) { b.Footing.Clear(); continue; } if (b.IsSleeping) { if (!b.Footing.Lies(b, all.ToDictionary(o => o.Id), Dt)) b.Wake(); continue; } b.LinearVelocity = b.LinearVelocity + b.AccumulatedForce * (Dt / b.Moves); b.AngularVelocity = b.AngularVelocity + b.Spin(b.AccumulatedTorque) * Dt; b.AccumulatedForce.Set(0, 0, 0); b.AccumulatedTorque.Set(0, 0, 0);
                 b.LinearVelocity.Y += (pulls.GetValueOrDefault(b) - (b.Mass + Aboard(b)) * Air.Gravity) * Dt / b.Moves; var near = all.Where(o => o != b).ToList();
-                if (joined == null) b.Grounded = GroundContacts.Solve(b, world, land, near, Dt); else b.TakePressed(); var (from, turned) = (b.Position.Clone(), b.RotationQuat); HungBench.Move(b, Dt); if (joined == null) BodyContacts.Resolve(b, from, turned, world, land, near); if (joined != null) AtlasCore.AtlasPhysicsModSystem.ApplyBodyTerrainFloor(b, world, joined, out _); b.Footing.Step(Dt);
+                if (joined == null) b.Grounded = GroundContacts.Solve(b, world, land, near, Dt); else b.Pressed(out _, out _); var (from, turned) = (b.Position.Clone(), b.RotationQuat); HungBench.Move(b, Dt); if (joined == null) BodyContacts.Resolve(b, from, turned, world, land, near); if (joined != null) AtlasCore.AtlasPhysicsModSystem.ApplyBodyTerrainFloor(b, world, joined, out _); b.Footing.Step(Dt);
             }
         }
     }
@@ -59,6 +64,39 @@ static class StackBench
         Start(); SubGridBody left = Put("sled", 8, 10, 10, 3, 3), right = Put("sled", 13, 10, 10, 3, 3); var across = Put("crate", 10, 11, 11, 4); Run(1.5); double a = Ground(left), b2 = Ground(right); Check("a beam that lies on two sleds is shared", Near(a + b2, 400 + across.Mass) && Math.Abs(a - b2) < .05 * (a + b2), $"{a:0} and {b2:0} kg, together they should be {400 + across.Mass:0}");
         Start(); var ship = Put("hull", 10, 10, 10, 5, 5); ship.IsAnchored = true; riders[ship] = 80; Put("crate", 12, 11, 12); Run(1); Check("what is anchored passes on everything", Near(Ground(ship), ship.Mass + 380), $"{Ground(ship):0} kg, should be {ship.Mass + 380:0}");
         Start(); sled = Put("sled", 10, 10, 10, 3, 3); double fresh = Ground(sled); Check("before it has been weighed it is its own weight", Near(fresh, 200), $"{fresh:0} kg");
+
+        // Cargo that has fallen asleep belongs to what it lies on: it presses on, and goes along.
+        foreach (bool first in new[] { false, true })
+        {
+            Start(); sled = Put("sled", 5, 10, 10, 3, 3); stone = Put("stone", 6, 11, 11); if (first) all.Reverse(); Run(1); Sleep(stone); double seat = stone.Position.X - sled.Position.X, from = sled.Position.X, light = 1e9; Run(1); light = Math.Min(light, Ground(sled)); for (int k = 0; k < 80; k++) { sled.LinearVelocity.X += Math.Clamp((1.5 - sled.LinearVelocity.X) * 14000, 0, 2800 * 14) * Dt / sled.Moves; Run(Dt); }
+            Check("a stone that sleeps on a sled goes along when it is pulled, " + (first ? "the stone worked out first" : "the sled worked out first"), !stone.IsSleeping && Math.Abs(stone.Position.X - sled.Position.X - seat) < .6 && Math.Abs(stone.LocalToWorld(new Vec3d()).Y - 11) < .05 && sled.Position.X - from is > .8 and < 3.2 && Near(light, 2800), $"the sled went {sled.Position.X - from:0.0} blocks, the stone slid {stone.Position.X - sled.Position.X - seat:0.00} on it, asleep {stone.IsSleeping}, {light:0} kg while it slept");
+        }
+        Start(); sled = Put("sled", 10, 10, 10, 3, 3); stone = Put("stone", 11, 11, 11); Run(1); Sleep(stone); all.Remove(sled); Run(1); Check("and wakes when that is gone", !stone.IsSleeping && stone.LocalToWorld(new Vec3d()).Y < 10.1, $"asleep {stone.IsSleeping}, at {stone.LocalToWorld(new Vec3d()).Y - 10:0.00}");
+        // Two hooks that lie in each other, high in the air. Neither may take the other for the ground.
+        Start(); var hook = Shape("crate", 10, 20, 10, (1, 0), (2, 0), (3, 0), (4, 0), (4, 1), (4, 2), (4, 3), (3, 3), (2, 3), (1, 3)); var eye = Shape("crate", 10, 21, 10, (0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)); hook.Footing.Level = eye.Footing.Level = 0; hook.Grounded = eye.Grounded = true; Run(1); Check("two bodies that hold on to each other in the air fall", hook.LinearVelocity.Y < -9.7 && eye.LinearVelocity.Y < -9.7, $"{hook.LinearVelocity.Y:0.0} and {eye.LinearVelocity.Y:0.0} blocks a second after one second, should be {-Air.Gravity:0.0}");
+        // Over the edge with a stone on it: from there both fall, and the stone does not shoot the sled down.
+        Start(); sled = Put("sled", 10, 10, 10, 3, 3); stone = Put("stone", 11, 11, 11); Run(1); double hard = 0; HungBench.Yard.At.Clear(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (_, _, _) => false); for (int k = 0; k < 6; k++) { double before = sled.LinearVelocity.Y; Run(Dt); hard = Math.Max(hard, before - sled.LinearVelocity.Y); } Check("a sled that loses the ground falls no faster than anything else", hard < Air.Gravity * Dt * 1.5, $"at most {hard:0.00} blocks a second faster in one step, free fall is {Air.Gravity * Dt:0.00}");
+        // Released after a long time at anchor it knows its weight at once.
+        Start(); sled = Put("sled", 10, 10, 10, 3, 3); stone = Put("stone", 11, 11, 11); sled.IsAnchored = true; Run(6); sled.IsAnchored = false; double soon = 1e9; Run(.5); for (int k = 0; k < 10; k++) { Run(.1); soon = Math.Min(soon, Ground(sled)); } Check("weighed right half a second after its anchor is up", Math.Abs(soon - 2800) < 90, $"{soon:0} kg at the least");
+        // Crates piled like cannon balls: each rests on up to four, so there are a quarter of a million ways down.
+        Start(); for (int h = 0; h < 9; h++) for (int x = 0; x < 9 - h; x++) for (int z = 0; z < 9 - h; z++) Put("crate", 2 + x * 1.02 + h * .51, 10 + h * 1.001, 2 + z * 1.02 + h * .51); foreach (var b in all) foreach (var o in all) if (Math.Abs(b.Position.Y - o.Position.Y - 1.001) < .01 && Math.Abs(b.Position.X - o.Position.X) < .6 && Math.Abs(b.Position.Z - o.Position.Z) < .6) b.Footing.On(o, 1); foreach (var b in all) { if (b.Position.Y < 10.8) b.Footing.OnLand(1); b.Footing.Step(Dt); } var pileClock = Stopwatch.StartNew(); double corner = Ground(all[40]); Check("a big pile is no work", pileClock.Elapsed.TotalMilliseconds < 20, $"{pileClock.Elapsed.TotalMilliseconds:0.0} ms for {all.Count} crates, {corner:0} kg below the middle");
+
+        // The ground under a sleeper: dug away, or snow that has fallen on it.
+        Start(); sled = Put("sled", 10, 10, 10, 3, 3); Run(1); Sleep(sled); bool still = sled.Footing.Same(world.BlockAccessor); var taken = HungBench.Yard.At[(10, 9, 10)]; HungBench.Yard.At.Remove((10, 9, 10)); bool dug = sled.Footing.Same(world.BlockAccessor); HungBench.Yard.At[(10, 9, 10)] = taken; HungBench.Yard.At[(12, 10, 12)] = HungBench.Make(7, "snow", 0, EnumBlockMaterial.Snow, false); bool snowed = sled.Footing.Same(world.BlockAccessor); Check("a sleeper notices when the ground at its feet changes", still && !dug && !snowed, $"unchanged {still}, after digging {dug}, after snow {snowed}");
+        // From bare ground onto something low, drawn along at a walk, a trot and a gallop. Where the ground is one block thick, and where it is solid.
+        foreach (var (high, passes) in new[] { (.125f, true), (.25f, true), (.5f, false) }) foreach (bool thick in new[] { false, true })
+        {
+            string told = ""; bool ok = true;
+            foreach (double fast in new[] { 1.0, 2, 3.5, 5 })
+            {
+                Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, _) => y == 9 || thick && y < 9 || y == 10 && x >= 12); var layer = HungBench.Make(7, "layer", 0, EnumBlockMaterial.Snow, false); layer.CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, high, 1) }; foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 10).ToList()) HungBench.Yard.At[at] = layer;
+                sled = Put("sled", 8, 10, 10, 3, 3); Run(.3); double slowest = 1e9, tips = 0; for (int k = 0; k < Math.Max(2, 4 / fast) / Dt; k++) { sled.LinearVelocity.X += Math.Clamp(fast - sled.LinearVelocity.X, 0, 10 * Dt); Run(Dt); if (k > 20 || fast < 3) if (sled.LocalToWorld(new Vec3d(3, 0, 0)).X > 11.7) slowest = Math.Min(slowest, sled.LinearVelocity.X); tips = Math.Max(tips, sled.AngularVelocity.Length()); }
+                double got = sled.LocalToWorld(new Vec3d(3, 0, 0)).X; ok &= passes ? got > 13 && slowest > fast * .4 : got < 12.2; told += FormattableString.Invariant($"{(told == "" ? "" : ", ")}at {fast:0.0} it got to {got:0.0}, {slowest:0.0} at the slowest, turned with {tips:0.0}");
+            }
+            Check($"an edge of {high.ToString(System.Globalization.CultureInfo.InvariantCulture)} at 12 " + (passes ? "lets a sled pass" : "stops a sled") + (thick ? ", on solid ground" : ", on a jetty"), ok, $"{told}");
+        }
+        // A joint to somebody who is not there.
+        Start(); var lone = new SideRegistry(EnumAppSide.Server); var alone = Put("crate", 10, 10, 10); lone.Joints.TryAdd(new JointSpec { Type = JointType.RevoluteHinge, BodyAId = alone.Id, BodyBId = Guid.NewGuid(), LocalAnchorA = new Vec3d(.5, .5, .5), LocalAnchorB = new Vec3d(), Stiffness = 1 }, id => all.Find(b => b.Id == id), out _, out _); var stood = alone.Position.Clone(); Run(1, lone); Check("a joint to a body that is not there holds on to nothing", alone.Position.DistanceTo(stood) < .1, $"moved by {alone.Position.DistanceTo(stood):0.0} blocks");
 
         // A hull that is joined to four wheels, which stand on the ground.
         Start(); var reg = new SideRegistry(EnumAppSide.Server); var hull = Put("hull", 10, 11.5, 10, 5, 5); var wheels = new[] { (0, 0), (4, 0), (0, 4), (4, 4) }.Select(w => Put("wheel", 10 + w.Item1, 10, 10 + w.Item2)).ToArray(); string why = null;

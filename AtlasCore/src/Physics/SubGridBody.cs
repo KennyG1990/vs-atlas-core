@@ -174,8 +174,6 @@ namespace AtlasCore.Physics
         internal void Press(V3 push, V3 at) { pressed += push; pressedTurn += at.Cross(push); isPressed = true; }
         /// <summary>What has been pressed on it since it was last asked, and how that turns it.</summary>
         internal bool Pressed(out V3 push, out V3 turn) { bool any = isPressed; (push, turn) = (pressed, pressedTurn); (pressed, pressedTurn, isPressed) = (default, default, false); return any; }
-        /// <summary>Nothing holds it from below: it simply goes where it is pressed.</summary>
-        internal void TakePressed() { if (Pressed(out var push, out var turn)) { LinearVelocity = LinearVelocity + Rope.Of(push * (1 / Moves)); AngularVelocity = AngularVelocity + Spin(Rope.Of(turn)); } }
         internal long SyncedVersion { get; set; }
 
         /// <summary>Which berth of the hidden dimension its blocks stand in, counted from 1. 0: none yet.</summary>

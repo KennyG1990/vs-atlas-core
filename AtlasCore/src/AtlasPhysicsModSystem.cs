@@ -281,6 +281,7 @@ namespace AtlasCore
         Land land;
         readonly Dictionary<Guid, (Vec3d Pos, QuaternionD Rot)> stepFromBuf = new();
         readonly HashSet<Guid> jointedBuf = new(), tiedBodiesBuf = new(), deferredBuf = new();
+        readonly List<SubGridBody> orderBuf = new();
         readonly Dictionary<Guid, double> bodyStepDtBuf = new();
         readonly List<Vec3d> observerBuf = new();
         readonly Dictionary<Guid, double> chunkReqAt = new();
@@ -550,20 +551,22 @@ namespace AtlasCore
             reg.Joints.SolveStep(simDt, sapi.World, id => reg.Bodies.TryGetValue(id, out var b) ? b : null, list, deferredBuf);
             cloths.Step(simDt); spans.Step(simDt); ropes.Step(simDt, deferredBuf);
 
-            foreach (var body in list)
+            Footing.FromBelow(list, orderBuf);
+            foreach (var body in orderBuf)
             {
                 if (deferredBuf.Contains(body.Id)) continue;
                 double bDt = bodyStepDtBuf.TryGetValue(body.Id, out var d) ? d : simDt;
 
-                if (body.IsAnchored) { body.AccumulatedForce.Set(0, 0, 0); body.AccumulatedTorque.Set(0, 0, 0); continue; }
+                if (body.IsAnchored) { body.AccumulatedForce.Set(0, 0, 0); body.AccumulatedTorque.Set(0, 0, 0); body.Footing.Clear(); body.Decks = null; continue; }
 
                 if (body.IsSleeping)
                 {
                     body.AccumulatedForce.Set(0, 0, 0);
                     body.AccumulatedTorque.Set(0, 0, 0);
+                    if (!body.Footing.Lies(body, reg.Bodies, bDt)) body.Wake();
                     continue;
                 }
-                if (body.Axle != null) { Turn(body, reg, list, bDt); continue; }
+                if (body.Axle != null) { Turn(body, reg, list, bDt); body.Footing.Clear(); body.Decks = null; continue; }
 
                 body.LinearVelocity = body.LinearVelocity + body.AccumulatedForce * (bDt / body.Moves);
                 body.AngularVelocity = body.AngularVelocity + body.Spin(body.AccumulatedTorque) * bDt;
@@ -575,7 +578,7 @@ namespace AtlasCore
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X * System.Math.Pow(0.997, part), body.LinearVelocity.Y * System.Math.Pow(0.988, part), body.LinearVelocity.Z * System.Math.Pow(0.997, part));
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X * spin, body.AngularVelocity.Y * System.Math.Pow(0.98, part), body.AngularVelocity.Z * spin);
                 }
-                var near = Near(body, list); if (body.Sprung = Wheeled(body)) body.TakePressed();
+                var near = Near(body, list); if (body.Sprung = Wheeled(body)) { body.Pressed(out _, out _); body.Decks = null; body.Footing.Level = Footing.Far; }
                 bool heldWorld = false;
                 bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld, spans?.Near(body));
 
@@ -613,7 +616,7 @@ namespace AtlasCore
                         body.IsSleeping = true;
                         body.LinearVelocity = new Vec3d();
                         body.AngularVelocity = new Vec3d();
-                        trodden[body.Id] = Trodden(body);
+                        trodden[body.Id] = Trodden(body); body.Footing.Rest(body, reg.Bodies, sapi.World.BlockAccessor);
                     }
                 }
                 else
@@ -947,7 +950,7 @@ namespace AtlasCore
                 {
                     double dm = System.Math.Abs(now.Mass - was.Mass);
                     double dmx = now.Mx - was.Mx, dmz = now.Mz - was.Mz;
-                    if (dm > 5 || dmx * dmx + dmz * dmz > 15 * 15) { trodden[body.Id] = now; body.Wake(); }
+                    if (dm > 5 || dmx * dmx + dmz * dmz > 15 * 15 || !body.IsAnchored && !body.Footing.Same(sapi.World.BlockAccessor)) { trodden[body.Id] = now; body.Wake(); }
                 }
             }
         }
@@ -1959,6 +1962,7 @@ namespace AtlasCore
             handle = null;
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null) { error = "Server registry unavailable."; return false; }
+            if (spec != null && spec.BodyBId != Guid.Empty && !reg.Bodies.ContainsKey(spec.BodyBId)) { error = $"BodyB {spec.BodyBId} does not exist."; return false; }
             bool ok = reg.Joints.TryAdd(spec, id => reg.Bodies.TryGetValue(id, out var b) ? b : null, out handle, out error);
             if (ok && spec.Type != JointType.Axle) deltaDirty = true;          // clients only see a body on an axle turn. They need not hear about every ship again for it
             return ok;

@@ -327,13 +327,13 @@ namespace AtlasCore.Runtime
 
                 if (span.Sim.Asleep)
                 {
-                    if ((span.WindCheckIn -= dt) > 0) continue;
+                    if ((span.WindCheckIn -= dt) > 0) { span.Sim.Skip(); continue; }
                     span.WindCheckIn = 2.0 + sapi.World.Rand.NextDouble() * 0.5;
-                    if (Unseen(span, 2.0)) continue;
+                    if (Unseen(span, 2.0)) { span.Sim.Skip(); continue; }
                     if (ropes.Wind(span.Sim.L[span.Sim.N / 2]).Length < 1.5) continue;
                     span.Sim.Wake();
                 }
-                if (Unseen(span, dt) && !anchorMoved) continue;
+                if (Unseen(span, dt) && !anchorMoved) { span.Sim.Skip(); continue; }
 
                 var mid = span.Sim.L[span.Sim.N / 2];
                 var wind = ropes.Wind(mid);

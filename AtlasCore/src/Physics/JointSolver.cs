@@ -187,6 +187,7 @@ namespace AtlasCore.Physics
                     var bodyA = getBody(j.Spec.BodyAId);
                     if (bodyA == null) continue;
                     var bodyB = j.Spec.BodyBId != Guid.Empty ? getBody(j.Spec.BodyBId) : null;
+                    if (bodyB == null && j.Spec.BodyBId != Guid.Empty) continue;      // the other one has gone, or has not arrived yet. That does not make it a joint to the world
                     if (deferred != null && (deferred.Contains(bodyA.Id) || (bodyB != null && deferred.Contains(bodyB.Id)))) continue;
 
                     switch (j.Spec.Type)
