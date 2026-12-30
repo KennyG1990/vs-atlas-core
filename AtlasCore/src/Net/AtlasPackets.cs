@@ -365,6 +365,8 @@ namespace AtlasCore.Net
         [ProtoMember(1)] public string SpanId;
         [ProtoMember(2)] public float U;
         [ProtoMember(3)] public float V;
+        /// <summary>The animal under this player, when that is what stands there. Nothing: they stand there themselves.</summary>
+        [ProtoMember(4)] public long Rides;
     }
 
     [ProtoContract]

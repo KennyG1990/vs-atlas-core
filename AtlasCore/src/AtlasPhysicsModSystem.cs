@@ -1310,13 +1310,15 @@ namespace AtlasCore
         void OnSpanRide(IServerPlayer from, AtlasSpanRidePacket m)
         {
             if (from?.Entity == null || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
-            if (string.IsNullOrEmpty(m?.SpanId)) { reg.SpanCarriers.TryRemove(from.Entity.EntityId, out _); return; }
+            // Whoever rides moves the animal on their own computer, and only that knows where it stands. They can speak for the one under them and for no other.
+            Entity who = from.Entity; if (m?.Rides is > 0 and var under) { if (from.Entity.MountedOn?.MountSupplier?.OnEntity is not { } mount || mount.EntityId != under) return; who = mount; }
+            if (string.IsNullOrEmpty(m?.SpanId)) { reg.SpanCarriers.TryRemove(who.EntityId, out _); return; }
             if (!Guid.TryParse(m.SpanId, out var sid) || !reg.Spans.TryGetValue(sid, out var span)) return;
             if (!float.IsFinite(m.U) || !float.IsFinite(m.V)) return;
             double u = System.Math.Clamp(m.U, 0, 1), v = System.Math.Clamp(m.V, -1, 1);
             if (!span.Sim.SampleSurface(u, v, out var surf, out _, out _)) return;
-            if (Rope.Of(surf).SquareDistanceTo(from.Entity.Pos.XYZ) > 10 * 10) return;
-            reg.SpanCarriers[from.Entity.EntityId] = new SpanCarrierState
+            if (Rope.Of(surf).SquareDistanceTo(who.Pos.XYZ) > 10 * 10) return;
+            reg.SpanCarriers[who.EntityId] = new SpanCarrierState
             {
                 SpanId = sid, U = u, V = v, LastSurfacePos = Rope.Of(surf), LastContactMs = sapi.World.ElapsedMilliseconds
             };
