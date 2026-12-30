@@ -72,6 +72,7 @@ public sealed partial class FieldChecks : ModSystem
         if(part=="restored"){BerthEdits(true);Done();return;}
         if(part=="blows"){TeamBlows();return;}
         if(part=="builds"){Builds();return;}
+        if(part=="towers"){Towers();return;}
         if(part=="contacts"){Contacts();return;}
         if(part=="impacts"){Impacts();return;}
         if(part=="off"){Check(flow==null,"snow disabled"); Done();return;}

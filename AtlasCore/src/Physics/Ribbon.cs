@@ -50,6 +50,10 @@ namespace AtlasCore.Physics
         public double MainSag => HasTowers ? (overSagL + overSagR) * .5 : 0;
         /// <summary>The same for the left and for the right cable. Kept with the bridge, because its ends may have moved since it was hung.</summary>
         public double[] MainSags => HasTowers ? new[] { overSagL, overSagR } : null;
+        /// <summary>Tower tops that no longer hold: 1 and 2 for the left and the right one at A, 4 and 8 at B. A main cable that has lost one of its two carries nothing.</summary>
+        public int TopsGone;
+        /// <summary>What each tower top feels, in newtons: left at A, right at A, left at B, right at B.</summary>
+        public readonly V3[] TopPull = new V3[4];
         public bool HasTowers => OverheadL != null && OverheadL.Length == N + 1;
 
         // Rider point loads queued for the next step (cleared after Step)
@@ -187,6 +191,16 @@ namespace AtlasCore.Physics
                 HangerRestL[i] = System.Math.Max(0.25, (OverheadL[i] - deckL).Length);
                 HangerRestR[i] = System.Math.Max(0.25, (OverheadR[i] - deckR).Length);
             }
+            Unhang();
+        }
+
+        /// <summary>The cable has come off one of its towers, or the tower is gone. From now on the deck hangs on its own ropes on that side.</summary>
+        public void LoseTop(int k) { if (!HasTowers || (TopsGone & (1 << k)) != 0) return; TopsGone |= 1 << k; Unhang(); Wake(); }
+
+        void Unhang()
+        {
+            if ((TopsGone & 5) != 0) { Array.Fill(HangerRestL, double.PositiveInfinity); TopPull[0] = TopPull[2] = default; }
+            if ((TopsGone & 10) != 0) { Array.Fill(HangerRestR, double.PositiveInfinity); TopPull[1] = TopPull[3] = default; }
         }
 
         /// <summary>
@@ -659,9 +673,9 @@ namespace AtlasCore.Physics
             // Fold overhead parabolic suspension cable & hanger tensions into LoadL/LoadR so Strain/Breaks reflect real main-cable load.
             if (useTowers)
             {
-                FoldOverheadTension(hangL, LoadL, towerSpanL, overSagL, towerSlopeL, invParts);
+                FoldOverheadTension(hangL, LoadL, towerSpanL, overSagL, towerSlopeL, invParts, 0);
                 if (!SingleCable)
-                    FoldOverheadTension(hangR, LoadR, towerSpanR, overSagR, towerSlopeR, invParts);
+                    FoldOverheadTension(hangR, LoadR, towerSpanR, overSagR, towerSlopeR, invParts, 1);
             }
             double maxLoad = 0;
             int worstSeg = 0;
@@ -712,7 +726,7 @@ namespace AtlasCore.Physics
             return snapped;
         }
 
-        void FoldOverheadTension(double[] hang, double[] load, double spanLen, double sag, double slope, double invParts)
+        void FoldOverheadTension(double[] hang, double[] load, double spanLen, double sag, double slope, double invParts, int side)
         {
             if (spanLen < 0.5 || sag < 0.1) return;
             double vA = 0, mMid = 0;
@@ -725,7 +739,9 @@ namespace AtlasCore.Physics
                 double arm = s <= 0.5 ? s : 1.0 - s;
                 mMid += f * (0.5 * spanLen * arm);
             }
-            double H = mMid / System.Math.Max(0.25, sag);
+            double H = mMid / System.Math.Max(0.25, sag), all = 0; for (int i = 1; i < N; i++) all += System.Math.Max(0, hang[i] * invParts);
+            var over = side == 0 ? OverheadL : OverheadR; var along = over[N] - over[0]; double run = System.Math.Max(.01, System.Math.Sqrt(along.X * along.X + along.Z * along.Z)), hx = H * along.X / run, hz = H * along.Z / run;
+            TopPull[side] = new V3(hx, -(vA - H * slope), hz); TopPull[side + 2] = new V3(-hx, -(all - vA + H * slope), -hz);
             double cumF = 0;
             for (int i = 0; i < N; i++)
             {

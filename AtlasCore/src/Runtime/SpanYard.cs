@@ -27,6 +27,7 @@ namespace AtlasCore.Runtime
         public event Action<ISpan> Broke;
         public event Action<ISpan, bool> CableCut;
         public event Action<ISpan, int> EndCameOff;
+        public event Action<ISpan, int, BlockPos> TowerGaveWay;
 
         public SpanYard(ICoreServerAPI sapi, SideRegistry reg, RopeYard ropes) => (this.sapi, this.reg, this.ropes) = (sapi, reg, ropes);
 
@@ -282,6 +283,7 @@ namespace AtlasCore.Runtime
                 {
                     span.CheckIn = 0.35 + sapi.World.Rand.NextDouble() * 0.1;
                     CheckAnchors(span);
+                    if (span.Sim.HasTowers && span.Sim.State == 0) CheckTowers(span);
                 }
 
                 // Update anchor positions & velocities from world / moving SubGridBodies
@@ -331,6 +333,84 @@ namespace AtlasCore.Runtime
                 SyncBackingRopes(span);
                 EndCameOff?.Invoke(span, k);
             }
+        }
+
+        // ------------------------------------------------------------ Towers of a suspension bridge
+
+        /// <summary>How often a tower is looked at anew when nothing has changed that shows, in seconds. Somebody may have taken a block out of it.</summary>
+        const double LookAgain = 3;
+
+        /// <summary>
+        /// Is the block still there that each main cable lies on, and does what is under it bear the pull? The first is asked at every check, the second when the pull has changed by a tenth, or now and then.
+        /// </summary>
+        void CheckTowers(Span span)
+        {
+            var ba = sapi.World.BlockAccessor; bool look = (span.TowersIn -= .4) <= 0; if (look) span.TowersIn = LookAgain;
+            for (int k = 0; k < 4; k++)
+            {
+                if (!span.TowerHolds(k) || span.Sim.SingleCable && k is 1 or 3) continue;
+                var cell = span.TopCell[k];
+                if (cell == null)
+                {
+                    var at = k switch { 0 => span.Sim.OverheadL[0], 1 => span.Sim.OverheadR[0], 2 => span.Sim.OverheadL[^1], _ => span.Sim.OverheadR[^1] };
+                    var in_ = new BlockPos((int)System.Math.Floor(at.X), (int)System.Math.Floor(at.Y), (int)System.Math.Floor(at.Z), 0); if (ba.GetChunkAtBlockPos(in_) == null) continue;
+                    // The point is in the block that holds the cable, or right on top of one.
+                    if (Part(ba, in_) == null) { in_.Y--; if (Part(ba, in_) == null) continue; }
+                    cell = span.TopCell[k] = in_;
+                }
+                if (ba.GetChunkAtBlockPos(cell) == null) continue;
+                if (Part(ba, cell) == null) { Lose(span, k, null); continue; }
+                double pull = span.Sim.TopPull[k].Length; var p = span.Pillars[k];
+                if (p != null && !look && System.Math.Abs(pull - span.Asked[k]) < System.Math.Max(200, span.Asked[k] * .1) && span.TooWeak[k] == 0) continue;
+                if (p == null || look) { p = span.Pillars[k] = Pillar.Under(cell.X, cell.Y, cell.Z, (x, y, z) => Part(ba, probe.Set(x, y, z))); if (span.FirstMark[k] == 0) span.FirstMark[k] = p.Mark; else if (p.Mark != span.FirstMark[k]) span.Trusted = false; }
+                span.Asked[k] = pull; span.Used[k] = p.Used(PullsOn(p), out int weakest); if (!double.IsFinite(span.Used[k])) span.Used[k] = pull > 1 ? 99 : 0;
+                // Twice in a row, so that one hard step on the deck does not bring a tower down.
+                if (span.Used[k] < 1 || span.Trusted) { span.TooWeak[k] = 0; continue; }
+                if (++span.TooWeak[k] >= 2) Lose(span, k, new BlockPos(cell.X, weakest, cell.Z, 0));
+            }
+        }
+
+        readonly BlockPos probe = new(0);
+
+        void Lose(Span span, int k, BlockPos weakest)
+        {
+            span.Sim.LoseTop(k); span.Changed = true; SyncBackingRopes(span); TowerGaveWay?.Invoke(span, k, weakest);
+        }
+
+        PillarBlock? Part(IBlockAccessor ba, BlockPos at)
+        {
+            var b = ba.GetBlock(at, BlockLayersAccess.Solid); if (b.Id == 0) return null;
+            var boxes = b.GetCollisionBoxes(ba, at); if (boxes is not { Length: > 0 }) return null;
+            if (Ground(b)) return new PillarBlock(0, 0, 0, true);
+            double joint = Matter.JointMoment(b); string code = b.FirstCodePart();
+            return new PillarBlock(joint, code is "hay" or "strawbedding" ? .1e6 : joint * 6 * 12, Weights.Of(b, boxes), false);
+        }
+
+        /// <summary>What nobody built: it stands by itself, however hard one pulls. A trunk or a hay bale is not ground.</summary>
+        static bool Ground(Block b)
+        {
+            string path = b.Code?.Path ?? "";
+            return b.BlockMaterial is EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Sand or EnumBlockMaterial.Mantle || path.StartsWith("rock-") || path.StartsWith("ore-") || path.StartsWith("crackedrock-");
+        }
+
+        /// <summary>Everything that pulls on this pillar: the cables on its top, also those of the next bridge, the deck ropes and all other ropes tied to it. A tight rope that leads away from it is a stay.</summary>
+        List<PillarPull> PullsOn(Pillar p)
+        {
+            var pulls = new List<PillarPull>();
+            foreach (var s in reg.Spans.Values)
+            {
+                if (s.Sim.HasTowers) for (int k = 0; k < 4; k++) if (s.TopCell[k] is { } c && p.Has(c.X, c.Y, c.Z)) pulls.Add(new PillarPull(k switch { 0 => s.Sim.OverheadL[0], 1 => s.Sim.OverheadR[0], 2 => s.Sim.OverheadL[^1], _ => s.Sim.OverheadR[^1] }, s.Sim.TopPull[k]));
+                for (int k = 0; k < 4; k++) if (s.Ends[k] is { Tie: RopeTie.World, Cell: { } e } && p.Has(e.X, e.Y, e.Z) && s.Sim.Pull[k].Sound) pulls.Add(new PillarPull(Rope.Of(s.Ends[k].At), s.Sim.Pull[k]));
+            }
+            foreach (var r in reg.Ropes.Values)
+            {
+                if (r.SpanId != null) continue; bool a = Tied(r.A), b = Tied(r.B); if (a == b) continue;
+                var here = a ? r.Line.P[0] : r.Line.P[^1]; var there = a ? r.Line.P[^1] : r.Line.P[0]; var next = a ? r.Line.P[1] : r.Line.P[^2]; double far = (there - here).Length, load = r.Line.Load.Length == 0 ? 0 : a ? r.Line.Load[0] : r.Line.Load[^1];
+                var other = a ? r.B : r.A; var way = next - here; if (way.Length > 1e-6 && load > 1) pulls.Add(new PillarPull(here, way * (load / way.Length)));
+                if (other.Tie == RopeTie.World && far > .5 && r.Line.Length <= far * 1.02 + .1) pulls.Add(new PillarPull(here, (there - here) * (r.Spec.Breaks * .9 / far), true));
+            }
+            return pulls;
+            bool Tied(RopeEnd e) => e is { Tie: RopeTie.World, Cell: { } c } && p.Has(c.X, c.Y, c.Z);
         }
 
         bool UpdateAnchors(Span span, double dt)

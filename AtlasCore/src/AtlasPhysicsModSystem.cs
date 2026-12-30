@@ -119,6 +119,7 @@ namespace AtlasCore
             spans.Broke += s => SpanBroke?.Invoke(s);
             spans.CableCut += (s, right) => SpanCableCut?.Invoke(s, right);
             spans.EndCameOff += (s, corner) => SpanEndCameOff?.Invoke(s, corner);
+            spans.TowerGaveWay += (s, top, where) => SpanTowerGaveWay?.Invoke(s, top, where);
             spans.News += pkt => { Traffic?.Invoke(pkt, sapi.World.AllOnlinePlayers.Length); serverNet?.BroadcastPacket(pkt); };
             ropes.SpanCut = (sid, rid, along) => spans.OnBackingRopeCut(sid, rid, along);
             ropes.SpanRopeRemoved = (sid, rid) => spans.OnBackingRopeRemoved(sid, rid);
@@ -1968,6 +1969,7 @@ namespace AtlasCore
         public event System.Action<ISpan> SpanBroke;
         public event System.Action<ISpan, bool> SpanCableCut;
         public event System.Action<ISpan, int> SpanEndCameOff;
+        public event System.Action<ISpan, int, BlockPos> SpanTowerGaveWay;
         public bool IsOnRope(long entityId) => RopeHands.Has(coreApi?.Side ?? EnumAppSide.Server, entityId);
         public bool GrabRope(Guid id, double along) => ropeView?.Grab(id, along, RopeTraverse.Climb) == true;
         public bool GrabRope(Guid id, double along, RopeTraverse mode) => ropeView?.Grab(id, along, mode) == true;
