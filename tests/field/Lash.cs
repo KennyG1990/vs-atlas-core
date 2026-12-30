@@ -4,6 +4,7 @@ using System.Linq;
 using AtlasCore;
 using AtlasCore.Api;
 using Vintagestory.API.Common;
+using Vintagestory.API.Datastructures;
 using Vintagestory.API.MathTools;
 
 public sealed partial class FieldChecks
@@ -37,6 +38,45 @@ public sealed partial class FieldChecks
             if(step<100)return;
             api.Event.UnregisterGameTickListener(id);
             Check(lines.All(l=>l.Rope.Tension<1 && Math.Abs(l.Rope.Length-l.Way-.01)<1e-6),"all can be let out again");
+            Hang();
+        }),33);
+    }
+
+    // Something that hangs at the side of a body and fills only the upper half of its place. The body tips over to that side until the box itself lies on the ground or on a deck, and stops at a wall with the box.
+    void Hang()
+    {
+        var sim=api.ModLoader.GetModSystem<AtlasPhysicsModSystem>().Api;
+        int rock=Id("rock-granite");
+        var bag=api.World.Blocks.First(b=>b.Code!=null && b.Id>0 && b.BlockMaterial==EnumBlockMaterial.Wood && b.CollisionBoxes is {Length:1} c && c[0].X1<.01 && c[0].Z1<.01 && c[0].X2>.99 && c[0].Z2>.99 && c[0].Y1 is >.4f and <.6f && c[0].Y2>.99);
+        var was=bag.Attributes;bag.Attributes=new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasHangs\":true}"));double low=bag.CollisionBoxes[0].Y1,floor=o.Y+30;
+        Log($"what hangs is {bag.Code}, from {low:F2} up");
+        for(int x=-4;x<=12;x++)for(int z=-26;z<=-14;z++)ba.SetBlock(rock,P(x,29,z));
+        for(int x=-4;x<=12;x++)for(int z=14;z<=26;z++)ba.SetBlock(rock,P(x,29,z));
+        for(int z=14;z<=26;z++)for(int y=30;y<=32;y++)ba.SetBlock(rock,P(6,y,z));
+        void Put(ISubGridBody b,double x,double y,double z)=>b.SetPose(b.Position+(new Vec3d(x,y,z)-b.LocalToWorld(new Vec3d())),new AtlasQuatD(0,0,0,1));
+        ISubGridBody Load(double z)
+        {
+            var b=sim.CreateBody("hang",new Vec3d(o.X,floor,z));
+            for(int i=0;i<3;i++){b.SetBlock(0,0,i,"game:planks-oak-ud");b.SetBlock(1,0,i,bag.Code.ToString());b.SetBlock(1,1,i,"game:rock-granite");}
+            Put(b,o.X,floor+.01,z);return b;
+        }
+        var deck=sim.CreateBody("hang deck",new Vec3d(o.X,floor-1,o.Z));for(int x=0;x<10;x++)for(int z=0;z<9;z++)deck.SetBlock(x,0,z,"game:planks-oak-ud");deck.IsAnchored=true;Put(deck,o.X-4,floor-1,o.Z-3);
+        ISubGridBody land=Load(o.Z-20),aboard=Load(o.Z);
+        var slides=sim.CreateBody("hang slides",new Vec3d(o.X,floor,o.Z+20));for(int i=0;i<3;i++){for(int x=0;x<3;x++)slides.SetBlock(x,0,i,"game:planks-oak-ud");slides.SetBlock(3,0,i,bag.Code.ToString());}
+        Put(slides,o.X+1.4,floor+.01,o.Z+20);slides.LinearVelocity=new Vec3d(3,0,0);
+        int step=0;long id=0;double deepest=-9;
+        id=api.Event.RegisterGameTickListener(_=>Guard(()=>{
+            deepest=Math.Max(deepest,slides.LocalToWorld(new Vec3d(4,low,1.5)).X-(o.X+6));
+            if(++step<150)return;
+            api.Event.UnregisterGameTickListener(id);bag.Attributes=was;
+            foreach(var (what,b) in new[]{("on land",land),("on a deck",aboard)})
+            {
+                double lean=Math.Acos(Math.Clamp(b.LocalToWorld(new Vec3d(0,1,0)).Y-b.LocalToWorld(new Vec3d()).Y,-1,1))*180/Math.PI,above=b.LocalToWorld(new Vec3d(2,low,1.5)).Y-floor;
+                Log($"{what}: leans {lean:F1} degrees, the lower edge of what hangs is {above:F3} above it");
+                Check(lean>15 && Math.Abs(above)<.04,$"a body that is loaded on one side lies on what hangs there, {what}");
+            }
+            Log($"the box went {deepest:F3} into the wall");
+            Check(deepest>-.3 && deepest<.03,"what hangs in front stops its body at a wall");
             Done();
         }),33);
     }

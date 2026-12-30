@@ -187,6 +187,14 @@ namespace AtlasCore.Physics
         public (int X, int Y, int Z)[] Rim = Array.Empty<(int, int, int)>();      // corners of every open side and top: what bumps into walls and ceilings
         /// <summary>What hangs on a block of the body stands on the ground with the corners of its own box: eight for each, the four lower ones first.</summary>
         internal V3[] Hung = Array.Empty<V3>();
+        /// <summary>The box of each of them within its place. Nothing where nothing hangs.</summary>
+        internal Dictionary<(int X, int Y, int Z), Vintagestory.API.MathTools.Cuboidd> HungAt;
+        /// <summary>Whether this spot of the body is taken. What hangs takes up its box, everything else its whole place.</summary>
+        internal bool Fills(V3 l)
+        {
+            int x = (int)System.Math.Floor(l.X), y = (int)System.Math.Floor(l.Y), z = (int)System.Math.Floor(l.Z);
+            return HasHard(x, y, z) && (HungAt == null || !HungAt.TryGetValue((x, y, z), out var h) || l.X - x >= h.X1 && l.X - x <= h.X2 && l.Y - y >= h.Y1 && l.Y - y <= h.Y2 && l.Z - z >= h.Z1 && l.Z - z <= h.Z2);
+        }
         /// <summary>The same, sorted into chunks of 8 x 8 x 8: what has nothing near it is passed over as a whole.</summary>
         internal Chunk[] Chunks = Array.Empty<Chunk>();
         internal (int X, int Y, int Z)[] Outer = Array.Empty<(int, int, int)>();  // blocks with an open side or underside: what can touch land or another body first
@@ -543,7 +551,7 @@ namespace AtlasCore.Physics
             (map.hardGrid, map.gx0, map.gy0, map.gz0, map.gnx, map.gny, map.gnz) = (hard, x0, y0, z0, nx, ny, nz);
             foreach (var c in cells) if (c.Hung is { } h)
             {
-                if (ReferenceEquals(hard, map.hardGrid)) hard = (bool[])hard.Clone(); hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = false; int m = map.Hung.Length; Array.Resize(ref map.Hung, m + 8);
+                if (ReferenceEquals(hard, map.hardGrid)) hard = (bool[])hard.Clone(); hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = false; int m = map.Hung.Length; Array.Resize(ref map.Hung, m + 8); (map.HungAt ??= new())[(c.X, c.Y, c.Z)] = h;
                 for (int k = 0; k < 8; k++) map.Hung[m + k] = new V3(c.X + ((k & 1) == 0 ? h.X1 : h.X2), c.Y + (k < 4 ? h.Y1 : h.Y2), c.Z + ((k & 2) == 0 ? h.Z1 : h.Z2));
             }
             var there = new bool[n]; bool anyRoll = false; foreach (var c in cells) { if (!c.Leafy) there[I(c.X - x0, c.Y - y0, c.Z - z0)] = true; if (c.RollAxis != 0 && c.Hard) anyRoll = true; }

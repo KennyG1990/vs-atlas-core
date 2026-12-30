@@ -15,7 +15,7 @@ Two corrections, because models are drawings and not the thing itself:
 - **Made things are drawn too thick.** The smallest line in a model is six centimetres. Parts of made things thinner than a quarter of a block count for a third of their thickness. Not for stone and soil, and not for cast metal.
 - **Containers are drawn solid.** They count by their walls: wood 2 cm, clay 7 mm, sheet metal 1 mm, stone 8 cm, glass 5 mm. Roofs count as a layer of tiles, shingles, sheet or thatch.
 
-A mod can say it better for its own block: `atlasBoard` is how many cubic metres of its material are in it, `atlasMass` what else it weighs in kilograms. `atlasHangs: true` is for a block that hangs on its neighbour and takes up only part of its place: its weight is in the middle of its collision box, and it touches the ground with the underside of that box. For now it still props its body up a little earlier than that when it tips to its side, and it does not touch the decks of other bodies. Ship planking has `atlasBoard: 0.06`, five centimetres of wood and its ribs.
+A mod can say it better for its own block: `atlasBoard` is how many cubic metres of its material are in it, `atlasMass` what else it weighs in kilograms. `atlasHangs: true` is for a block that hangs on its neighbour and takes up only part of its place: its weight is in the middle of its collision box, and that box is what touches the ground, walls and other bodies. Ship planking has `atlasBoard: 0.06`, five centimetres of wood and its ribs.
 
 What lies inside a container (`IBlockEntityContainer`: chests, trunks, crates, barrels, baskets, storage vessels) counts with a bounded stowage scale so cargo matters without absurdly making a single wooden chest of stone weigh thousands of tonnes:
 

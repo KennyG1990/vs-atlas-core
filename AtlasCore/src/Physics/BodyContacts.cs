@@ -156,9 +156,10 @@ namespace AtlasCore.Physics
                 int outerStep = body.Simple && map.Outer.Length > 48 ? System.Math.Max(1, map.Outer.Length / 48) : 1;
                 for (int i = chunk.Outer; i < chunk.OuterEnd; i += outerStep)
                 {
-                    var c = map.Outer[i];
-                    foreach (var s in samples)
+                    var c = map.Outer[i]; Cuboidd hung = null; map.HungAt?.TryGetValue(c, out hung);
+                    foreach (var spot in samples)
                     {
+                        var s = hung == null ? spot : new V3(hung.X1 + (hung.X2 - hung.X1) * spot.X, hung.Y1 + (hung.Y2 - hung.Y1) * spot.Y, hung.Z1 + (hung.Z2 - hung.Z1) * spot.Z);
                         var r = turn.Out(c.X + s.X - com.X, c.Y + s.Y - com.Y, c.Z + s.Z - com.Z); var w = at + r;
                         if (ground)
                         {
@@ -190,7 +191,7 @@ namespace AtlasCore.Physics
                             double reach = other.BoundingRadius + 1.0; var o = w - Rope.Of(other.Position);
                             if (o.Dot(o) > reach * reach) continue;
                             var l = other.Turn.In(o) + Rope.Of(other.LocalCenterOfMass);
-                            if (!other.Map.HasHard((int)System.Math.Floor(l.X), (int)System.Math.Floor(l.Y), (int)System.Math.Floor(l.Z))) continue;
+                            if (!other.Map.Fills(l)) continue;
                             hits.Bodies++;
                             hits.Other = other;
                             hits.Point = w;
