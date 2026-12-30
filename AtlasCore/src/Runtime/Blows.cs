@@ -33,7 +33,6 @@ namespace AtlasCore.Runtime
             foreach (var (id, on) in aboard) rode[id] = (on, now);
             if (rode.Count > 0) foreach (var id in rode.Where(r => now - r.Value.At > 2).Select(r => r.Key).ToList()) rode.Remove(id);
             if (struck.Count > 0) foreach (var id in struck.Where(r => now - r.Value > 1).Select(r => r.Key).ToList()) struck.Remove(id);
-            if (dt <= 0) return;
             foreach (var body in reg.Bodies.Values)
             {
                 if (body.IsSleeping || body.BlockCount == 0) continue;

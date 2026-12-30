@@ -61,6 +61,7 @@ public sealed partial class FieldChecks
             if(time<1)return;
             api.Event.UnregisterGameTickListener(id);
             foreach(var (who,hurt,wolf,sled,before) in lanes)Log($"{who}: {before:F1} -> {Health(wolf):F1} health, alive={wolf.Alive}, sled {sled.Mass:F0} kg at {sled.Position.X-o.X:F1}");
+            foreach(var (who,_,wolf,sled,_) in lanes)Check(sled.Position.X>wolf.Pos.X-1,"the sled got as far as "+who);
             foreach(var (who,hurt,wolf,_,before) in lanes)Check(Health(wolf)<before-1==hurt,$"a sled that runs into {who} {(hurt?"hurts it":"leaves it whole")}");
             Stall();
         }),33);
@@ -94,6 +95,47 @@ public sealed partial class FieldChecks
             api.Event.UnregisterGameTickListener(id);
             Log($"after a hang of 1.4 s: {before:F1} -> {health.Health:F1} health, {gap:F1} blocks apart");
             Check(step<60 && health.Health>=before,"a long server tick strikes nobody the sled has not reached");
+            Through();
+        }),33);
+    }
+
+    // While the server hangs, a fast body moves on by several of its own lengths in one tick. Whoever stood in between is struck all the same, and so is whoever stood under a load that has landed by then.
+    void Through()
+    {
+        var physics=api.ModLoader.GetModSystem<AtlasPhysicsModSystem>().Api;
+        int wood=Id("planks-oak-ud"),stone=Id("rock-granite"),step=0;
+        var ahead=new[]{1.4,1.7,2.0,2.3};var wolves=new List<Entity>();var bodies=new List<ISubGridBody>();
+        for(int lane=0;lane<=ahead.Length;lane++)
+        {
+            for(int x=-6;x<=12;x++)for(int w=-1;w<=1;w++)ba.SetBlock(stone,P(x,33,lane*8-40+w));
+            var wolf=api.World.ClassRegistry.CreateEntity(api.World.GetEntityType(new AssetLocation("game:wolf-eurasian-adult-male")));
+            wolves.Add(wolf);
+        }
+        void Put(int lane){wolves[lane].Pos.SetPos(P(0,34,lane*8-40).ToVec3d().Add(.5+(lane<ahead.Length?ahead[lane]:0),.01,.5));wolves[lane].Pos.Motion.Set(0,0,0);}
+        for(int lane=0;lane<wolves.Count;lane++){Put(lane);api.World.SpawnEntity(wolves[lane]);}
+        var before=new float[wolves.Count];long id=0;
+        id=api.Event.RegisterGameTickListener(dt=>Guard(()=>{
+            if(++step<15)return;
+            if(step==15)
+            {
+                for(int lane=0;lane<wolves.Count;lane++)
+                {
+                    Put(lane);before[lane]=wolves[lane].GetBehavior<EntityBehaviorHealth>().Health;
+                    bool load=lane==ahead.Length;
+                    var p=P(0,load?37:34,lane*8-40);ba.SetBlock(wood,p);
+                    var body=physics.Assemble(load?"Load":"Sled",new[]{p},new Dictionary<string,string>());
+                    body.LinearVelocity=load?new Vec3d(0,-11,0):new Vec3d(12,0,0);bodies.Add(body);
+                }
+                System.Threading.Thread.Sleep(1400);
+                return;
+            }
+            // Two ticks later all is said. Then nobody has been met a second time.
+            if(step<18)return;
+            api.Event.UnregisterGameTickListener(id);
+            for(int lane=0;lane<wolves.Count;lane++)
+                Log($"hang, {(lane<ahead.Length?$"wolf {ahead[lane]} ahead":"wolf under a load")}: {before[lane]:F1} -> {wolves[lane].GetBehavior<EntityBehaviorHealth>().Health:F1}, body at {bodies[lane].Position.X-o.X:F1}, {bodies[lane].Position.Y-o.Y:F1}");
+            for(int lane=0;lane<wolves.Count;lane++)
+                Check(wolves[lane].GetBehavior<EntityBehaviorHealth>().Health<before[lane]-1,lane<ahead.Length?$"a sled that passes a wolf {ahead[lane]} ahead while the server hangs strikes it":"a load that lands on a wolf while the server hangs strikes it");
             Done();
         }),33);
     }

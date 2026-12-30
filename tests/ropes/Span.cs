@@ -340,7 +340,7 @@ static class SpanBench
                 if (span < 20) { if (miss > offShort) (offShort, worstShort) = (miss, row); } else if (miss > off) (off, worst) = (miss, row);
             }
             Check("three spans, three heights, three loads: what one works out by hand", off < .04 && offShort < .08, $"at most {off * 100:0.0} % off, at {worst}. On the short one {offShort * 100:0.0} %, at {worstShort}");
-            // A bridge from an older save has low towers. It keeps the sag it was built with, and one from today keeps its own.
+            // It is saved with the sag it has. One from an older save has none, and gets what its towers allow.
             Span Again(Span s) { using var disk = new System.IO.MemoryStream(); ProtoBuf.Serializer.Serialize(disk, s.Pack()); disk.Position = 0; return Span.Unpack(ProtoBuf.Serializer.Deserialize<AtlasCore.Net.AtlasSpanDto>(disk)); }
             Span Made(double tall)
             {
@@ -349,8 +349,22 @@ static class SpanBench
                 var s = new Span(new SpanSpec { Style = SpanStyle.Suspension, Width = Width, SlatKgPerBlock = Deck, Cable = new RopeSpec { KgPerBlock = Cable, Breaks = 1e6, Stretch = .08 } }, ends[0], ends[1], ends[2], ends[3], 40.6, null, tops);
                 s.Sim.Lay(new V3(0, 0, 0), new V3(0, 0, Width), new V3(40, 0, 0), new V3(40, 0, Width), null, tops); return s;
             }
-            var fresh = Again(Again(Made(3.3))); var old = Made(3.3).Pack(); old.TowersCount = false; var kept = Again(Again(Span.Unpack(old)));
-            Check("a bridge from an older save keeps its sag, a new one has that of its towers", Math.Abs(fresh.MainSag - 2) < .01 && Math.Abs(kept.MainSag - 4) < .01, $"40 blocks with towers of 3.3, saved and loaded twice: new {fresh.MainSag:0.00}, old {kept.MainSag:0.00}");
+            Span Older(double tall) { var d = Made(tall).Pack(); d.MainSags = null; return Again(Again(Span.Unpack(d))); }
+            double low = Again(Again(Made(3.3))).MainSag, lowOld = Older(3.3).MainSag, high = Again(Again(Made(11.3))).MainSag, highOld = Older(11.3).MainSag;
+            Check("low towers never make it weaker than a tenth of the span does, and older saves gain from tall ones", Math.Abs(low - 4) < .01 && Math.Abs(lowOld - 4) < .01 && Math.Abs(high - 10) < .01 && Math.Abs(highOld - 10) < .01, $"40 blocks, saved and loaded twice: towers of 3.3 give {low:0.00}, from an older save {lowOld:0.00}. Towers of 11.3 give {high:0.00} and {highOld:0.00}");
+            // The far end sinks with its ship, or is cut off. The cable hangs on as it was, also after the server starts again.
+            var ship = Made(11.3); double was = ship.MainSag; ship.Sim.AtBL -= new V3(0, 3, 0); ship.Sim.AtBR -= new V3(0, 3, 0); double sunk = Again(ship).MainSag; ship.Sim.SetLength(48); double longer = ship.MainSag;
+            Check("the sag is kept when an end moves", Math.Abs(sunk - was) < .01 && Math.Abs(longer - was) < .01, $"{was:0.00}, after the end sank and a restart {sunk:0.00}, with another length {longer:0.00}");
+            // Towers of different height: the cable is lowest near the low one.
+            double least = 99, dent = 0;
+            foreach (var (one, two) in new[] { (3.0, 20.0), (6.0, 25.0), (20.0, 5.0), (4.3, 9.3) })
+            {
+                double span = 24; var r = new Ribbon(2, Width, span * 1.015, Cable, Deck, 1e7, .08);
+                r.Lay(new V3(0, 0, 0), new V3(0, 0, Width), new V3(span, 0, 0), new V3(span, 0, Width), null, new[] { new V3(0, one, 0), new V3(0, one, Width), new V3(span, two, 0), new V3(span, two, Width) });
+                for (int i = 0; i < 400; i++) r.Step(Dt, default);
+                bool deep = r.MainSag > span * .1 + .01; if (deep) least = Math.Min(least, r.OverheadL.Min(p => p.Y)); dent = Math.Min(dent, r.L.Min(p => p.Y));
+            }
+            Check("between towers of different height the cable stays above the deck", least > 1.2 && dent > -.7, $"lowest cable {least:0.00} over the ends of the deck, lowest deck {dent:0.00}");
             double limit = Book(30, 6, 2000); var holds = Slung(30, 7.3, 2000, limit * 1.06).R; var gives = Slung(30, 7.3, 2000, limit * .94).R;
             Check("just under its limit it holds, just over it breaks", holds.State == 0 && gives.State != 0, $"limit {limit:0} N: with 6 % more rope state {holds.State}, with 6 % less state {gives.State}");
         }

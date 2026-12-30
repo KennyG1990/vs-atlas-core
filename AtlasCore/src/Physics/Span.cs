@@ -172,7 +172,7 @@ namespace AtlasCore.Physics
                 LeftRopeId = LeftRopeId == Guid.Empty ? null : LeftRopeId.ToString("N"),
                 RightRopeId = RightRopeId == Guid.Empty ? null : RightRopeId.ToString("N"),
                 Shape = Shape(),
-                TowersCount = !Sim.TenthAtLeast,
+                MainSags = Sim.MainSags,
                 Note = note
             };
         }
@@ -213,10 +213,9 @@ namespace AtlasCore.Physics
             var span = new Span(spec, ends[0], ends[1], ends[2], ends[3], d.Length, null, towers) { Id = id, note = d.Note ?? "" };
             if (Guid.TryParse(d.LeftRopeId ?? "", out var lrid)) span.LeftRopeId = lrid;
             if (Guid.TryParse(d.RightRopeId ?? "", out var rrid)) span.RightRopeId = rrid;
-            span.Sim.TenthAtLeast = !d.TowersCount;
             if (d.Shape != null) span.ApplyShape(d.Shape);
             span.LetGo();
-            if (towers != null) span.Sim.SetupTowers(towers);
+            if (towers != null) span.Sim.SetupTowers(towers, d.MainSags);
             span.Sim.RebuildMasses();
             return span;
         }
