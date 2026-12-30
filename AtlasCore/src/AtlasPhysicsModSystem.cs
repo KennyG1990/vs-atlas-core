@@ -1666,7 +1666,7 @@ namespace AtlasCore
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (reg == null || cells == null || !reg.Bodies.TryGetValue(id, out var body)) return null;
             var want = new HashSet<(int, int, int)>(cells.Select(c => (c.X, c.Y, c.Z))); var mine = body.SnapshotCells().Where(c => want.Contains((c.X, c.Y, c.Z))).ToList(); if (mine.Count == 0 || mine.Count >= body.BlockCount) return null;
-            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) if (k != "atlas.keepChunks") made.SetTag(k, v);
+            var made = new SubGridBody(Guid.NewGuid(), body.Name, body.Position, sapi.World); foreach (var (k, v) in body.Tags.ToList()) if (k != "atlas.keepChunks") made.SetTag(k, v); foreach (var (k, v) in body.ServerTags) made.SetServerTag(k, v);
             made.SetBlocks(mine.Select(c => (c.X, c.Y, c.Z, c.BlockCode, c.BlockEntityNbt))); made.Draw();
             // Every block keeps its own place in the body, and with it its place in the world and its speed.
             (made.RotationQuat, made.PrevRotationQuat) = (body.RotationQuat, body.PrevRotationQuat); made.Position = body.LocalToWorld(made.LocalCenterOfMass); made.PrevPosition = body.PrevLocalToWorld(made.LocalCenterOfMass);

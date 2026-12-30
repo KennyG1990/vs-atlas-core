@@ -79,6 +79,7 @@ namespace AtlasCore.Persistence
             body.SetBlocks(dto.Blocks());
             foreach (var t in dto.Tags)
                 body.SetTag(t.Key, t.Value);
+            if (dto.ServerTags != null) foreach (var t in dto.ServerTags) body.SetServerTag(t.Key, t.Value);
             if (dto.Signals != null) foreach (var (k, v) in dto.Signals) body.SetSignal(k, v);
             if (dto.BagCelsius != null) body.BagCelsius = dto.BagCelsius;
             if (dto.BasinWater != null) body.BasinWater = dto.BasinWater;
@@ -139,7 +140,10 @@ namespace AtlasCore.Persistence
         {
             var payload = new AtlasSavedWorldDto();
             foreach (var b in reg.Bodies.Values)
-                payload.Bodies.Add(ToSnapshotDto(b));
+            {
+                var dto = ToSnapshotDto(b); payload.Bodies.Add(dto);
+                if (b.ServerTags.Count > 0) { dto.ServerTags = new(); foreach (var (k, v) in b.ServerTags) dto.ServerTags.Add(new AtlasTagDto { Key = k, Value = v }); }
+            }
             foreach (var j in reg.Joints.SnapshotSpecs())
                 payload.Joints.Add(ToJointDto(j));
             foreach (var r in reg.Ropes.Values) payload.Ropes.Add(r.Pack());
