@@ -504,14 +504,15 @@ namespace AtlasCore.Runtime
         PillarBlock? Part(IBlockAccessor ba, BlockPos at)
         {
             var b = ba.GetBlock(at, BlockLayersAccess.Solid); if (b?.BlockMaterial is EnumBlockMaterial.Snow or EnumBlockMaterial.Leaves) return null;          // both lie on things and hold no tower up
-            return Part(ba, at, b);
+            // Earth is piled up as easily as anything. Whether it is a hill is told by how much of it there is (Pillar.Massive), so nobody has to know who put it there.
+            return Part(ba, at, b, b?.BlockMaterial is EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Sand);
         }
 
-        static PillarBlock? Part(IBlockAccessor ba, BlockPos at, Block b)
+        static PillarBlock? Part(IBlockAccessor ba, BlockPos at, Block b, bool piled = false)
         {
             if (b == null || b.Id == 0) return null;
             var boxes = b.GetCollisionBoxes(ba, at); if (boxes is not { Length: > 0 }) return null;
-            if (Ground(b)) return new PillarBlock(0, 0, 0, true);
+            if (!piled && Ground(b)) return new PillarBlock(0, 0, 0, true);
             double joint = Matter.JointMoment(b); string code = b.FirstCodePart();
             return new PillarBlock(joint, code is "hay" or "strawbedding" ? .1e6 : joint * 6 * 12, Weights.Of(b, boxes), false, Weights.Bears(boxes));
         }

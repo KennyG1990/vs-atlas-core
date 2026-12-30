@@ -23,6 +23,12 @@ static class PillarBench
         bad = 0;
         // The case of the card: 1500 kg on a bridge of 20 blocks, two cables on one pillar of ten blocks pull 12.4 kN to the middle and press down with 9.
         double Card(PillarBlock of) => Used(Pillar.Under(0, 9, 0, World(of, 10)), At(10, 12400, 9000));
+        // Earth is a block of a tower where somebody has piled it up, and the ground where it is a hill. It is told by how much of it there is, so nobody has to know who put it there.
+        { PillarBlock Earth = new(13e3, .96e6, 1500, false), Rock = new(0, 0, 0, true); PillarBlock? Land(int x, int y, int z, Func<int, int> top) => y > top(x) ? null : y < -4 ? Rock : Earth;
+          double On(Func<int, int, int, PillarBlock?> world, int y, double height = 0) { var p = Pillar.Under(0, y, 0, world); return Used(p, At(y + 1, 12400, 9000)); }
+          double post = On((x, y, z) => y < 0 ? Rock : y < 6 && x == 0 && z == 0 ? Earth : null, 5), air = On((x, y, z) => y == 5 && x == 0 && z == 0 ? Earth : null, 5), four = On((x, y, z) => y < 0 ? Rock : y < 6 && x is 0 or 1 && z is 0 or 1 ? Earth : null, 5), flat = On((x, y, z) => Land(x, y, z, _ => 0), 0), slope = On((x, y, z) => Land(x, y, z, a => -a), 0), edge = On((x, y, z) => Land(x, y, z, a => a > 0 ? -5 : 0), 0);
+          double tower = On((x, y, z) => y is > 0 and < 11 && x == 0 && z == 0 ? Oak : Land(x, y, z, _ => 0), 10);
+          Check("a post of earth gives way, a hill does not", post > 1 && double.IsInfinity(air) && four > .15 && flat < .2 && slope < .3 && edge < .5 && tower > .25 && tower < .4, $"one post of six {post:0.0}, one block in the air {air:0}, two by two {four:0.0}, flat land {flat:0.00}, a slope {slope:0.00}, the edge of a cliff {edge:0.00}, ten of oak on flat land {tower:0.00}"); }
         Check("ten blocks of hay fold under a bridge, oak stands", Card(Hay) > 5 && Card(Oak) > .25 && Card(Oak) < .4, $"hay {Card(Hay):0.0}, brick {Card(Brick):0.00}, oak {Card(Oak):0.00} of what they bear");
         var one = Pillar.Under(0, 9, 0, World(Light, 10)); one.Used(new[] { At(10, 5000, 0) }, out int weakest);
         Check("the moment is pull times height, and the foot is the weakest", Math.Abs(Used(one, At(10, 5000, 0)) - 50e3 / 70e3) < .001 && weakest == 0, $"{Used(one, At(10, 5000, 0)):0.000}, by hand {50e3 / 70e3:0.000}, weakest at {weakest}");
