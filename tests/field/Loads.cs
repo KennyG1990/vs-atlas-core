@@ -69,7 +69,8 @@ public sealed partial class FieldChecks
         id=api.Event.RegisterGameTickListener(dt=>Guard(()=>{
             time+=Math.Min(.05,dt);
             if(act==0 && time>4){act=1;empty=first.Tension;stands=Sled("stands",6,-16,Middle(first)+.05);falls=Sled("falls",6,-8,Middle(second)+3);}
-            if(time>1 && time<9.5){Drive(over,3,.66);double x=over.LocalToWorld(new Vec3d(2,0,1)).X-o.X;if(x is >2 and <14){double a=Above(third,over);overLow=Math.Min(overLow,a);overTop=Math.Max(overTop,a);}}
+            // Drawn until it is across and not for so many seconds: a server that stalls catches up, and how far it gets in a given time depends on that.
+            if(time>1 && time<12 && over.LocalToWorld(new Vec3d()).X-o.X<16.5){Drive(over,3,.66);double x=over.LocalToWorld(new Vec3d(2,0,1)).X-o.X;if(x is >2 and <14){double a=Above(third,over);overLow=Math.Min(overLow,a);overTop=Math.Max(overTop,a);}}
             if(time>1 && time<4)foreach(var e in edges)Drive(e.Body,3);
             if(time>1 && time<5)foreach(var c in carts)Drive(c,3);
             if(rooms<0 && time>9){rooms=hulk.Cavities.Count;lay=Foot(hulk);hulk.SetBlock(0,1,4,"game:planks-oak-ud");}
