@@ -1659,6 +1659,7 @@ namespace AtlasCore
                 own.Add(pos);
                 if (ba.GetBlockEntity(pos) is { } open) BerthYard.CloseFor(sapi, open);
             }
+            reg.Away.Begins(body.Id, own, w => w - new Vec3d(seedPos.X, seedPos.Y, seedPos.Z));
             var bulk = sapi.World.GetBlockAccessorBulkUpdate(true, true);
             foreach (var (pos, _) in collected) bulk.SetBlock(0, pos, BlockLayersAccess.Solid);
             bulk.Commit();

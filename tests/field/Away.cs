@@ -56,6 +56,9 @@ public sealed partial class FieldChecks
         berth.SetPose(berth.Position,new AtlasQuatD(0,Math.Sin(.26),0,Math.Cos(.26)));int oak=Id("planks-oak-ud");var corner=P(22,24,26);for(int x=0;x<5;x++)for(int z=0;z<5;z++)ba.SetBlock(oak,corner.AddCopy(x,0,z));
         var lay=berth.LocalToWorld(stood);physics.MoveRopesAshore(berth.Id,l=>corner.ToVec3d().Add(l.X,l.Y,l.Z),c=>corner.AddCopy(c.X,c.Y,c.Z));physics.RemoveBody(berth.Id);back=game.GetJoinPosition(cook.Client).XYZ;var want=corner.ToVec3d().Add(stood.X,stood.Y,stood.Z);
         Log($"laid up at an angle: {Off(back,want):F2} from the spot on the blocks, {Off(lay,want):F2} would be where the deck lay last");Check(Off(back,want)<.1 && Off(lay,want)>.5,"when a mod has laid the ship up they stand on their spot of its blocks");
+        // In the morning she is launched again and sails.
+        Leave(cook.Who);var planks=Enumerable.Range(0,25).Select(i=>corner.AddCopy(i%5,0,i/5)).ToList();var again=physics.Assemble("away again",planks,new Dictionary<string,string>());again.IsAnchored=true;again.SetPose(again.Position.AddCopy(9,6,4),new AtlasQuatD(0,0,0,1));
+        back=game.GetJoinPosition(cook.Client).XYZ;Log($"launched again and moved: {Off(back,again.LocalToWorld(stood)):F2} from the spot on deck");Check(Off(back,again.LocalToWorld(stood))<.1,"when the ship is launched again they are aboard again");physics.RemoveBody(again.Id);
 
         // She has sunk: twenty blocks of water over her deck.
         int water=Id("water-still-7");var wreck=Deck("away sunk",new Vec3d(o.X+30,o.Y+22,o.Z+40));var cabin=Somebody("cabin",wreck.LocalToWorld(stood),wreck);Leave(cabin.Who);var diver=Somebody("diver",wreck.LocalToWorld(stood),wreck);

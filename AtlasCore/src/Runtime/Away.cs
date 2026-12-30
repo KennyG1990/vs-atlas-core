@@ -70,6 +70,18 @@ namespace AtlasCore.Runtime
         /// <summary>The body lands or is gone, and what was a place on it is one in the world.</summary>
         internal void Ends(Guid body, System.Func<Vec3d, Vec3d> place) { foreach (var (who, s) in spots.Where(x => x.Value.Body == body).ToList()) spots[who] = s with { Body = Guid.Empty, At = place(s.At) }; }
 
+        /// <summary>Blocks become a body, a ship is launched again for instance. Whoever left while she was afloat before, and has their place on one of these blocks, is aboard once more.</summary>
+        internal void Begins(Guid body, HashSet<BlockPos> blocks, System.Func<Vec3d, Vec3d> local)
+        {
+            const double half = .3; var pos = new BlockPos(0);
+            foreach (var (who, s) in spots.Where(x => x.Value.Body == Guid.Empty).ToList())
+                foreach (var (x, z) in new[] { (0.0, 0.0), (-half, -half), (half, -half), (-half, half), (half, half) })
+                {
+                    pos.Set((int)System.Math.Floor(s.At.X + x), (int)System.Math.Floor(s.At.Y - .1), (int)System.Math.Floor(s.At.Z + z)); if (!blocks.Contains(pos)) continue;
+                    spots[who] = s with { Body = body, At = local(s.At) }; break;
+                }
+        }
+
         /// <summary>A part has come off a body. Its blocks keep their numbers, and whoever stood on them goes with them.</summary>
         internal void Parts(Guid body, Guid part, System.Func<int, int, int, bool> has)
         {
