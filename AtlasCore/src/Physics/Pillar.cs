@@ -37,31 +37,36 @@ namespace AtlasCore.Physics
         {
             var p = new Pillar { TopX = x, TopY = y, TopZ = z }; if (block(x, y, z) is not { } top) return p;
             if (top.Ground) { p.Stands = true; return p; }
-            var seeds = new List<(int X, int Z)> { (x, z) }; long mark = 17; int massive = 0; var earth = new List<(long Mark, int Cells)>();
+            var seeds = new List<(int X, int Z)> { (x, z) }; long mark = 17; int massive = 0; var earth = new List<(long Mark, bool Land)>();
             for (int h = y; h > y - Deep && seeds.Count > 0; h--)
             {
-                var cells = new List<Cell>(); var seen = new HashSet<(int, int)>(); var queue = new Queue<(int X, int Z)>(); bool ground = false;
+                var cells = new List<Cell>(); var seen = new HashSet<(int, int)>(); var queue = new Queue<(int X, int Z)>(); bool ground = false; int beside = 0;
                 foreach (var s in seeds) if (seen.Add(s)) queue.Enqueue(s);
                 int first = queue.Count;
                 while (queue.Count > 0)
                 {
                     var (cx, cz) = queue.Dequeue(); bool seed = first-- > 0;
                     if (block(cx, h, cz) is not { } b) continue;
-                    if (b.Ground) { ground |= seed; continue; }
+                    if (b.Ground) { ground |= seed; beside++; continue; }
                     cells.Add(new Cell(cx, cz, b)); p.all.Add((cx, h, cz));
                     foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) }) { int nx = cx + dx, nz = cz + dz; if (System.Math.Abs(nx - x) <= wide && System.Math.Abs(nz - z) <= wide && seen.Add((nx, nz))) queue.Enqueue((nx, nz)); }
                 }
-                if (ground) { p.Stands = true; break; }
+                // Where the rock lies close under the grass that thin layer is land as well.
+                if (ground) { foreach (var c in cells) if (c.B.Earth && Wild(cells.FindAll(o => o.B.Earth).Count, beside)) p.all.Remove((c.X, h, c.Z)); Dig(); p.Stands = true; break; }
                 if (cells.Count == 0) break;
                 p.levels.Add((h, cells)); seeds.Clear(); double least = Least(cells); long dug = 0; foreach (var c in cells) { seeds.Add((c.X, c.Z)); if (Strong(c) < least) continue; long more = unchecked((((c.X * 1000003L + c.Z) * 1000003 + h) * 1000003 + (long)c.B.Joint + (long)(c.B.Area * 4096) * 7919) * 6364136223846793005L); mark = unchecked(mark + more); if (c.B.Earth) dug = unchecked(dug + more); }
-                earth.Add((dug, cells.FindAll(c => c.B.Earth).Count));
+                earth.Add((dug, Wild(cells.FindAll(c => c.B.Earth).Count, beside)));
                 massive = cells.Count == (2 * Wide + 1) * (2 * Wide + 1) ? massive + 1 : 0; if (massive < Massive) continue;
                 // It is a hill. Its earth is land and not part of what stands on it: one may dig there, and a stay that is tied down there holds.
-                for (int i = p.levels.Count - 1; i >= 0 && (i >= p.levels.Count - Massive || earth[i].Cells > cells.Count / 2); i--) { mark = unchecked(mark - earth[i].Mark); foreach (var c in p.levels[i].Cells) if (c.B.Earth) p.all.Remove((c.X, p.levels[i].Y, c.Z)); }
-                p.Stands = true; break;
+                Dig(); p.Stands = true; break;
             }
             p.Mark = mark; return p;
+            // From below upwards, as far as it is land.
+            void Dig() { for (int i = p.levels.Count - 1; i >= 0 && earth[i].Land; i--) { mark = unchecked(mark - earth[i].Mark); foreach (var c in p.levels[i].Cells) if (c.B.Earth) p.all.Remove((c.X, p.levels[i].Y, c.Z)); } }
         }
+
+        /// <summary>Is the earth of one height land, and not something that was piled up? More of it than five by five, or it goes on into the rock at its side, as on a slope.</summary>
+        static bool Wild(int earth, int beside) => earth + beside > 25 || earth > 0 && beside > 4;
 
         /// <summary>From here on a block of this height counts as part of the pillar: half as strong as the strongest there. The rest lies or stands beside it.</summary>
         static double Least(List<Cell> cells) { double most = 0; foreach (var c in cells) most = System.Math.Max(most, Strong(c)); return most / 2; }

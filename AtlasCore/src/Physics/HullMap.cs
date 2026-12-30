@@ -198,6 +198,8 @@ namespace AtlasCore.Physics
         public (int X, int Y, int Z)[] Rim = Array.Empty<(int, int, int)>();      // corners of every open side and top: what bumps into walls and ceilings
         /// <summary>What hangs on a block of the body stands on the ground with the corners of its own box: eight for each, the four lower ones first.</summary>
         internal V3[] Hung = Array.Empty<V3>();
+        /// <summary>The middle and half the size of the box around all of it.</summary>
+        internal V3 HungMid, HungHalf;
         /// <summary>The box of each of them within its place. Nothing where nothing hangs.</summary>
         internal Dictionary<(int X, int Y, int Z), Vintagestory.API.MathTools.Cuboidd> HungAt;
         /// <summary>Whether this spot of the body is taken. What hangs takes up its box, everything else its whole place.</summary>
@@ -215,13 +217,19 @@ namespace AtlasCore.Physics
         internal double[][] Sides = Array.Empty<double[]>(), Slim = Array.Empty<double[]>();
         readonly Dictionary<(int, int, int), Basin> dry = new();
         readonly Dictionary<(int, int, int), GasBag> bagOf = new();
-        bool[] hardGrid; int gx0, gy0, gz0, gnx, gny, gnz;
+        bool[] hardGrid, shutGrid; int gx0, gy0, gz0, gnx, gny, gnz;
 
         internal bool HasHard(int x, int y, int z)
         {
             if (hardGrid == null) return false;
             int lx = x - gx0, ly = y - gy0, lz = z - gz0;
             return (uint)lx < (uint)gnx && (uint)ly < (uint)gny && (uint)lz < (uint)gnz && hardGrid[(ly * gnz + lz) * gnx + lx];
+        }
+        /// <summary>Is there a block that keeps water out? A chest or a ladder does not, however hard it is.</summary>
+        bool Shut((int X, int Y, int Z) c)
+        {
+            int lx = c.X - gx0, ly = c.Y - gy0, lz = c.Z - gz0;
+            return shutGrid != null && (uint)lx < (uint)gnx && (uint)ly < (uint)gny && (uint)lz < (uint)gnz && shutGrid[(ly * gnz + lz) * gnx + lx];
         }
 
         internal void Keep((int, int, int) cell, Basin b) => dry[cell] = b;
@@ -558,12 +566,18 @@ namespace AtlasCore.Physics
             map.Panels = panels.ToArray();
 
             // What can touch something: feet, corners and outer blocks. All of it lies within the grid, so plain marks do instead of sets.
-            var hard = new bool[n]; foreach (var c in cells) if (c.Hard) hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
+            var hard = new bool[n]; var shut = new bool[n]; foreach (var c in cells) { int i = I(c.X - x0, c.Y - y0, c.Z - z0); hard[i] |= c.Hard; shut[i] |= c.Tight || c.Carved is { Wall: true }; }
+            map.shutGrid = shut;
             (map.hardGrid, map.gx0, map.gy0, map.gz0, map.gnx, map.gny, map.gnz) = (hard, x0, y0, z0, nx, ny, nz);
             foreach (var c in cells) if (c.Hung is { } h)
             {
                 if (ReferenceEquals(hard, map.hardGrid)) hard = (bool[])hard.Clone(); hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = false; int m = map.Hung.Length; Array.Resize(ref map.Hung, m + 8); (map.HungAt ??= new())[(c.X, c.Y, c.Z)] = h;
                 for (int k = 0; k < 8; k++) map.Hung[m + k] = new V3(c.X + ((k & 1) == 0 ? h.X1 : h.X2), c.Y + (k < 4 ? h.Y1 : h.Y2), c.Z + ((k & 2) == 0 ? h.Z1 : h.Z2));
+            }
+            if (map.Hung.Length > 0)
+            {
+                V3 lo = map.Hung[0], hi = lo; foreach (var h in map.Hung) { lo = new V3(System.Math.Min(lo.X, h.X), System.Math.Min(lo.Y, h.Y), System.Math.Min(lo.Z, h.Z)); hi = new V3(System.Math.Max(hi.X, h.X), System.Math.Max(hi.Y, h.Y), System.Math.Max(hi.Z, h.Z)); }
+                (map.HungMid, map.HungHalf) = ((lo + hi) * .5, (hi - lo) * .5);
             }
             var there = new bool[n]; bool anyRoll = false; foreach (var c in cells) { if (!c.Leafy) there[I(c.X - x0, c.Y - y0, c.Z - z0)] = true; if (c.RollAxis != 0 && c.Hard) anyRoll = true; }
             var foot = new bool[n]; var corner = new bool[n]; var cornerRoll = anyRoll ? new byte[n] : null; var feet = new List<(int X, int Y, int Z)>(); var corners = new List<(int X, int Y, int Z)>(); var outer = new List<(int X, int Y, int Z)>(); int up1 = nx * nz;
@@ -703,13 +717,16 @@ namespace AtlasCore.Physics
                 }
                 if (totalOv > 0 && was.Water > 0)
                 {
+                    double left = was.Water;
                     for (int ni = 0; ni < Basins.Count; ni++)
                     {
                         if (overlaps[ni] <= 0) continue;
                         var nb = Basins[ni];
                         double share = was.Water * ((double)overlaps[ni] / totalOv);
-                        nb.Water = System.Math.Min(nb.Volume, nb.Water + share);
+                        double had = nb.Water; nb.Water = System.Math.Min(nb.Volume, had + share); left -= nb.Water - had;
                     }
+                    // What the rooms that are left cannot hold stands in the part that is open now, or runs out there. How much of it can stay is told by the sea when it is shut.
+                    if (left > 1e-9 && Open != null) Open.Water += left;
                 }
             }
             Closed(old, deep);
@@ -784,20 +801,21 @@ namespace AtlasCore.Physics
         /// <summary>How much water stands in open rooms by now: no more than the sea would leave in them, and no more than runs in through a hole of one block in that time.</summary>
         static double Now(Holed open, System.Func<(int X, int Y, int Z), double> deep)
         {
-            double most = 0, head = 0; foreach (var c in open.Cells) { most += Under(deep, c); if (deep != null && deep(c) is var d && d + .5 > head) head = d + .5; }
+            double most = 0, head = 0; foreach (var c in open.Cells) if (deep != null && deep(c) + .5 is > 0 and var d) { most += System.Math.Min(d, 1); head = System.Math.Max(head, d); }
             return System.Math.Min(most, open.Water + .6 * System.Math.Sqrt(2 * Air.Gravity * head) * System.Math.Max(0, Environment.TickCount64 - open.Since) / 1000);
         }
 
         /// <summary>Keeps in mind which cells of a room the sea can now get at.</summary>
         void Opened(HullMap old, System.Func<(int X, int Y, int Z), double> deep)
         {
-            Holed open = null; bool more = false; bool Lost((int X, int Y, int Z) c) => !HasHard(c.X, c.Y, c.Z) && !InRoom(c);
+            Holed open = null; bool more = false; bool Lost((int X, int Y, int Z) c) => !InRoom(c) && !Shut(c);
             foreach (var was in old.Basins)
             {
                 if (was.CellSet == null) continue; int lost = 0; foreach (var c in was.CellSet) if (Lost(c)) { (open ??= new()).Cells.Add(c); lost++; }
                 if (lost > 0) { more = true; if (!Basins.Exists(b => b.CellSet != null && b.CellSet.Overlaps(was.CellSet))) open.Water += was.Water; }          // otherwise the room that is left keeps it
             }
-            if (old.Open is { } had) { int kept = 0; foreach (var c in had.Cells) if (Lost(c)) { (open ??= new()).Cells.Add(c); kept++; } if (kept > 0) { if (!more) (open.Water, open.Since) = (had.Water, had.Since); else open.Water += Now(had, deep); } }
+            // What has been shut since then took its share along.
+            if (old.Open is { } had) { int kept = 0; foreach (var c in had.Cells) if (Lost(c)) { (open ??= new()).Cells.Add(c); kept++; } if (kept > 0) { double share = (double)kept / had.Cells.Count; if (!more) (open.Water, open.Since) = (had.Water * share, had.Since); else open.Water += Now(had, deep) * share; } }
             if (more) open.Since = Environment.TickCount64; Open = open;
         }
         bool InRoom((int X, int Y, int Z) c) => dry.ContainsKey(c) || Basins.Exists(b => b.Contains(c.X, c.Y, c.Z));
@@ -810,7 +828,7 @@ namespace AtlasCore.Physics
                 double sea = 0, held = 0; int of = 0;
                 void Take((int X, int Y, int Z) c, double room)
                 {
-                    if (old.InRoom(c)) return; bool open = old.Open != null && old.Open.Cells.Contains(c); if (!open && old.HasHard(c.X, c.Y, c.Z) && !HasHard(c.X, c.Y, c.Z)) return;
+                    if (old.InRoom(c)) return; bool open = old.Open != null && old.Open.Cells.Contains(c); if (!open && old.Shut(c) && !Shut(c)) return;
                     double water = System.Math.Min(room, Under(deep, c) * room); if (open) { held += water; of++; } else sea += water;
                 }
                 foreach (var c in b.Cells) Take(c, b.Brim.GetValueOrDefault(c, 1) * (1 - b.Stands.GetValueOrDefault(c))); foreach (var p in b.Parts) Take((p.X, p.Y, p.Z), p.Share);

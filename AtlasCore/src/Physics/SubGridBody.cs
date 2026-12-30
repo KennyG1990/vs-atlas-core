@@ -278,8 +278,13 @@ namespace AtlasCore.Physics
                 return true;
             }
         }
-        /// <summary>How far under the sea the middle of a cell lies, as the last step found the sea. Not a number: there is none.</summary>
-        double Deep((int X, int Y, int Z) c) => WaterSurfaceY - LocalToWorld(new Vec3d(c.X + .5, c.Y + .5, c.Z + .5)).Y;
+        /// <summary>How far under the sea the middle of a cell lies, as the last step found the sea. Not a number: there is none. In a dock that is pumped dry there is none either, however high it stands behind the wall.</summary>
+        double Deep((int X, int Y, int Z) c)
+        {
+            if (!double.IsFinite(WaterSurfaceY) || world?.BlockAccessor is not { } blocks) return double.NaN;
+            var p = LocalToWorld(new Vec3d(c.X + .5, c.Y + .5, c.Z + .5)); double deep = WaterSurfaceY - p.Y; if (deep <= -.5) return deep;
+            return blocks.GetBlock(new BlockPos((int)System.Math.Floor(p.X), (int)System.Math.Floor(System.Math.Min(p.Y, WaterSurfaceY - .05)), (int)System.Math.Floor(p.Z), 0), BlockLayersAccess.Fluid)?.IsLiquid() == true ? deep : double.NaN;
+        }
         void ApplySavedLocked(HullMap m)
         {
             if (savedCelsius != null) { for (int i = 0; i < System.Math.Min(savedCelsius.Length, m.Bags.Count); i++) if (m.Bags[i].Volume > 0) m.Bags[i].Celsius = savedCelsius[i]; savedCelsius = null; }

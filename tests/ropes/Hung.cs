@@ -19,9 +19,12 @@ static class HungBench
     public class Yard : DispatchProxy
     {
         public static readonly Dictionary<string, Block> Known = new(); public static readonly Dictionary<(int, int, int), Block> At = new(); public static readonly Block None = new() { BlockId = 0, Code = new AssetLocation("game:air") }; public static IBlockAccessor Blocks;
+        /// <summary>Where there is water. Nowhere, if nothing is told.</summary>
+        public static System.Func<int, int, int, bool> Wet; static readonly Block sea = new() { BlockId = 99, Code = new AssetLocation("game:water-still-7"), BlockMaterial = EnumBlockMaterial.Water, MatterState = EnumMatterState.Liquid, LiquidCode = "water", LiquidLevel = 7 };
         protected override object Invoke(MethodInfo asked, object[] with) => asked.Name switch
         {
             "get_BlockAccessor" => Blocks, "get_Api" => HandsBench.Any.Of(typeof(ICoreAPI)), "GetWindSpeedAt" => new Vec3d(), "GetChunkAtBlockPos" => HandsBench.Any.Of(typeof(IWorldChunk)), "get_MapSizeY" => 256, "get_Side" => EnumAppSide.Server, "get_Blocks" => Known.Values.ToList(),
+            "GetBlock" when with.Length > 1 && with[1] is BlockLayersAccess.Fluid => with[0] is BlockPos w && Wet?.Invoke(w.X, w.Y, w.Z) == true ? sea : None,
             "GetBlock" => with[0] switch { AssetLocation code => Known.GetValueOrDefault(code.ToString(), None), int id => Known.Values.FirstOrDefault(b => b.BlockId == id) ?? None, BlockPos p => At.GetValueOrDefault((p.X, p.Y, p.Z), None), _ => None },
             _ => asked.ReturnType.IsValueType && asked.ReturnType != typeof(void) ? Activator.CreateInstance(asked.ReturnType) : null
         };
@@ -71,6 +74,19 @@ static class HungBench
         foreach (double on in new[] { 1, .5, .2, .12 }) { var r = Run(.5f, Rails, 1 - on, .9, true); Check($"it comes down on two rails with {on:0.00} of what hangs on them", Math.Abs(r.Ends - .5) < .15, $"stands {r.Ends - .5:0.000} above"); }
         var fell = Run(.5f, Rails, 0, .9, true); Check("a hard landing names what struck", fell.Struck is "3 0 0" or "3 0 1" or "3 0 2" or "-1 0 0" or "-1 0 1" or "-1 0 2", $"struck was '{fell.Struck}'");
         var seams = Run(.5f, (x, y, z) => y == 10 && (x <= 7 || x >= 11), 0, .55, true, false, 2); Check("it slides over seams", Math.Abs(seams.Ends - .5) < .02, $"{seams.Ends - .5:0.000} above");
+        // What it costs: a ship of 20 by 8 with a rail, without and with fifty lanterns, where nothing is near and right above the land.
+        {
+            double Costs(int lanterns, double high)
+            {
+                Yard.Known.Clear(); Yard.At.Clear(); Yard.Blocks = DispatchProxy.Create<IBlockAccessor, Yard>(); var world = DispatchProxy.Create<IWorldAccessor, Yard>(); var rock = Make(1, "rock", 0, EnumBlockMaterial.Stone, false); Make(2, "planks", 0, EnumBlockMaterial.Wood, false); Make(3, "bag", .4f, EnumBlockMaterial.Wood, true); var land = Ground(world, rock, Floor);
+                var b = new SubGridBody(Guid.NewGuid(), "ship", new Vec3d(), world); for (int x = 0; x < 20; x++) for (int z = 0; z < 8; z++) { b.SetBlock(x, 0, z, "game:planks"); if (x is 0 or 19 || z is 0 or 7) b.SetBlock(x, 1, z, "game:planks"); }
+                for (int i = 0; i < lanterns; i++) b.SetBlock(1 + i % 18, 5, 1 + i / 18 * 2, "game:bag"); _ = b.Map; b.SetPose(b.Position + (new Vec3d(6, high, 10) - b.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1)); double best = 9e9;
+                for (int round = 0; round < 12; round++) { long t = System.Diagnostics.Stopwatch.GetTimestamp(); for (int k = 0; k < 400; k++) { b.LinearVelocity = new Vec3d(1, 0, 0); GroundContacts.Solve(b, world, land, null, .025); } best = Math.Min(best, System.Diagnostics.Stopwatch.GetElapsedTime(t).TotalMicroseconds / 400); }
+                return best;
+            }
+            double bare = Costs(0, 20), hung = Costs(50, 20), low0 = Costs(0, 10.3), low1 = Costs(50, 10.3);
+            Check("fifty lanterns cost next to nothing where nothing is near them", hung - bare < Math.Max(1, bare * .1) && low1 - low0 < low0 * .1, $"{bare:0.00} without, {hung:0.00} with them, in millionths of a second a step; right above the land {low0:0.0} and {low1:0.0}");
+        }
         Console.WriteLine(bad == 0 ? "HUNG_BENCH ALL PASS" : $"HUNG_BENCH {bad} FAILED"); return bad;
     }
 }

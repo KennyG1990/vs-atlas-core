@@ -337,6 +337,7 @@ static class Bench
         if (only.Length > 0 && only[0] == "hands") { System.Environment.ExitCode = HandsBench.All(); return; }
         if (only.Length > 0 && only[0] == "stack") { System.Environment.ExitCode = StackBench.All(); return; }
         if (only.Length > 0 && only[0] == "hung") { System.Environment.ExitCode = HungBench.All(); return; }
+        if (only.Length > 0 && only[0] == "whose") { System.Environment.ExitCode = WhoseBench.All(); return; }
         if (only.Length > 0 && only[0] == "airs") { System.Environment.ExitCode = AirBench.All(); return; }
         if (only.Length > 0 && only[0] == "span") { System.Environment.ExitCode = SpanBench.All(); return; }
         if (only.Length > 0 && only[0] == "down") { LetDown(); return; }

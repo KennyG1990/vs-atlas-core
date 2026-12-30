@@ -1434,8 +1434,8 @@ namespace AtlasCore
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Client);
             if (reg == null || pkt == null) return;
             var known = reg.Bodies.ToDictionary(b => b.Key, b => b.Value);
-            var carriers = reg.EntityCarriers.ToArray();
-            reg.ClearAll();
+            var carriers = reg.EntityCarriers.ToArray(); var said = reg.Guests.Said();
+            reg.ClearAll(); reg.Guests.Told(said);
             ropeView?.StartOver(pkt.Ropes); clothView?.StartOver(pkt.Cloths);
             if (pkt.Spans != null) foreach (var sDto in pkt.Spans) if (Span.Unpack(sDto) is { } sp) reg.Spans[sp.Id] = sp;
             foreach (var bDto in pkt.Bodies)

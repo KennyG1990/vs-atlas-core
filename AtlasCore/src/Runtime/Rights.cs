@@ -77,21 +77,21 @@ namespace AtlasCore.Runtime
         /// <summary>Does she lie, all of her, where nobody minds this player?</summary>
         internal static bool Free(ICoreAPI api, IPlayer player, SubGridBody body)
         {
-            Vec3d lo = body.LocalMin, hi = body.LocalMax; double y = (lo.Y + hi.Y) / 2; bool At(double x, double z) => Closed(api, player, body.LocalToWorld(new Vec3d(x, y, z)).AsBlockPos, EnumBlockAccessFlags.Use) == null;
-            return At((lo.X + hi.X) / 2, (lo.Z + hi.Z) / 2) && At(lo.X, lo.Z) && At(lo.X, hi.Z) && At(hi.X, lo.Z) && At(hi.X, hi.Z);
+            Vec3d lo = body.LocalMin, hi = body.LocalMax, mid = body.LocalToWorld((lo + hi) * .5); var room = body.Turn.Room(Rope.Of((hi - lo) * .5));
+            // From her keel to the top of her mast, or a balloon above the roofs would be all that counts.
+            var box = new Cuboidi((int)System.Math.Floor(mid.X - room.X), (int)System.Math.Floor(mid.Y - room.Y), (int)System.Math.Floor(mid.Z - room.Z), (int)System.Math.Ceiling(mid.X + room.X), (int)System.Math.Ceiling(mid.Y + room.Y), (int)System.Math.Ceiling(mid.Z + room.Z));
+            foreach (var c in api.World.Claims?.All ?? new List<LandClaim>()) if (c.Intersects(box) && Shuts(c, player, EnumBlockAccessFlags.Use)) return false;
+            return true;
         }
 
         /// <summary>The claim that keeps this player from doing that at this place in the world.</summary>
         internal static LandClaim Closed(ICoreAPI api, IPlayer player, BlockPos at, EnumBlockAccessFlags what, bool door = false)
         {
-            bool use = what == EnumBlockAccessFlags.Use;
-            foreach (var c in api.World.Claims?.Get(at) ?? Array.Empty<LandClaim>())
-            {
-                if (use && c.AllowUseEveryone || door && (c.AllowTraverseEveryone || c.TestPlayerAccess(player, EnumBlockAccessFlags.Traverse) != EnumPlayerAccessResult.Denied)) continue;
-                if (c.TestPlayerAccess(player, what) == EnumPlayerAccessResult.Denied) return c;
-            }
+            foreach (var c in api.World.Claims?.Get(at) ?? Array.Empty<LandClaim>()) if (Shuts(c, player, what, door)) return c;
             return null;
         }
+        static bool Shuts(LandClaim c, IPlayer player, EnumBlockAccessFlags what, bool door = false) =>
+            !(what == EnumBlockAccessFlags.Use && c.AllowUseEveryone || door && (c.AllowTraverseEveryone || c.TestPlayerAccess(player, EnumBlockAccessFlags.Traverse) != EnumPlayerAccessResult.Denied)) && c.TestPlayerAccess(player, what) == EnumPlayerAccessResult.Denied;
     }
 
     /// <summary>
@@ -128,11 +128,13 @@ namespace AtlasCore.Runtime
                 if (p.ConnectionState != EnumClientState.Playing || p.Entity is not { } e) continue; there.Add(p.PlayerUID); var at = Berths.Real(e).XYZ;
                 var near = owned.FindAll(b => b.Position.SquareDistanceTo(at) < (b.BoundingRadius + 24) * (b.BoundingRadius + 24)); string[] Of(System.Predicate<SubGridBody> which) => near.FindAll(which).Select(b => b.Id.ToString("N")).OrderBy(x => x, StringComparer.Ordinal).ToArray();
                 var now = new AtlasRightsPacket { Crew = Of(b => Rights.Crew(api, p, b)), Came = Of(b => Came(p.PlayerUID, b.Id)) }; string all = string.Join(",", now.Crew) + "|" + string.Join(",", now.Came);
-                if ((told.TryGetValue(p.PlayerUID, out var had) ? had : "|") == all) continue; told[p.PlayerUID] = all; tell(p, now);
+                if (told.TryGetValue(p.PlayerUID, out var had) && had == all) continue; told[p.PlayerUID] = all; tell(p, now);
             }
             foreach (var gone in told.Keys.Where(k => !there.Contains(k)).ToList()) told.Remove(gone);
         }
 
+        /// <summary>What was told, to be put back when all bodies are named anew. The server does not say it twice.</summary>
+        internal AtlasRightsPacket Said() => new() { Crew = ToldCrew.Select(b => b.ToString("N")).ToArray(), Came = ToldCame.Select(b => b.ToString("N")).ToArray() };
         internal void Told(AtlasRightsPacket m)
         {
             void Take(HashSet<Guid> into, string[] from) { into.Clear(); foreach (var s in from ?? Array.Empty<string>()) if (Guid.TryParse(s, out var id)) into.Add(id); }

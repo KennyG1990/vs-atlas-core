@@ -282,6 +282,13 @@ namespace AtlasCore.Physics
                 return double.PositiveInfinity;
             }
             Cuboidf[] Boxes(int x, int y, int z) { bp.Set(x, y, z); var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid); return b == null || b.Id == 0 || b.IsLiquid() || brushes && b.BlockMaterial == EnumBlockMaterial.Leaves ? System.Array.Empty<Cuboidf>() : b.GetCollisionBoxes(ba, bp) ?? System.Array.Empty<Cuboidf>(); }
+            // Has this part of it land or another body near it?
+            bool Close(V3 middle, V3 half, out bool ground, out List<SubGridBody> by)
+            {
+                var mid = turn.Out(middle - com); half = new V3(System.Math.Abs(half.X), System.Math.Abs(half.Y), System.Math.Abs(half.Z)); var room = turn.Room(half); double far = (lin + ang.Cross(mid)).Length * dt + ang.Length * half.Length * dt + .15; var more = new V3(far, far + 1.1, far);
+                ground = land.Any(at + mid - room - more, at + mid + room + more); by = null; if (near != null) foreach (var o in near) if (o.Map.Near(o.Turn.In(at + mid - Rope.Of(o.Position)) + Rope.Of(o.LocalCenterOfMass), o.Turn.RoomIn(room + new V3(far + .7, far + .7, far + .7)))) (by ??= new()).Add(o);
+                return ground || by != null;
+            }
             // A corner that runs into the side of something, or of what has fallen over also into its top. What hangs has no feet of its own on another body, so there it stands with its corners.
             void Side((int X, int Y, int Z) f, V3 r, bool ground, List<SubGridBody> by, bool hangs, byte roll = 0)
             {
@@ -323,9 +330,12 @@ namespace AtlasCore.Physics
                     MovingContact(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o }, cx, cy, cz);
                 }
             }
-            for (int i = 0; i < map.Hung.Length; i++)
+            // One look at the room around all that hangs, then at that around each: a deck full of lanterns costs nothing where nothing is near it.
+            bool hung0 = map.Hung.Length > 0 && Close(map.HungMid, map.HungHalf, out _, out _), landHere = false; List<SubGridBody> here = null;
+            for (int i = 0; hung0 && i < map.Hung.Length; i++)
             {
-                var r = turn.Out(map.Hung[i] - com); var mid = (map.Hung[i & ~7] + map.Hung[i | 7]) * .5; var own = ((int)System.Math.Floor(mid.X), (int)System.Math.Floor(mid.Y), (int)System.Math.Floor(mid.Z)); Side(own, r, true, near, true);
+                var mid = (map.Hung[i & ~7] + map.Hung[i | 7]) * .5; if ((i & 7) == 0 && !Close(mid, map.Hung[i | 7] - mid, out landHere, out here)) { i += 7; continue; }
+                var r = turn.Out(map.Hung[i] - com); var own = ((int)System.Math.Floor(mid.X), (int)System.Math.Floor(mid.Y), (int)System.Math.Floor(mid.Z)); Side(own, r, landHere, here, true);
                 if (!over && (i & 7) > 3) continue;
                 // Like the feet it looks a little inwards, here towards its own middle. Else what only touches the side of a ledge would stand on it, and lift its body up there.
                 var p = at + r; var inner = turn.Out(mid - map.Hung[i]); double qx = p.X + System.Math.Clamp(inner.X, -.1, .1), qz = p.Z + System.Math.Clamp(inner.Z, -.1, .1); int wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz), y0 = (int)System.Math.Floor(p.Y - .02), onY = 0; double top = double.NegativeInfinity; Block on = null;
