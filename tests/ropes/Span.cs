@@ -448,8 +448,9 @@ static class SpanBench
         }
 
         // A bridge of 12 blocks, cut on one side and a while later on the other, or with a post gone after the first cut: it ends up hanging down from its own bank, whatever the wind and the moment.
-        foreach (var (what, cliff, along, post, gale, wait) in new[] { ("between two pillars of rock", false, .7, false, 6, 1.8), ("between two cliffs", true, .7, false, 6, 1.8), ("cut near this bank", true, .25, false, 6, 1.8), ("one side cut, then a post gone", true, .7, true, 6, 1.8),
-            ("half a minute apart", true, .7, false, 6, 30.0), ("in strong wind, up to four seconds apart", false, .7, false, 14, 4), ("in strong wind, cut near this bank", true, .3, false, 14, 4), ("in a storm", true, .7, false, 22, 4) })
+        foreach (var (what, cliff, along, post, gale, wait) in new[] { ("between two pillars of rock", false, .7, false, 6.0, 1.8), ("between two cliffs", true, .7, false, 6, 1.8), ("cut near this bank", true, .25, false, 6, 1.8), ("one side cut, then a post gone", true, .7, true, 6, 1.8),
+            ("half a minute apart", true, .7, false, 6, 30.0), ("in strong wind, up to four seconds apart", false, .7, false, 14, 4), ("in strong wind, cut near this bank", true, .3, false, 14, 4), ("in a storm", true, .7, false, 22, 4),
+            ("in a storm that blows along it", false, .7, false, -24, 1.8), ("in a storm along it, cut near this bank", true, .3, false, -24, 4) })
         {
             bool Rock(int x, int y, int z) => y <= -1 && (cliff ? x <= 1 || x >= 11 : y >= -3 && Math.Abs(z) <= 1 && (Math.Abs(x) <= 1 || Math.Abs(x - 12) <= 1));
             void Banks(V3 lo, V3 hi, System.Collections.Generic.List<RopeWall> into)
@@ -465,14 +466,15 @@ static class SpanBench
             {
                 double w = n % 2 == 0 ? 1 : 1.4, len = 12.87; var r = new Ribbon(0, w, len, .35, 18, 39240, .08);
                 r.Lay(new V3(.5, .78, .5 - w / 2), new V3(.5, .78, .5 + w / 2), new V3(12.5, .78, .5 - w / 2), new V3(12.5, .78, .5 + w / 2));
-                double turn = rnd.NextDouble() * 6.283, blow = rnd.NextDouble() * gale; var wind = new V3(Math.Cos(turn) * blow, 0, Math.Sin(turn) * blow);
+                double turn = rnd.NextDouble() * 6.283, blow = rnd.NextDouble() * gale; if (gale < 0) (turn, blow) = (n % 4 < 2 ? 0 : Math.PI, 10 + rnd.NextDouble() * (-gale - 10));   // all wind of the game blows one way
+                var wind = new V3(Math.Cos(turn) * blow, 0, Math.Sin(turn) * blow);
                 void Wait(double s, bool watch = false) { for (double t = 0; t < s; t += Dt) { r.Step(Dt, wind, 1.2, Banks); if (watch) high = Math.Max(high, Math.Max(r.L.Max(p => p.Y), r.R.Max(p => p.Y))); } }
                 Wait(5 + rnd.NextDouble() * 2); int seg = (int)(r.N * along); r.SeverCable(false, seg); Wait(1.2 + rnd.NextDouble() * (wait - 1.2));
                 if (post) { r.ReleaseAnchor(2); r.ReleaseAnchor(3); } else r.SeverCable(true, seg);
                 Wait(12, true); double top = .78, end = r.State == 3 ? (r.L[^1].Y + r.R[^1].Y) / 2 : (r.L[0].Y + r.R[0].Y) / 2; if (top - end < 9) stuck++;
                 for (int i = 0; i < r.N; i++) apart = Math.Max(apart, Math.Max((r.L[i + 1] - r.L[i]).Length, (r.R[i + 1] - r.R[i]).Length) / r.SegLen);
             }
-            Check("a cut bridge hangs down and does not land on its bank, " + what, stuck <= (gale > 20 ? all / 30 : 0) && high < 2 && apart < 1.1, $"{stuck} of {all} stuck, thrown up to {high:0.0} above the bank, longest link in the end {apart:0.00} of its length");
+            Check("a cut bridge hangs down and does not land on its bank, " + what, stuck == 0 && high < 2 && apart < 1.1, $"{stuck} of {all} stuck, thrown up to {high:0.0} above the bank, longest link in the end {apart:0.00} of its length");
         }
 
         // Saved in the moment after the second cut, while its ends are still blocks apart: it hangs down as calmly as if nobody had stopped the server.

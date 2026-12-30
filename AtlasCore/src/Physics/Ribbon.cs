@@ -524,6 +524,8 @@ namespace AtlasCore.Physics
             if ((long)nx * ny * nz > 40000) { nx = 0; return; }
             walls.Clear();
             solids(new V3(ox, oy, oz), new V3(ox + nx - 0.01, oy + ny - 0.01, oz + nz - 0.01), walls);
+            // The posts it was tied to stand between its cables. A loose end would hook behind one, with the cable running right through it.
+            walls.RemoveAll(w => (w.Shut & 0b110011) == 0 && (Holds(w, AtAL) || Holds(w, AtAR) || Holds(w, (AtAL + AtAR) * .5) || Holds(w, AtBL) || Holds(w, AtBR) || Holds(w, (AtBL + AtBR) * .5)));
             int total = nx * ny * nz;
             if (first == null || first.Length < total) first = new int[total];
             Array.Fill(first, -1, 0, total);
@@ -543,7 +545,12 @@ namespace AtlasCore.Physics
             }
         }
 
-        void PushOutOfWalls(ref V3 p, ref V3 prev)
+        static bool Holds(RopeWall w, V3 p) => p.X > w.Min.X - .1 && p.X < w.Max.X + .1 && p.Y > w.Min.Y - .1 && p.Y < w.Max.Y + .3 && p.Z > w.Min.Z - .1 && p.Z < w.Max.Z + .1;
+        double Drawn(double[] lam, int i) => i == 0 || i == N ? 0 : 2 * System.Math.Min(lam[i - 1], lam[i]);
+
+        /// <param name="goes">How far it would go in this step by its own weight, the wind and its speed.</param>
+        /// <param name="drawn">How far the cable can draw it into an edge that it runs over, by the smaller of the pulls on both sides.</param>
+        void PushOutOfWalls(ref V3 p, ref V3 prev, V3 goes, double drawn)
         {
             if (nx <= 0) return;
             int x = (int)System.Math.Floor(p.X) - ox, y = (int)System.Math.Floor(p.Y) - oy, z = (int)System.Math.Floor(p.Z) - oz;
@@ -568,9 +575,9 @@ namespace AtlasCore.Physics
                 p[axis] += push;
                 // Deep in the ground it comes out slowly and stays out: what speed it had into the ground is gone.
                 if (deepIn) prev[axis] = p[axis];
-                // Surface friction
+                // Surface friction. A loose end that is hauled down over an edge is not pressed on by that pull: past the end nothing holds against it, so only its own weight rubs. Else one corner behind the edge would hold the whole deck.
                 V3 slid = p - prev; slid[axis] = 0;
-                double far = slid.Length, damp = 0.45 * least;
+                double far = slid.Length, damp = 0.45 * System.Math.Min(least, System.Math.Max(0, (side & 1) == 0 ? goes[axis] : -goes[axis]) + drawn);
                 if (far > 1e-9) p -= far <= damp ? slid : slid * (damp / far);
             }
         }
@@ -745,8 +752,8 @@ namespace AtlasCore.Physics
                 {
                     for (int i = 0; i <= N; i++)
                     {
-                        if (wEffL[i] > 0) PushOutOfWalls(ref L[i], ref prevL[i]);
-                        if (!SingleCable && wEffR[i] > 0) PushOutOfWalls(ref R[i], ref prevR[i]);
+                        if (wEffL[i] > 0) PushOutOfWalls(ref L[i], ref prevL[i], VL[i] * h, Drawn(lamL, i) * wEffL[i]);
+                        if (!SingleCable && wEffR[i] > 0) PushOutOfWalls(ref R[i], ref prevR[i], VR[i] * h, Drawn(lamR, i) * wEffR[i]);
                     }
                 }
 
