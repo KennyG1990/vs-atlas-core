@@ -12,7 +12,7 @@ namespace AtlasCore.Runtime
 {
     /// <summary>
     /// Whoever is struck by something heavy and fast gets hurt: under a load that comes down, a drawbridge whose chain is cut, the bow of a ship. Only the speed counts at which the thing itself comes
-    /// at them, and how heavy it is next to them. Let down slowly on a brake it hurts nobody, and nobody is hurt by what they stand on. Nor is a team by the sled or the
+    /// at them, and how heavy it is next to them. Let down slowly on a brake it hurts nobody, and nobody is hurt by what they stand on, or by what rides along beside them. Nor is a team by the sled or the
     /// cart that it pulls: when an animal misses a step, that runs up on it.
     /// </summary>
     static class Blows
@@ -58,9 +58,12 @@ namespace AtlasCore.Runtime
         static void Meet(SideRegistry reg, ICoreServerAPI api, SubGridBody body, Entity e, double now, double dt)
         {
             var box = e.CollisionBox; if (box == null) return; double h = box.Y2 - box.Y1; var p = new Vec3d(e.Pos.X, e.Pos.Y + h / 2, e.Pos.Z);
+            // The server moves animals along with their deck once a tick, after all the steps. Until then they are where the deck was, and their own motion says nothing of the ride.
+            var deck = e is not EntityPlayer && rode.TryGetValue(e.EntityId, out var ride) && ride.At == now && reg.Bodies.TryGetValue(ride.On, out var on) && on.BlockCount > 0 ? on : null;
+            if (deck != null) { var l = deck.PrevWorldToLocal(p); p = deck.LocalToWorld(l); }
             var comes = body.VelocityAt(p); if (comes.Length() < Harmless) return;
             // Somebody who runs along with it is not run over. The game counts in blocks per sixtieth of a second, and lets whoever stands on the ground fall a little, which is none.
-            var own = e.Pos.Motion.Clone().Mul(60); if (own.Length() > 20) own = new Vec3d(); if (e.OnGround) own.Y = System.Math.Max(0, own.Y); var meets = comes - own;
+            var own = e.Pos.Motion.Clone().Mul(60); if (own.Length() > 20) own = new Vec3d(); if (e.OnGround) own.Y = System.Math.Max(0, own.Y); if (deck != null) own += deck.VelocityAt(p); var meets = comes - own;
             double wide = (box.X2 - box.X1) / 2, reach = body.BoundingRadius + h / 2 + wide + meets.Length() * dt; if (p.SquareDistanceTo(body.Position) > reach * reach) return;
             var turn = body.RotationQuat; var c = body.WorldToLocal(p); var way = turn.UnrotateVector(meets) * -dt;                 // how they move past it in one tick, seen from it
             Vec3d x = turn.UnrotateVector(new Vec3d(1, 0, 0)), y = turn.UnrotateVector(new Vec3d(0, 1, 0)), z = turn.UnrotateVector(new Vec3d(0, 0, 1));
