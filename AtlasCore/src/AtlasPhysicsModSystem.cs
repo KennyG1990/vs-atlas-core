@@ -1829,9 +1829,10 @@ namespace AtlasCore
         bool IAtlasPhysicsApi.IsLandscape(Block b) => IsLandscape(b);
         static bool IsLandscape(Block b)
         {
+            string path = b.Code?.Path ?? "";
+            if (path.StartsWith("hay-")) return false;          // a plant to the game, but somebody cut it, bound it and put it there
             if (b.BlockMaterial is EnumBlockMaterial.Air or EnumBlockMaterial.Water or EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Sand
                 or EnumBlockMaterial.Plant or EnumBlockMaterial.Leaves or EnumBlockMaterial.Snow or EnumBlockMaterial.Ice or EnumBlockMaterial.Lava or EnumBlockMaterial.Fire or EnumBlockMaterial.Mantle) return true;
-            string path = b.Code?.Path ?? "";
             return path.StartsWith("rock-") || path.StartsWith("ore-") || path.StartsWith("looseboulders") || path.StartsWith("loosestones");
         }
 
