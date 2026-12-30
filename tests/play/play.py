@@ -1,6 +1,6 @@
 """Plays Atlas Core in the real game (the editor without a screen), with keys. Needs the vs-live repository, see VSLIVE_ROOT.
 Usage: play.py ropes,ship,reload,back,ride,cart,step,hold,guest | build. The parts run one after the other in one world: ropes over edges with pictures and their cost, a ship that sails and sinks, reload closes the world and opens it again, back looks where the player is then, ride an elk over a bridge, cart is hauled over a slab and up stairs, step walks from the ground onto a bridge, hold raises a hull from the bottom of a basin, guest is a passenger in a cabin in a foreign harbour.
-Optional: VSLIVE_ROOT the editor, RUNS where the run goes (run/play here), CLIENT_PORT, SIZE=1280x720. A run that passed keeps its pictures and logs only."""
+Optional: VSLIVE_ROOT the editor, RUNS where the run goes (run/play here), CLIENT_PORT an even number (the editor takes the odd one above it), SIZE=1280x720. A run that passed keeps its pictures and logs only."""
 import html, importlib.util, json, os, re, shutil, subprocess, sys, time, uuid, zipfile
 from pathlib import Path
 
@@ -37,7 +37,7 @@ blank = run / "blank"; (blank / "assets/atlasblank/lang").mkdir(parents=True); (
 env = {k: v for k, v in os.environ.items() if k not in ("VSLIVE_TEST_WORLD", "VSLIVE_MCP_TOKEN")}
 env.update(VSLIVE_DATA_PATH=str(run / "data"), VSLIVE_PREFS_PATH=str(run / "prefs.json"), VSLIVE_MCP_AGENTS_PATH=str(run / "agents.json"), VSLIVE_LAYOUT_PROFILE="atlas-" + tag, VSLIVE_MUTE="1", VSLIVE_HEADLESS="1", VSLIVE_SCRUB_SIGNIN="1")
 for k in ("VSLIVE_DATA_PATH", "VSLIVE_PREFS_PATH", "VSLIVE_MCP_AGENTS_PATH"): os.environ[k] = env[k]
-os.environ["VSLIVE_API_PORT"] = os.environ.get("CLIENT_PORT", "47865")
+os.environ["VSLIVE_API_PORT"] = os.environ.get("CLIENT_PORT", "47864")
 sys.path.insert(0, str(ROOT / "scripts/harness/hotload8"))
 import test as h
 spec = importlib.util.spec_from_file_location("cb1", ROOT / "scripts/harness/crossbow1/test.py"); cb1 = importlib.util.module_from_spec(spec); spec.loader.exec_module(cb1)
