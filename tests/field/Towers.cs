@@ -30,19 +30,19 @@ public sealed partial class FieldChecks
             var spec=new SpanSpec{Kind="field",Style=SpanStyle.Suspension,Width=2,SlatKgPerBlock=kg,Cable=new RopeSpec{Kind="chain",Breaks=245250,KgPerBlock=2,Stretch=.02}};
             return physics.AddSpan(spec,ends[0],ends[1],ends[2],ends[3],20.3,Enumerable.Repeat(true,20).ToArray(),tops) ?? throw new Exception("no bridge");
         }
-        // One tower and one saddle on each bank, and both cables on it, 1.4 apart: they hang beside its block. The mod says which block that is, or it is looked for. Or there is nothing under them at all.
-        ISpan Shared(int z,int tower,bool named,double lift=0)
+        // One tower and one saddle on each bank, and both cables on it, 1.4 or 2 apart: they hang beside its block. The mod says which block that is, or it is looked for. Or there is nothing under them at all.
+        ISpan Shared(int z,int tower,bool named,double lift=0,double wide=.7)
         {
             var ends=new List<RopeEnd>();var tops=new List<RopeEnd>();
             foreach(int x in new[]{0,20})
             {
                 ba.SetBlock(rock,P(x,19,z));for(int h=0;h<10;h++)ba.SetBlock(tower,P(x,20+h,z));
-                foreach(double side in new[]{-.7,.7}){ends.Add(RopeEnd.ToWorld(P(x,20,z).ToVec3d().Add(.5,.5,.5+side),P(x,20,z)));tops.Add(RopeEnd.ToWorld(P(x,29,z).ToVec3d().Add(.5,.9+lift,.5+side),P(x,29,z)));}
+                foreach(double side in new[]{-wide,wide}){ends.Add(RopeEnd.ToWorld(P(x,20,z).ToVec3d().Add(.5,.5,.5+side),P(x,20,z)));tops.Add(RopeEnd.ToWorld(P(x,29,z).ToVec3d().Add(.5,.9+lift,.5+side),P(x,29,z)));}
             }
-            var spec=new SpanSpec{Kind="field",Style=SpanStyle.Suspension,Width=1.4,SlatKgPerBlock=100,Cable=new RopeSpec{Kind="chain",Breaks=245250,KgPerBlock=2,Stretch=.02}};var planks=Enumerable.Repeat(true,20).ToArray();
+            var spec=new SpanSpec{Kind="field",Style=SpanStyle.Suspension,Width=2*wide,SlatKgPerBlock=100,Cable=new RopeSpec{Kind="chain",Breaks=245250,KgPerBlock=2,Stretch=.02}};var planks=Enumerable.Repeat(true,20).ToArray();
             return (named?physics.AddSpan(spec,ends[0],ends[1],ends[2],ends[3],20.3,planks,tops):physics.AddSpan(spec,ends[0],ends[1],ends[2],ends[3],20.3,planks,tops.Select(t=>t.At).ToList())) ?? throw new Exception("no bridge");
         }
-        var shared=new[]{Shared(18,oak,true),Shared(23,hay,true),Shared(28,oak,false),Shared(33,hay,false),Shared(38,oak,false,3)};
+        var shared=new[]{Shared(18,oak,true),Shared(23,hay,true),Shared(28,oak,false),Shared(33,hay,false),Shared(38,oak,false,3),Shared(43,oak,false,0,1)};
         var names=new[]{"oak","hay","hay with stays","cobble","cobble two thick","oak, a top taken away","oak, a block out of the middle"};
         var all=new[]{Bridge(-36,oak,100),Bridge(-28,hay,100),Bridge(-20,hay,100,stays:true),Bridge(-12,brick,400),Bridge(-4,brick,400,2),Bridge(4,oak,100),Bridge(12,oak,100)};
         // A bridge to a ship: at the far end the towers and the ends of the deck stand on a raft of 3 by 5.
@@ -72,10 +72,11 @@ public sealed partial class FieldChecks
             for(int i=0;i<all.Length;i++)Log($"{names[i]}: used {use[i]:F2}, holds {Holds(all[i])}, state {all[i].State}, middle {Middle(all[i]):F2}, pull on a top {all[i].TowerPulls[0].Length()/9.81:F0} kg, gave way at {string.Join(" ",lost.Where(l=>l.Span.Id==all[i].Id).Select(l=>l.Top+":"+(l.Where==null?"gone":""+(l.Where.Y-o.Y))))}");
             Log($"to a ship of {ship.BlockCount} blocks: tension {calm:F0} N, two blocks lower {low:F0}, holds {Holds(afloat)}, state {afloat.State}, tower tops at {string.Join(" ",afloat.TowerTops.Select(t=>$"{t.Y-o.Y:F1}"))}");
             Check(Holds(afloat)=="1111" && afloat.State==SpanState.Intact && low<245250*.1 && Math.Abs(afloat.TowerTops[2].Y-afloat.TowerTops[0].Y+2)<.05 && Math.Abs(afloat.RightPoints[^1].Y-afloat.RightPoints[0].Y+2)<.05,"towers on a ship go down with it, and the bridge holds");
-            for(int i=0;i<shared.Length;i++)Log($"one tower a bank, {new[]{"oak, named","hay, named","oak, looked for","hay, looked for","nothing under the tops"}[i]}: used {shared[i].TowerUse.Max():F2}, holds {Holds(shared[i])}, state {shared[i].State}, gave way at {string.Join(" ",lost.Where(l=>l.Span.Id==shared[i].Id).Select(l=>l.Top+":"+(l.Where==null?"gone":""+(l.Where.Y-o.Y))))}");
+            for(int i=0;i<shared.Length;i++)Log($"one tower a bank, {new[]{"oak, named","hay, named","oak, looked for","hay, looked for","nothing under the tops","oak, two blocks apart, looked for"}[i]}: used {shared[i].TowerUse.Max():F2}, holds {Holds(shared[i])}, state {shared[i].State}, gave way at {string.Join(" ",lost.Where(l=>l.Span.Id==shared[i].Id).Select(l=>l.Top+":"+(l.Where==null?"gone":""+(l.Where.Y-o.Y))))}");
             Check(Holds(shared[0])=="1111" && Holds(shared[2])=="1111" && shared[0].TowerUse.All(u=>u>.05) && Math.Abs(shared[0].TowerUse[0]-shared[2].TowerUse[0])<.05,"two cables on one saddle are borne by its tower, whether the mod names it or not");
             Check(Holds(shared[1]).Count(c=>c=='0')>=2 && Holds(shared[1])==Holds(shared[3]) && shared[1].TowerHolds(0)==shared[1].TowerHolds(1) && shared[1].TowerHolds(2)==shared[1].TowerHolds(3),"when that one tower gives way both cables come off");
             Check(Holds(shared[4])=="0000","a top with nothing under it is no tower");
+            Check(Holds(shared[5])=="1111" && shared[5].TowerUse.All(u=>u>.05),"cables half a block outside their saddle on both sides are borne by it");
             Check(Holds(all[0])=="1111" && use[0]>.05 && use[0]<1,"towers of oak bear two tons of deck");
             Check(!(all[1].TowerHolds(0) && all[1].TowerHolds(2)) && !(all[1].TowerHolds(1) && all[1].TowerHolds(3)) && Middle(all[1])<before-.5,"towers of hay do not, and the deck comes down");
             Check(Holds(all[2])=="1111","towers of hay with a stay to the ground do");

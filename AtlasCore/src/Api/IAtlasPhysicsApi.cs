@@ -409,6 +409,7 @@ namespace AtlasCore.Api
     /// <summary>Cloth that keeps hot air from rising away. What it carries follows from its size and from how hot it is, nothing else.</summary>
     public interface IGasBag
     {
+        /// <summary>In blocks, cloth and all. Nothing: a piece of cloth with no air behind it, as below the highest mouth of a balloon. It is only there to be drawn. It takes no heat and lifts nothing.</summary>
         double Volume { get; }
         double Celsius { get; }
         double Outside { get; }
@@ -677,6 +678,7 @@ namespace AtlasCore.Api
         /// <summary>
         /// The same for a suspension bridge, and it says which block each main cable lies on: left and right at A, left and right at B, in the world or aboard a ship. Two cables may lie on one block, also a little beside it.
         /// With bare points the block is looked for: in the point, up to a block below it, and at most half a block beside that. A top with nothing under it is a tower that is gone, and its cable comes off.
+        /// Fewer than four are taken for none.
         /// </summary>
         ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks, IReadOnlyList<RopeEnd> towers);
         void RemoveSpan(Guid id);
