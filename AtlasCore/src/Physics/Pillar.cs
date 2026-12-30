@@ -35,45 +35,75 @@ namespace AtlasCore.Physics
         /// <param name="wide">How far it may spread to the sides.</param>
         public static Pillar Under(int x, int y, int z, Func<int, int, int, PillarBlock?> block, int wide = Wide)
         {
-            var p = new Pillar { TopX = x, TopY = y, TopZ = z }; if (block(x, y, z) is not { } top) return p;
+            var land = new Dictionary<(int, int, int), bool>(); PillarBlock? At(int bx, int by, int bz) => block(bx, by, bz) is not { } b ? null : b.Earth && Land(block, land, bx, by, bz) ? b with { Ground = true } : b;
+            var p = new Pillar { TopX = x, TopY = y, TopZ = z }; if (At(x, y, z) is not { } top) return p;
             if (top.Ground) { p.Stands = true; return p; }
-            var seeds = new List<(int X, int Z)> { (x, z) }; int massive = 0; var told = new List<(long Earth, long Other, int Soil, int Beside, bool Land, bool Bare)>();
+            var seeds = new List<(int X, int Z)> { (x, z) }; long mark = 17; int massive = 0;
             for (int h = y; h > y - Deep && seeds.Count > 0; h--)
             {
-                var cells = new List<Cell>(); var seen = new HashSet<(int, int)>(); var queue = new Queue<(int X, int Z)>(); bool ground = false, bare = true; int beside = 0, soil = 0;
+                var cells = new List<Cell>(); var seen = new HashSet<(int, int)>(); var queue = new Queue<(int X, int Z)>(); bool ground = false;
                 foreach (var s in seeds) if (seen.Add(s)) queue.Enqueue(s);
                 int first = queue.Count;
                 while (queue.Count > 0)
                 {
                     var (cx, cz) = queue.Dequeue(); bool seed = first-- > 0;
-                    if (block(cx, h, cz) is not { } b) continue;
-                    if (b.Ground) { ground |= seed; beside++; continue; }
-                    cells.Add(new Cell(cx, cz, b)); p.all.Add((cx, h, cz)); if (b.Earth) soil++; else if (seed) bare = false;
-                    foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) }) { int nx = cx + dx, nz = cz + dz; if (System.Math.Abs(nx - x) <= wide && System.Math.Abs(nz - z) <= wide && seen.Add((nx, nz))) queue.Enqueue((nx, nz)); }
+                    if (At(cx, h, cz) is not { } b) continue;
+                    if (b.Ground) { ground |= seed; continue; }
+                    cells.Add(new Cell(cx, cz, b)); p.all.Add((cx, h, cz));
+                    foreach (var (dx, dz) in Beside) { int nx = cx + dx, nz = cz + dz; if (System.Math.Abs(nx - x) <= wide && System.Math.Abs(nz - z) <= wide && seen.Add((nx, nz))) queue.Enqueue((nx, nz)); }
                 }
-                bool land = soil + beside > 25 || soil > 0 && beside >= 4;
-                // Grown rock, or earth and nothing else under all of it that is no heap: here the land begins. It is not asked what lies below that, a cave or more earth.
-                if (ground || land && bare) { foreach (var c in cells) if (c.B.Earth) p.all.Remove((c.X, h, c.Z)); Dig(ground ? int.MaxValue : soil + beside); p.Stands = true; break; }
-                // Nothing is below. The roof of a cave holds all the same, where there is more of it than somebody piles up.
-                if (cells.Count == 0) { int roof = 0; for (int i = told.Count - 1; i >= 0 && told[i] is { Bare: true, Soil: > 0 } part; i--) roof += part.Soil + part.Beside; if (roof >= 12) { Dig(int.MaxValue, true); p.Stands = true; } break; }
-                p.levels.Add((h, cells)); seeds.Clear(); double least = Least(cells); long dug = 0, rest = 0; foreach (var c in cells) { seeds.Add((c.X, c.Z)); if (Strong(c) < least) continue; long more = unchecked((((c.X * 1000003L + c.Z) * 1000003 + h) * 1000003 + (long)c.B.Joint + (long)(c.B.Area * 4096) * 7919) * 6364136223846793005L); if (c.B.Earth) dug = unchecked(dug + more); else rest = unchecked(rest + more); }
-                told.Add((dug, rest, soil, beside, land, bare));
-                massive = cells.Count == (2 * Wide + 1) * (2 * Wide + 1) ? massive + 1 : 0; if (massive < Massive) continue;
-                // It is a great building.
-                Dig(0); p.Stands = true; break;
+                if (ground) { p.Stands = true; break; }
+                if (cells.Count == 0) break;
+                p.levels.Add((h, cells)); seeds.Clear(); double least = Least(cells); foreach (var c in cells) { seeds.Add((c.X, c.Z)); if (Strong(c) >= least) mark = unchecked(mark + (((c.X * 1000003L + c.Z) * 1000003 + h) * 1000003 + (long)c.B.Joint + (long)(c.B.Area * 4096) * 7919) * 6364136223846793005L); }
+                massive = cells.Count == (2 * Wide + 1) * (2 * Wide + 1) ? massive + 1 : 0; if (massive >= Massive) { p.Stands = true; break; }
             }
-            long mark = 17; foreach (var (earth, rest, _, _, _, _) in told) mark = unchecked(mark + earth + rest); p.Mark = mark; return p;
-            // The earth on the land that belongs to it: a step, a ridge or the top of a hill, each narrower than what it lies on, and what lies around a foot that goes down into it. It bears whatever stands there, one may dig in it, and a stay that is tied down there holds.
-            // A heap that somebody has piled up is as wide above as below, and stays part of the tower but for its lowest block. From three by three on nobody can tell it from the tip of a spit, and it is as strong as oak.
-            void Dig(int under, bool all = false)
+            p.Mark = mark; return p;
+        }
+
+        static readonly (int X, int Z)[] Beside = { (1, 0), (-1, 0), (0, 1), (0, -1) };
+        /// <summary>From three by three on nobody can tell a heap from the tip of a spit, and it is as strong as oak. Of a layer on top of something built it takes five by five.</summary>
+        const int Broad = 9, Meadow = 25, Roof = 12;
+
+        /// <summary>
+        /// Does this block of earth belong to the land, or did somebody pile it up? Land bears whatever stands on it and is no part of that: there is much of it beside each other, or rock on all its sides, or it is a step on
+        /// something wider: the lowest block on rock, the top of a hill, a ridge. So is what stands on land and leans on rock. A post of earth is as wide above as below, and only its lowest block is land. The roof of a cave is told by how much hangs there.
+        /// </summary>
+        static bool Land(Func<int, int, int, PillarBlock?> block, Dictionary<(int, int, int), bool> known, int x, int y, int z)
+        {
+            if (known.TryGetValue((x, y, z), out bool was)) return was;
+            var (soil, rock) = Size(block, x, y, z); var below = block(x, y - 1, z); bool land;
+            if (soil + rock >= Meadow || rock >= 4) land = true;
+            else if (below is { Ground: true }) land = true;
+            else if (below is { Earth: true }) land = soil + rock >= Broad || (rock > 0 || Size(block, x, y - 1, z) is var (more, stone) && more + stone > soil + rock) && Land(block, known, x, y - 1, z);
+            else if (below != null) { int shut = 0; foreach (var (dx, dz) in Beside) if (block(x + dx, y - 1, z + dz) is { } b && (b.Ground || b.Earth)) shut++; land = shut == 4; }          // on something built, unless that lies in the ground itself
+            else land = soil + rock >= Broad;
+            if (!land && Hangs(block, x, y, z)) land = true;
+            known[(x, y, z)] = land; return land;
+        }
+
+        /// <summary>How much earth lies beside each other here, at most five by five, and how much rock right at its sides.</summary>
+        static (int Soil, int Rock) Size(Func<int, int, int, PillarBlock?> block, int x, int y, int z)
+        {
+            var seen = new HashSet<(int, int)> { (x, z) }; var queue = new Queue<(int X, int Z)>(); queue.Enqueue((x, z)); int soil = 0, rock = 0;
+            while (soil + rock < Meadow && queue.TryDequeue(out var c))
             {
-                for (int i = p.levels.Count - 1; i >= 0; i--)
-                {
-                    var (_, rest, soil, beside, land, bare) = told[i]; var (at, cells) = p.levels[i]; bool step = bare && soil > 0 && (soil < under || soil >= 9 || all);
-                    if (!step && !land) break; foreach (var c in cells) if (step || c.B.Earth) p.all.Remove((c.X, at, c.Z));
-                    if (step) { under = soil; p.levels.RemoveAt(i); told.RemoveAt(i); } else { under = 0; told[i] = (0, rest, soil, beside, land, bare); }
-                }
+                if (block(c.X, y, c.Z) is not { } b) continue; if (b.Ground) { rock++; continue; } if (!b.Earth) continue; soil++;
+                foreach (var (dx, dz) in Beside) { int nx = c.X + dx, nz = c.Z + dz; if (System.Math.Abs(nx - x) <= Wide && System.Math.Abs(nz - z) <= Wide && seen.Add((nx, nz))) queue.Enqueue((nx, nz)); }
             }
+            return (soil, rock);
+        }
+
+        /// <summary>Is there air below this earth, and more of it than somebody hangs up?</summary>
+        static bool Hangs(Func<int, int, int, PillarBlock?> block, int x, int y, int z)
+        {
+            int down = y; while (down > y - Roof && block(x, down, z) is { Earth: true }) down--; if (block(x, down, z) != null) return false;
+            var seen = new HashSet<(int, int, int)> { (x, y, z) }; var queue = new Queue<(int X, int Y, int Z)>(); queue.Enqueue((x, y, z)); int all = 0;
+            while (queue.TryDequeue(out var c))
+            {
+                if (block(c.X, c.Y, c.Z) is not { } b || !b.Earth && !b.Ground) continue; if (++all >= Roof) return true; if (b.Ground) continue;
+                foreach (var (dx, dz) in Beside) if (seen.Add((c.X + dx, c.Y, c.Z + dz))) queue.Enqueue((c.X + dx, c.Y, c.Z + dz)); foreach (int up in new[] { 1, -1 }) if (seen.Add((c.X, c.Y + up, c.Z))) queue.Enqueue((c.X, c.Y + up, c.Z));
+            }
+            return false;
         }
 
         /// <summary>From here on a block of this height counts as part of the pillar: half as strong as the strongest there. The rest lies or stands beside it.</summary>
