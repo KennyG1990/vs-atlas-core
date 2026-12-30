@@ -59,7 +59,7 @@ On a server it goes into the server's `Mods` folder, and every player needs it t
 
 This is a **release candidate**: tested hard, on plain servers and in the running game, but not yet by crowds. Coming from version 0.2.0? 0.3.0 comes from another line of work. The inspector window and the hitching commands of 0.2.0 are not in it.
 
-Heavy World requires Atlas Core. Its source has moved to the separate `KennyG1990/vs-heavy-world` repository. Its file is on the release page above.
+Heavy World requires Atlas Core. Its source has moved to the separate `KennyG1990/vs-heavy-world` repository. Its file is linked in step 2 above.
 
 ## Build a mod on it
 
