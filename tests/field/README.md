@@ -7,6 +7,7 @@ Run `python tests/field/build.py` with .NET 10. The standalone trebuchet compile
 - `python tests/field/host.py blows` checks whom a moving body strikes, also when the server hangs.
 - `python tests/field/host.py builds` checks what belongs to a build and what is land.
 - `python tests/field/host.py towers` checks that the towers of a suspension bridge bear its cables or give way.
+- `python tests/field/host.py ashore` checks that nobody who steps off a low deck goes through the ground.
 - `python tests/field/host.py solo` checks that the Creative mod loads alone.
 - `python tests/field/host.py snow` measures a larger slide on a 16 by 12 block slope.
 - `python tests/field/host.py off` checks that the server can disable avalanche physics.

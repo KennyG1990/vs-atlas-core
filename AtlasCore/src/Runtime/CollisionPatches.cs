@@ -135,7 +135,7 @@ namespace AtlasCore.Runtime
             }
 
             SubGridBody bestBody = null;
-            double bestTop = double.MinValue;
+            double bestTop = double.MinValue; bool near = false;
             // The land under their feet already holds them up here. A deck a finger's breadth lower beside it must not pull them down into it: they would fall through the quay.
             double land = entity.CollidedVertically && entityPos.Motion.Y <= 0 ? newPosition.Y : double.MinValue;
 
@@ -144,6 +144,7 @@ namespace AtlasCore.Runtime
                 if (body.BlockCount == 0) continue;
                 double maxDist = body.BoundingRadius + 3.0;
                 if (endW.SquareDistanceTo(body.Position) > maxDist * maxDist) continue;
+                near = true;
 
                 var sL = body.WorldToLocal(startW);
                 var eL = body.WorldToLocal(endW);
@@ -212,8 +213,9 @@ namespace AtlasCore.Runtime
                 EachBox(bestBody, cL.X - 0.15, cL.Y - 0.5, cL.Z - 0.15, cL.X + 0.15, cL.Y + 0.25, cL.Z + 0.15, b => centerOnDeck |= b.Y2 >= cL.Y - 0.35 && b.Y2 <= cL.Y + 0.20);
                 if (!centerOnDeck) bestBody = null;
             }
-            // The last step off a deck that has just moved a hair's breadth down: the land is right there, only the game no longer sees it.
-            if (bestBody == null && aboard && land == double.MinValue && entityPos.Motion.Y <= 0 && Shore(entity.World.BlockAccessor, endW.X, startW.Y, endW.Z, hw, hd) is > double.MinValue and var shore)
+            // The last step off a deck that has just moved a hair's breadth down: the land is right there, only the game no longer sees it. How long ago they stood on the deck is not asked: it takes them
+            // along for a moment after that, and longer when the computer hitches.
+            if (bestBody == null && near && land == double.MinValue && entityPos.Motion.Y <= 0 && Shore(entity.World.BlockAccessor, endW.X, startW.Y, endW.Z, hw, hd) is > double.MinValue and var shore)
             {
                 newPosition.Y = land = shore; entityPos.Motion.Y = 0; entity.OnGround = true; entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
             }
@@ -322,6 +324,8 @@ namespace AtlasCore.Runtime
         /// <summary>A deck steeper than some forty degrees is no place to stand.</summary>
         const double Slope = .766;
 
+        /// <summary>Whoever falls along a wall touches it, and that is no land under their feet.</summary>
+        const double Beside = .001;
         /// <summary>Land at the height of the feet, or a finger's breadth above them. Whoever walks from a deck onto it has to stand on it exactly, or the game lets them sink through.</summary>
         static double Shore(IBlockAccessor ba, double x, double y, double z, double hw, double hd)
         {
@@ -329,7 +333,7 @@ namespace AtlasCore.Runtime
             for (int cx = (int)System.Math.Floor(x - hw); cx <= (int)System.Math.Floor(x + hw); cx++) for (int cz = (int)System.Math.Floor(z - hd); cz <= (int)System.Math.Floor(z + hd); cz++) for (int up = 0; up <= 1; up++)
             {
                 p.Set(cx, cy - up, cz); if (ba.GetBlock(p, BlockLayersAccess.MostSolid) is not { Id: > 0 } b || b.IsLiquid() || b.GetCollisionBoxes(ba, p) is not { } boxes) continue;
-                foreach (var c in boxes) if (c != null && cx + c.X2 > x - hw && cx + c.X1 < x + hw && cz + c.Z2 > z - hd && cz + c.Z1 < z + hd && p.Y + c.Y2 is var t && t > y - .001 && t < y + .06 && t > top) top = t;
+                foreach (var c in boxes) if (c != null && cx + c.X2 > x - hw + Beside && cx + c.X1 < x + hw - Beside && cz + c.Z2 > z - hd + Beside && cz + c.Z1 < z + hd - Beside && p.Y + c.Y2 is var t && t > y - .001 && t < y + .06 && t > top) top = t;
             }
             return top;
         }
