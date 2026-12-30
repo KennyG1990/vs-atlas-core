@@ -923,7 +923,9 @@ namespace AtlasCore.Runtime
         {
             if (r.GuideList.Count == 0 || r.A.Tie != RopeTie.Body || r.B.Tie != RopeTie.Body || r.A.BodyId != r.B.BodyId || r.Line.Drum != null || r.Climbers.Count > 0 || !reg.Bodies.TryGetValue(r.A.BodyId, out var b)) return false;
             double way = 0; var last = r.A.At; for (int i = 0; i <= r.GuideList.Count; i++) { var e = i < r.GuideList.Count ? r.GuideList[i].At : r.B; if (e.Tie != RopeTie.Body || e.BodyId != b.Id) return false; way += last.DistanceTo(e.At); last = e.At; }
-            if (r.Length > way * 1.02 + .04) return false;          // with more slack than that something can hang in it
+            if (r.Length > way * 1.02 + .04) return false;          // with more slack than that it sags where one can see it
+            // What is hauled in further than it bears slips back through the knot. Nothing else pulls at it here, so it never has to tear, and whoever has hauled too far can let it out again.
+            double least = way / (1 + System.Math.Max(.005, r.Spec.Stretch) * r.EffectiveBreaks / r.Spec.Breaks); if (r.Length < least) { r.Line.Resize(least, r.Coarse); r.Changed = true; }
             // Hauled in shorter than its way it is stretched, and whoever hauls feels that.
             r.Line.Tension = r.Length < way ? r.Spec.Breaks * (way - r.Length) / (r.Length * System.Math.Max(.005, r.Spec.Stretch)) : 0; System.Array.Fill(r.Line.Load, r.Line.Tension);
             var p = r.Line.P; bool still = r.Line.Asleep && (Rope.Of(b.LocalToWorld(r.A.At)) - p[0]).Length < .01 && (Rope.Of(b.LocalToWorld(r.B.At)) - p[^1]).Length < .01; if (still) return true;
