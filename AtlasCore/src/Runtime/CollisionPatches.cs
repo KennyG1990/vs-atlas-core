@@ -120,6 +120,8 @@ namespace AtlasCore.Runtime
             double hw = System.Math.Max(System.Math.Abs(box.X1), System.Math.Abs(box.X2));
             double hd = System.Math.Max(System.Math.Abs(box.Z1), System.Math.Abs(box.Z2));
             double entHeight = System.Math.Max(0.5, box.Y2 - box.Y1);
+            // The game moves the box of a dead animal to where it lies, up to a block beside its middle. Only land under the box itself holds it up.
+            double footX = (box.X1 + box.X2) * .5, footZ = (box.Z1 + box.Z2) * .5, footW = (box.X2 - box.X1) * .5, footD = (box.Z2 - box.Z1) * .5;
 
             var startW = new Vec3d(entityPos.X, entityPos.Y, entityPos.Z);
             var endW = new Vec3d(newPosition.X, newPosition.Y, newPosition.Z);
@@ -198,7 +200,7 @@ namespace AtlasCore.Runtime
                     if (y > bestTop) (bestTop, bestBody) = (y, body);
                 }
             }
-            if (bestBody != null) bestTop = System.Math.Max(bestTop, Shore(entity.World.BlockAccessor, endW.X, bestTop, endW.Z, hw, hd));
+            if (bestBody != null) bestTop = System.Math.Max(bestTop, Shore(entity.World.BlockAccessor, endW.X + footX, bestTop, endW.Z + footZ, footW, footD));
 
             newPosition.X = endW.X;
             // Pushed back by the wall of a body that lies a little askew, they also come down by a hair. Below the top of the land the game no longer finds it, and they would fall through.
@@ -215,7 +217,7 @@ namespace AtlasCore.Runtime
             }
             // The last step off a deck that has just moved a hair's breadth down: the land is right there, only the game no longer sees it. How long ago they stood on the deck is not asked: it takes them
             // along for a moment after that, and longer when the computer hitches.
-            if (bestBody == null && near && land == double.MinValue && entityPos.Motion.Y <= 0 && Shore(entity.World.BlockAccessor, endW.X, startW.Y, endW.Z, hw, hd) is > double.MinValue and var shore)
+            if (bestBody == null && near && land == double.MinValue && entityPos.Motion.Y <= 0 && Shore(entity.World.BlockAccessor, endW.X + footX, startW.Y, endW.Z + footZ, footW, footD) is > double.MinValue and var shore)
             {
                 newPosition.Y = land = shore; entityPos.Motion.Y = 0; entity.OnGround = true; entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
             }
