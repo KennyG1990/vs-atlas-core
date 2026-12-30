@@ -231,7 +231,7 @@ static class SpanBench
         {
             var reed = new Ribbon(2, 1.4, 16.3, 0.25, 18.0, 0.5 * 9810, 0.07);
             reed.Lay(new V3(0, 20, 0), new V3(0, 20, 1.4), new V3(16, 20, 0), new V3(16, 20, 1.4), null,
-                new[] { new V3(0, 25, 0), new V3(0, 25, 1.4), new V3(16, 25, 0), new V3(16, 25, 1.4) });
+                new[] { new V3(0, 22.9, 0), new V3(0, 22.9, 1.4), new V3(16, 22.9, 0), new V3(16, 22.9, 1.4) });
             for (int i = 0; i < 120; i++) reed.Step(Dt, default);
             double emptyStrain = reed.Strain;
             bool emptyHeld = reed.State == 0 && emptyStrain > 0.20 && emptyStrain < 0.70;
@@ -246,7 +246,7 @@ static class SpanBench
             // 80 m grand steel suspension bridge carrying 4 m wide granite stone roadway (114.3 kg/m) + 500 kg crowd holds cleanly!
             var steel = new Ribbon(2, 4.0, 80.7, 2.2, 40.0 * (4.0 / 1.4), 25.0 * 9810, 0.02);
             steel.Lay(new V3(0, 30, 0), new V3(0, 30, 4.0), new V3(80, 30, 0), new V3(80, 30, 4.0), null,
-                new[] { new V3(0, 46, 0), new V3(0, 46, 4.0), new V3(80, 46, 0), new V3(80, 46, 4.0) });
+                new[] { new V3(0, 39.3, 0), new V3(0, 39.3, 4.0), new V3(80, 39.3, 0), new V3(80, 39.3, 4.0) });
             for (int i = 0; i < 200; i++) { steel.AddRiderLoad(0.5, 0, 500); steel.Step(Dt, default); }
             double steelStrain = steel.Strain;
             bool steelHeld = steel.State == 0 && steelStrain > 0.15 && steelStrain < 0.45;
@@ -310,6 +310,49 @@ static class SpanBench
             Check("span sleeps in calm air, sways laterally under gale wind when woken, and re-sleeps when calm",
                 sleptCalm && awakeInGale && reSlept,
                 $"sleptCalm={sleptCalm}, galeSway={maxSway:0.00}m awakeInGale={awakeInGale}, reSlept={reSlept}");
+        }
+
+        // 11. The taller the towers, the deeper the main cable hangs and the less it is pulled: moment divided by sag, as in any book
+        {
+            const double Deck = 18, Cable = .35, Width = 1.4;
+            (Ribbon R, double Pull) Slung(double span, double tall, double kg, double breaks = 1e7)
+            {
+                var r = new Ribbon(2, Width, span * 1.015, Cable, Deck, breaks, .08);
+                r.Lay(new V3(0, 0, 0), new V3(0, 0, Width), new V3(span, 0, 0), new V3(span, 0, Width), null,
+                    new[] { new V3(0, tall, 0), new V3(0, tall, Width), new V3(span, tall, 0), new V3(span, tall, Width) });
+                double sum = 0; int n = 0;
+                for (int i = 0; i < 900 && r.State == 0; i++) { if (kg > 0) r.AddRiderLoad(.5, 0, kg); r.Step(Dt, default); if (i >= 700) { sum += r.Tension; n++; } }
+                return (r, n == 0 ? r.Tension : sum / n);
+            }
+            double Book(double span, double sag, double kg)
+            {
+                double each = (Deck + 2 * Cable) * span * 1.015 / 2 * G, one = kg / 2 * G, level = (each * span / 8 + one * span / 4) / sag, up = (each + one) / 2;
+                return Math.Sqrt(level * level + up * up);
+            }
+            double small = Slung(20, 4, 2000).Pull, great = Slung(20, 12, 2000).Pull;
+            Check("tall towers take pull out of the main cable", great < small * .6, $"20 blocks, 2000 kg: {small / G:0} kg with towers of 4, {great / G:0} kg with towers of 12");
+            // The deck has a hanger about every block, and a load between two of them hangs on both. On a short bridge that is a noticeable part of its length, so there the sum by hand is a little rougher.
+            double off = 0, offShort = 0; string worst = "", worstShort = "";
+            foreach (double span in new[] { 12.0, 30, 60 }) foreach (double part in new[] { .12, .2, .4 }) foreach (double kg in new[] { 0.0, 500, 3000 })
+            {
+                double tall = 1.3 + span * part, sag = Math.Min(span * part, span / 3), pull = Slung(span, tall, kg).Pull, book = Book(span, sag, kg), miss = Math.Abs(pull / book - 1);
+                string row = FormattableString.Invariant($"{span} blocks, towers {tall:0.0}, {kg} kg: {pull:0} N, by hand {book:0} N");
+                if (span < 20) { if (miss > offShort) (offShort, worstShort) = (miss, row); } else if (miss > off) (off, worst) = (miss, row);
+            }
+            Check("three spans, three heights, three loads: what one works out by hand", off < .04 && offShort < .08, $"at most {off * 100:0.0} % off, at {worst}. On the short one {offShort * 100:0.0} %, at {worstShort}");
+            // A bridge from an older save has low towers. It keeps the sag it was built with, and one from today keeps its own.
+            Span Again(Span s) { using var disk = new System.IO.MemoryStream(); ProtoBuf.Serializer.Serialize(disk, s.Pack()); disk.Position = 0; return Span.Unpack(ProtoBuf.Serializer.Deserialize<AtlasCore.Net.AtlasSpanDto>(disk)); }
+            Span Made(double tall)
+            {
+                var ends = new[] { new Vec3d(0, 0, 0), new Vec3d(0, 0, Width), new Vec3d(40, 0, 0), new Vec3d(40, 0, Width) }.Select(v => RopeEnd.ToWorld(v, v.AsBlockPos)).ToArray();
+                var tops = new[] { new V3(0, tall, 0), new V3(0, tall, Width), new V3(40, tall, 0), new V3(40, tall, Width) };
+                var s = new Span(new SpanSpec { Style = SpanStyle.Suspension, Width = Width, SlatKgPerBlock = Deck, Cable = new RopeSpec { KgPerBlock = Cable, Breaks = 1e6, Stretch = .08 } }, ends[0], ends[1], ends[2], ends[3], 40.6, null, tops);
+                s.Sim.Lay(new V3(0, 0, 0), new V3(0, 0, Width), new V3(40, 0, 0), new V3(40, 0, Width), null, tops); return s;
+            }
+            var fresh = Again(Again(Made(3.3))); var old = Made(3.3).Pack(); old.TowersCount = false; var kept = Again(Again(Span.Unpack(old)));
+            Check("a bridge from an older save keeps its sag, a new one has that of its towers", Math.Abs(fresh.MainSag - 2) < .01 && Math.Abs(kept.MainSag - 4) < .01, $"40 blocks with towers of 3.3, saved and loaded twice: new {fresh.MainSag:0.00}, old {kept.MainSag:0.00}");
+            double limit = Book(30, 6, 2000); var holds = Slung(30, 7.3, 2000, limit * 1.06).R; var gives = Slung(30, 7.3, 2000, limit * .94).R;
+            Check("just under its limit it holds, just over it breaks", holds.State == 0 && gives.State != 0, $"limit {limit:0} N: with 6 % more rope state {holds.State}, with 6 % less state {gives.State}");
         }
 
         Console.WriteLine(bad == 0 ? "SPAN_BENCH ALL PASS" : $"SPAN_BENCH {bad} FAILED");
