@@ -47,6 +47,69 @@ static class SpanBench
                 }
     }
 
+    /// <summary>What becomes of a bridge that loses its first post, whose posts stand back from the edge, or whose end is turned by its ship.</summary>
+    internal static int Posts()
+    {
+        int before = bad;
+        // One post gone: the deck hangs askew there, and still bears whoever is on the rest of it.
+        {
+            int asked = 0, refused = 0; string first = null;
+            foreach (double w in new[] { 1.4, 2, 3 }) for (int corner = 0; corner < 4; corner++)
+            {
+                var r = new Ribbon(0, w, 12.87, .35, 18, 98100, .08); r.Lay(new V3(0, 0, 0), new V3(0, 0, w), new V3(12, 0, 0), new V3(12, 0, w)); for (int i = 0; i < 200; i++) r.Step(Dt, default); r.ReleaseAnchor(corner);
+                for (int i = 0; i < 480; i++)
+                {
+                    r.Step(Dt, default); if (i % 20 != 0) continue;
+                    for (double u = .1; u < .95; u += .1)
+                    {
+                        double s = (corner < 2 ? 1 - u : u) * r.N; int n = Math.Min(r.N - 1, (int)s); if (corner < 2 ? s < 1 : s > r.N - 1) continue; double t = s - n; V3 l = r.L[n] + (r.L[n + 1] - r.L[n]) * t, q = r.R[n] + (r.R[n + 1] - r.R[n]) * t, g = q - l;
+                        foreach (double v in new[] { .1, .5, .9 }) { V3 at = l + g * v; asked++; if (r.QueryFoot(at.X, at.Y, at.Z, .3, out _, out _, out _, out _, out _, out _, out _)) continue; refused++; first ??= FormattableString.Invariant($"{w} wide, corner {corner}, after {i * Dt:0.0} s at {s / r.N * 100:0} % of the deck"); }
+                    }
+                }
+            }
+            Check("a bridge that has lost one post still bears whoever is on it", refused == 0, $"{refused} of {asked} places let through, first {first}");
+        }
+        // The end of a bridge on a ship that has turned: its last edge can lie along the bridge.
+        {
+            int asked = 0, refused = 0; string first = null;
+            foreach (double turn in new[] { 0.0, 45, 80, 85, 90, 95, 100, -45, -80, -85, -90, -95, -100 })
+            {
+                double a = turn * Math.PI / 180, w = 1.4; var r = new Ribbon(0, w, 13.2, .35, 18, 98100, .08); V3 half = new V3(-Math.Sin(a), 0, Math.Cos(a)) * (w / 2), mid = new V3(12, 0, w / 2); r.Lay(new V3(0, 0, 0), new V3(0, 0, w), mid - half, mid + half); for (int i = 0; i < 300; i++) r.Step(Dt, default);
+                for (double u = .05; u < .98; u += .03) { double s = u * r.N; int n = Math.Min(r.N - 1, (int)s); double t = s - n; V3 l = r.L[n] + (r.L[n + 1] - r.L[n]) * t, g = r.R[n] + (r.R[n + 1] - r.R[n]) * t - l; foreach (double v in new[] { .1, .5, .9 }) { V3 at = l + g * v; asked++; if (r.QueryFoot(at.X, at.Y, at.Z, .3, out _, out _, out _, out _, out _, out _, out _)) continue; refused++; first ??= FormattableString.Invariant($"turned by {turn}, at {u * 100:0} %"); } }
+            }
+            Check("nor does it matter how the ship lies at its end", refused == 0, $"{refused} of {asked} places let through, first {first}");
+        }
+        // Posts two or three blocks behind the edge, and a slack deck: it lies in the bank before it is cut. It comes out of it and to rest, and after the second cut it hangs down as far as the bank lets it.
+        {
+            int all = 0, awake = 0, deep = 0, high = 0; double worst = 0; string first = null;
+            foreach (int back in new[] { 2, 3 }) foreach (double slack in new[] { 1.06, 1.09, 1.12 }) foreach (bool both in new[] { false, true })
+            {
+                bool Rock(int x, int y) => y <= -1 && (x <= back || x >= back + 10);
+                void Banks(V3 lo, V3 hi, List<RopeWall> into) { for (int x = (int)Math.Floor(lo.X); x <= (int)Math.Floor(hi.X); x++) for (int y = (int)Math.Floor(lo.Y); y <= (int)Math.Floor(hi.Y); y++) for (int z = (int)Math.Floor(lo.Z); z <= (int)Math.Floor(hi.Z); z++) if (Rock(x, y)) into.Add(new RopeWall { Min = new V3(x, y, z), Max = new V3(x + 1, y + 1, z + 1), Shut = (Rock(x - 1, y) ? 1 : 0) | (Rock(x + 1, y) ? 2 : 0) | (Rock(x, y - 1) ? 4 : 0) | (Rock(x, y + 1) ? 8 : 0) | 48 }); }
+                double span = 2 * back + 10, w = 1.4; var r = new Ribbon(0, w, span * slack, .35, 18, 98100, .08); r.Lay(new V3(.5, .78, 0), new V3(.5, .78, w), new V3(.5 + span, .78, 0), new V3(.5 + span, .78, w));
+                void Wait(double s) { for (double t = 0; t < s; t += Dt) r.Step(Dt, default, 1.2, Banks); }
+                Wait(6); int seg = r.N / 2 + 1; r.SeverCable(false, seg); if (both) { Wait(3); r.SeverCable(true, seg); } Wait(20); all++; double into = 0, fast = 0;
+                for (int i = 0; i <= r.N; i++) foreach (var (p, v) in new[] { (r.L[i], r.VL[i]), (r.R[i], r.VR[i]) }) { fast = Math.Max(fast, v.Length); if (p.Y < 0 && (p.X < back + 1 || p.X > back + 10)) into = Math.Max(into, Math.Min(-p.Y, p.X < back + 1 ? back + 1 - p.X : p.X - back - 10)); }
+                worst = Math.Max(worst, into); bool slow = r.Asleep || fast < .05; if (!slow) awake++; if (into > .15) deep++; double end = Math.Min(r.L.Min(p => p.Y), r.R.Min(p => p.Y)); if (both && end > -4) high++;
+                if (!slow || into > .15 || both && end > -4) first ??= FormattableString.Invariant($"posts {back} back, slack {slack}, {(both ? "both sides" : "one side")} cut: {into:0.00} deep, fastest {fast:0.0}, lowest {end:0.0}");
+            }
+            Check("a deck that lay in the bank when it was cut comes out of it and to rest", awake == 0 && deep == 0 && high == 0, $"of {all}: {awake} still moving after 20 s, {deep} still in the ground (up to {worst:0.00}), {high} do not hang down; first {first}");
+        }
+        // A bank right under the deck, and one post gone. The jolt when the deck comes down on it does not break the other rope, if that is strong enough to hold the deck in the air.
+        {
+            var gone = new List<string>(); int all = 0;
+            foreach (double breaks in new[] { 5900.0, 9810, 19620, 39240 }) foreach (double w in new[] { 1.4, 2 }) foreach (int back in new[] { 1, 2 })
+            {
+                bool Rock(int x, int y) => y <= -1 && (x <= back || x >= back + 10);
+                void Banks(V3 lo, V3 hi, List<RopeWall> into) { for (int x = (int)Math.Floor(lo.X); x <= (int)Math.Floor(hi.X); x++) for (int y = (int)Math.Floor(lo.Y); y <= (int)Math.Floor(hi.Y); y++) for (int z = (int)Math.Floor(lo.Z); z <= (int)Math.Floor(hi.Z); z++) if (Rock(x, y)) into.Add(new RopeWall { Min = new V3(x, y, z), Max = new V3(x + 1, y + 1, z + 1), Shut = (Rock(x - 1, y) ? 1 : 0) | (Rock(x + 1, y) ? 2 : 0) | (Rock(x, y - 1) ? 4 : 0) | (Rock(x, y + 1) ? 8 : 0) | 48 }); }
+                int Left(bool land) { double span = 2 * back + 10; var r = new Ribbon(0, w, span * 1.08, .35, 12, breaks, .08); r.Lay(new V3(.5, .78, 0), new V3(.5, .78, w), new V3(.5 + span, .78, 0), new V3(.5 + span, .78, w)); for (int i = 0; i < 240; i++) r.Step(Dt, default, 1.2, land ? Banks : null); r.ReleaseAnchor(2); for (int i = 0; i < 400; i++) r.Step(Dt, default, 1.2, land ? Banks : null); return r.State; }
+                all++; int air = Left(false), bank = Left(true); if (air == 1 && bank != 1) gone.Add(FormattableString.Invariant($"{breaks} N, {w} wide, posts {back} back: state {bank}"));
+            }
+            Check("a lost post does not snap the other rope against the bank", gone.Count == 0, $"{gone.Count} of {all} snapped: {string.Join("; ", gone.Take(4))}");
+        }
+        return bad - before;
+    }
+
     public static int All()
     {
         bad = 0;
@@ -423,6 +486,8 @@ static class SpanBench
             }
             Check("past its end the deck holds whoever has a foot on it, and nobody else", wrong.Count == 0, $"{wrong.Count} of {asked} places wrong: {string.Join("; ", wrong.Take(4))}");
         }
+
+        Posts();
 
         // Banks seldom face each other exactly. A deck between posts that stand askew bears what the square one does, and is as stiff when somebody walks at its edge.
         {

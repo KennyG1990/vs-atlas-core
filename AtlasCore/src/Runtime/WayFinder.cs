@@ -70,9 +70,10 @@ namespace AtlasCore.Runtime
         const int MaxDeckSearches = 24;
         /// <summary>
         /// How much one plan may work out before it gives up. A search that finds nothing goes through all it can reach and costs the most. Counted in searches and never by the clock: on a busy server the
-        /// clock runs on while nothing is worked out, and then there was no way where there is one.
+        /// clock runs on while nothing is worked out, and then there was no way where there is one. The limit is for ways with one crossing. Those with two and with three get some more each: a ship beside
+        /// rocks that nobody can reach would use up all of it before the bridge to her is tried.
         /// </summary>
-        const double MostWork = 10, LandFound = 1, LandLost = 5, DeckFound = .5, DeckLost = 2;
+        const double MostWork = 10, MoreWork = 6, LandFound = 1, LandLost = 5, DeckAsked = .1, DeckSpots = 750;
         static readonly double[] ProbeDists = { 0.70, 1.05, 1.40 };
 
         static readonly Dictionary<PairKey, CachedSeams> pairCache = new();
@@ -675,8 +676,8 @@ namespace AtlasCore.Runtime
             if (startBody != null && !byId.ContainsKey(startBody.Id)) return null;
             if (goalBody != null && !byId.ContainsKey(goalBody.Id)) return null;
 
-            int landSearches = 0, deckSearches = 0; double work = 0;
-            bool OverBudget() => landSearches >= MaxLandSearches || deckSearches >= MaxDeckSearches || work >= MostWork;
+            int landSearches = 0, deckSearches = 0; double work = 0, most = MostWork;
+            bool OverBudget() => landSearches >= MaxLandSearches || deckSearches >= MaxDeckSearches || work >= most;
 
             var seamCache = new Dictionary<(Guid?, Guid?), List<Seam>>();
             List<Seam> SeamsBetween(Guid? from, Guid? to)
@@ -711,8 +712,8 @@ namespace AtlasCore.Runtime
                 if (deckMemo.TryGetValue(key, out var hit)) { (legs, len) = hit; return legs != null; }
                 if (OverBudget()) { legs = null; len = 0; return false; }
                 deckSearches++;
-                legs = DeckWalk.MapOf(body, who).Find(segFromL, segToL, tol);
-                len = legs != null ? LegsLength(legs, segFromL) : 0; work += legs != null ? DeckFound : DeckLost;
+                var map = DeckWalk.MapOf(body, who); legs = map.Find(segFromL, segToL, tol);
+                len = legs != null ? LegsLength(legs, segFromL) : 0; work += DeckAsked + map.Looked / DeckSpots;
                 deckMemo[key] = (legs, len);
                 return legs != null;
             }
@@ -828,8 +829,11 @@ namespace AtlasCore.Runtime
                 }
             }
 
-            for (int targetDepth = 0; targetDepth < 3 && !OverBudget(); targetDepth++)
+            for (int targetDepth = 0; targetDepth < 3; targetDepth++)
+            {
+                most = MostWork + targetDepth * MoreWork;
                 Search(startDom, 0, targetDepth, 0, startW);
+            }
 
             return bestRoute;
         }

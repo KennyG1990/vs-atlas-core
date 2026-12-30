@@ -361,6 +361,8 @@ namespace AtlasCore.Runtime
             for (int k = 0; k < 4; k++)
             {
                 if (!span.TowerHolds(k) || span.Sim.SingleCable && k is 1 or 3) continue;
+                // A bridge from before towers counted may have nothing there at all. That is looked for now and then, not at every check.
+                if (span.Tops[k] == null && span.Trusted && !look) continue;
                 bool seen = true; if ((span.Tops[k] ??= Top(span.Sim.Tops[k], out seen)) is not { } top)
                 {
                     // Nothing is under it: that is no tower. A bridge from before towers counted stays up all the same.
@@ -392,7 +394,8 @@ namespace AtlasCore.Runtime
         RopeEnd Top(V3 at, out bool seen)
         {
             var ba = sapi.World.BlockAccessor; var point = Rope.Of(at); seen = false;
-            foreach (double wide in new[] { 0, .5 }) foreach (double down in new[] { 0, .5, 1 })
+            foreach (double wide in new[] { 0, .5001 })          // a hair more than half, or a cable just that far out is found on one side of its saddle and not on the other
+                 foreach (double down in new[] { 0, .5, 1 })
             {
                 BlockPos best = null; double least = 9;
                 foreach (var (x, y, z, far) in Around(at.X, at.Y - down, at.Z, wide)) { var cell = new BlockPos(x, y, z, 0); if (ba.GetChunkAtBlockPos(cell) == null) return null; if (far < least && Part(ba, cell) != null) (best, least) = (cell, far); }

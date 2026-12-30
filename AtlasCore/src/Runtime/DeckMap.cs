@@ -369,11 +369,13 @@ namespace AtlasCore.Runtime
             }
         }
 
+        /// <summary>How many places the last search looked at.</summary>
         public int Looked => reached.Count;
 
         /// <summary>The way, without where one stands already. Null: there is none. Empty: here it is.</summary>
         public List<Leg> Find(V3 from, V3 to, int near = 0)
         {
+            reached.Clear();
             if (Nearest(from, 1) is not { } a || Nearest(to, 1) is not { } b) return null;
             return Search(a, s => s == b || near > 0 && System.Math.Abs(s.X - b.X) <= near && System.Math.Abs(s.Z - b.Z) <= near && System.Math.Abs(s.Y - b.Y) <= near, s => { var p = At(s) - At(b); return System.Math.Sqrt(p.X * p.X + p.Z * p.Z) + System.Math.Abs(p.Y) * .4; });
         }

@@ -21,6 +21,8 @@ public sealed partial class FieldChecks
             body.IsAnchored=true;body.SetPose(body.Position+(at-body.LocalToWorld(new Vec3d())),new AtlasQuatD(0,0,0,1));return body;
         }
         Deck("bridge",0,-1,4,3);var ship=Deck("ship",4.05,-2,7,5);
+        // Two rocks beside the ship, from which one could step aboard, if there were a way to them.
+        foreach(int z in new[]{-4,3})for(int x=6;x<8;x++)for(int k=0;k<2;k++)ba.SetBlock(rock,P(x,24,z+k));
         var who=(EntityAgent)api.World.ClassRegistry.CreateEntity(api.World.GetEntityType(new AssetLocation("game:wolf-eurasian-adult-male")));who.Pos.SetPos(P(-6,25,0).ToVec3d().Add(.5,0,.5));api.World.SpawnEntity(who);
         var goal=ship.LocalToWorld(new Vec3d(4.5,1,2.5));var none=new Vec3d(o.X+30.5,o.Y+25,o.Z+.5);
         api.Event.RegisterCallback(_=>Guard(()=>{

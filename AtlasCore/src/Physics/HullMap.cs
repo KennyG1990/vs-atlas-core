@@ -178,14 +178,6 @@ namespace AtlasCore.Physics
     {
         public readonly List<Basin> Basins = new();
         public readonly List<GasBag> Bags = new();
-        /// <summary>How many pieces of cloth there are, with air in them or not, and for each bag which of them it is. Worlds saved before cloth without air stopped being a bag name the heat of every piece.</summary>
-        int pieces; readonly List<int> pieceOf = new();
-        /// <summary>Gives the bags the heat they were saved with.</summary>
-        internal void Warm(double[] saved)
-        {
-            bool all = saved.Length == pieces && pieces != Bags.Count;
-            for (int i = 0; i < Bags.Count; i++) if ((all ? pieceOf[i] : i) is var k && k < saved.Length) Bags[i].Celsius = saved[k];
-        }
         /// <summary>Hull-wide bottom shape surface shared by buoyancy, drag panels, and client hull meshing.</summary>
         public HullShape Hull { get; private set; }
         public Panel[] Panels = Array.Empty<Panel>();
@@ -343,9 +335,12 @@ namespace AtlasCore.Physics
                             seen[j] = true; todo.Push(j);
                         }
                     }
-                    // Cloth with no air in it is only cloth: it weighs something and stands in the wind. Below the highest mouth of a balloon there can be dozens of such pieces.
-                    map.pieces++; if (bag.Cells.Count == 0) continue;
-                    map.pieceOf.Add(map.pieces - 1);
+                    // Cloth with no air behind it is only cloth: it weighs something and stands in the wind. Below the highest mouth of a balloon there can be dozens of such pieces. They are listed, so that
+                    // whoever draws the balloon finds all of it, but they have no volume and take no heat.
+                    if (bag.Cells.Count == 0)
+                    {
+                        bag.LocalCentre = new Vec3d(sx / bag.Cloth.Count, sy / bag.Cloth.Count, sz / bag.Cloth.Count); map.Bags.Add(bag); foreach (var c in bag.Cloth) map.bagOf[c] = bag; continue;
+                    }
                     bag.Volume = bag.Cells.Count + bag.Cloth.Count;
                     bag.LocalCentre = new Vec3d(sx / bag.Volume, sy / bag.Volume, sz / bag.Volume);
                     foreach (var part in new[] { bag.Cells, bag.Cloth }) foreach (var c in part)
@@ -647,7 +642,7 @@ namespace AtlasCore.Physics
         internal void Inherit(HullMap old)
         {
             if (old == null) return;
-            foreach (var b in Bags) if (Nearest(old.Bags, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea) = (was.Celsius, was.Outside, was.AboveSea);
+            var full = old.Bags.FindAll(b => b.Volume > 0); foreach (var b in Bags) if (b.Volume > 0 && Nearest(full, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea) = (was.Celsius, was.Outside, was.AboveSea);
             if (Basins.Count == 0 || old.Basins.Count == 0) return;
 
             // 1. Match each old basin to new basins by CellSet overlap so bulkhead splits preserve total floodwater without wiping or duplicating it.

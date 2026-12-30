@@ -821,7 +821,7 @@ namespace AtlasCore.Physics
         /// </summary>
         static void BluffSway(SubGridBody body, double dt)
         {
-            if (!body.Slung || body.Grounded || body.SubmergedBlocks > 0 || body.IsAnchored || body.Bags.Count > 0 || body.Map.Hull != null || body.Tags.ContainsKey("horizonshulls.bow"))
+            if (!body.Slung || body.Grounded || body.SubmergedBlocks > 0 || body.IsAnchored || body.Map.Bags.Exists(b => b.Volume > 0) || body.Map.Hull != null || body.Tags.ContainsKey("horizonshulls.bow"))
             {
                 body.SwayFlow = default;
                 return;

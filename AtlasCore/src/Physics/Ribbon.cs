@@ -413,6 +413,8 @@ namespace AtlasCore.Physics
             else if (!aHeld) { State = 4; PinAL = PinAR = false; Rejoin(); }
             else if (!PinAL || !PinBL) State = 1;
             else if (!SingleCable && (!PinAR || !PinBR)) State = 2;
+            // As after a cut: the jolt while the deck comes down on that side does not count.
+            if (State is 1 or 2) { Torn = 0.35; Over = 0; }
             Wake();
         }
 
@@ -522,7 +524,8 @@ namespace AtlasCore.Physics
                 if (deepIn) least = 0.03;
                 double push = (side & 1) == 0 ? -least : least;
                 p[axis] += push;
-                if (deepIn) prev[axis] += push;
+                // Deep in the ground it comes out slowly and stays out: what speed it had into the ground is gone.
+                if (deepIn) prev[axis] = p[axis];
                 // Surface friction
                 V3 slid = p - prev; slid[axis] = 0;
                 double far = slid.Length, damp = 0.45 * least;
@@ -918,9 +921,6 @@ namespace AtlasCore.Physics
             double pad = Width * 0.6 + entityHalfW + 0.5;
             if (wx < Min.X - pad || wx > Max.X + pad || wz < Min.Z - pad || wz > Max.Z + pad || wy < Min.Y - 2.5 || wy > Max.Y + 3.0) return false;
 
-            // Past its ends the deck reaches as far as past its sides: to whoever has a foot on it. Else it would stand in the way of everybody near it who wants to step up onto something lower.
-            if (Beyond(0, 1, wx, wz) > entityHalfW * 0.7 || Beyond(N, N - 1, wx, wz) > entityHalfW * 0.7) return false;
-
             double halfW = SingleCable ? System.Math.Max(0.28, Width * 0.5) : Width * 0.5;
             double bestDist2 = double.MaxValue;
             int bestSeg = -1;
@@ -961,6 +961,10 @@ namespace AtlasCore.Physics
             }
 
             if (bestSeg < 0) return false;
+            // Past its ends the deck reaches as far as past its sides: to whoever has a foot on it. Else it would stand in the way of everybody near it who wants to step up onto something lower.
+            // Only its last piece is asked, and only once it is known to be the nearest: where a post is gone the end hangs askew, and its edge says nothing about the rest of the deck. On a piece as askew as
+            // that the nearest may also be the wrong one of two.
+            if (bestSeg == 0 && Beyond(0, 1, wx, wz) > entityHalfW * 0.7 && !On(0, wx, wz) && !On(1, wx, wz) || bestSeg == N - 1 && Beyond(N, N - 1, wx, wz) > entityHalfW * 0.7 && !On(N - 1, wx, wz) && !On(N - 2, wx, wz)) return false;
             segIndex = bestSeg;
             u = (bestSeg + bestT) / N;
             v = bestV;
@@ -971,11 +975,20 @@ namespace AtlasCore.Physics
             return true;
         }
 
-        /// <summary>How far a place lies beyond an end of the deck, straight out from its last edge. That edge need not be square to the bridge. Less than nothing is on the deck.</summary>
+        /// <summary>Is this place, seen from above, between the four corners of this piece of deck? However it is twisted.</summary>
+        bool On(int i, double wx, double wz)
+        {
+            if (SingleCable || i < 0 || i >= N) return false; V3 a = L[i], b = R[i], c = R[i + 1], d = L[i + 1];
+            return In(a, b, c) || In(a, c, d) || In(a, b, d) || In(b, c, d);
+            bool In(V3 p, V3 q, V3 r) { double u = Side(p, q), v = Side(q, r), w = Side(r, p); return u >= 0 && v >= 0 && w >= 0 || u <= 0 && v <= 0 && w <= 0; }
+            double Side(V3 p, V3 q) => (q.X - p.X) * (wz - p.Z) - (q.Z - p.Z) * (wx - p.X);
+        }
+
+        /// <summary>How far a place lies beyond an end of the deck, straight out from its last edge. That edge need not be square to the bridge, but where it lies almost along it, the way of the bridge counts. Less than nothing is on the deck.</summary>
         double Beyond(int end, int inner, double wx, double wz)
         {
             double outX = L[end].X - L[inner].X, outZ = L[end].Z - L[inner].Z, ax = outX, az = outZ;
-            if (!SingleCable) { outX += R[end].X - R[inner].X; outZ += R[end].Z - R[inner].Z; ax = R[end].Z - L[end].Z; az = L[end].X - R[end].X; if (ax * ax + az * az < 1e-6) (ax, az) = (outX, outZ); }
+            if (!SingleCable) { outX += R[end].X - R[inner].X; outZ += R[end].Z - R[inner].Z; ax = R[end].Z - L[end].Z; az = L[end].X - R[end].X; double cross = ax * outX + az * outZ; if (cross * cross < .1 * (ax * ax + az * az) * (outX * outX + outZ * outZ) || ax * ax + az * az < 1e-6) (ax, az) = (outX, outZ); }
             double far = System.Math.Sqrt(ax * ax + az * az); if (far < 1e-6) return 0; if (ax * outX + az * outZ < 0) far = -far;
             return ((wx - L[end].X) * ax + (wz - L[end].Z) * az) / far;
         }
