@@ -924,6 +924,8 @@ namespace AtlasCore
             return list;
         }
 
+        public double PillarBears(BlockPos top, System.Func<BlockPos, Block> at = null, int wide = 1) => sapi == null || spans == null || top == null ? 0 : spans.Bears(top, at, wide);
+
         public double WeightOnGround(Guid bodyId)
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (sapi == null || reg == null || !reg.Bodies.TryGetValue(bodyId, out var body)) return 0;

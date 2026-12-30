@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using AtlasCore.Physics;
+using Vintagestory.API.MathTools;
 
 static class PillarBench
 {
@@ -37,6 +38,21 @@ static class PillarBench
         double between = Used(Pillar.Under(0, 9, 0, World(Brick, 10)), At(10, 12400, 9000), At(10, -12400, 9000));
         Check("a pillar between two bridges is pulled from both sides", between < .15, $"{between:0.00}, with one bridge {Card(Brick):0.00}");
         Check("what ends in the air bears nothing, a post on the ground needs no pillar", double.IsInfinity(Used(Pillar.Under(0, 9, 0, World(Oak, 10, from: 3)), At(10, 1, 0))) && Used(Pillar.Under(0, -1, 0, World(Oak, 0)), At(0, 9e9, 0)) == 0, $"air under it: {Used(Pillar.Under(0, 9, 0, World(Oak, 10, from: 3)), At(10, 1, 0))}");
+        // A post as thin as a fence, a quarter of a block on each side: a sixteenth of the area, a sixty-fourth of what a joint bears when it is bent.
+        var thin = Light with { Area = 1 / 16.0 }; double fence = Used(Pillar.Under(0, 9, 0, World(thin, 10)), At(10, 500, 0)), full = Used(Pillar.Under(0, 9, 0, World(Light, 10)), At(10, 500, 0)), laid = Used(Pillar.Under(0, 9, 0, World(thin, 10)), At(10, 0, 9000)), lies = Used(Pillar.Under(0, 9, 0, World(Light, 10)), At(10, 0, 9000));
+        Check("a tower as thin as a fence bears far less than one of full blocks", Math.Abs(fence / full - 64) < .1 && Math.Abs(laid / lies - 16) < .1, $"{fence / full:0.0} times as much used by a pull to the side, {laid / lies:0.0} times by a weight");
+        double Bears(PillarBlock of, int tall = 3) => Pillar.Under(0, tall - 1, 0, World(of, tall)).Bears() / 9810;
+        Check("pressed from above oak bears 2500 tons and hay ten", Math.Abs(Bears(Oak) - 25e6 / 9810 + 3 * .755) < .1 && Math.Abs(Bears(Hay) - .1e6 / 9810 + 3 * .11) < .01, $"oak {Bears(Oak):0} t, brick {Bears(Brick):0} t, hay {Bears(Hay):0.0} t, hay ten high {Bears(Hay, 10):0.0} t, a fence of oak {Bears(Oak with { Area = 1 / 16.0 }):0} t");
+        var hollow = World(Oak, 5); double mixed = Pillar.Under(0, 4, 0, (x, y, z) => y == 2 && x == 0 && z == 0 ? Hay : hollow(x, y, z)).Bears();
+        Check("one bale in a post of oak is what gives way", Math.Abs(mixed - (.1e6 - (2 * 755 + 110) * 9.81)) < 1, $"{mixed / 9810:0.0} t");
+        Check("a post that ends in the air bears nothing, the ground everything", Pillar.Under(0, 9, 0, World(Oak, 10, from: 3)).Bears() == 0 && Pillar.Under(0, 9, 0, World(Oak, 3)).Bears() == 0 && double.IsPositiveInfinity(Pillar.Under(0, -1, 0, World(Oak, 0)).Bears()), $"in the air {Pillar.Under(0, 9, 0, World(Oak, 10, from: 3)).Bears():0}");
+        // The same question answered by the towers' sum: what it bears, laid on, uses all of it.
+        double worst = 0; var rnd = new Random(5); for (int i = 0; i < 400; i++) { int tall = 1 + rnd.Next(8); var made = new Dictionary<(int, int, int), PillarBlock>(); for (int y = 0; y < tall; y++) for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) if (x == 0 && z == 0 || rnd.Next(3) == 0) made[(x, y, z)] = new[] { Oak, Brick, Hay }[rnd.Next(3)] with { Area = new[] { 1, .25, 1 / 16.0 }[rnd.Next(3)] }; var post = Pillar.Under(0, tall - 1, 0, (x, y, z) => y < 0 ? Soil : made.TryGetValue((x, y, z), out var b) ? b : null, 1); double bears = post.Bears(); worst = Math.Max(worst, bears > 0 ? Math.Abs(Used(post, At(tall, 0, bears)) - 1) : Used(post, At(tall, 0, 0)) >= 1 ? 0 : 9); }
+        Check("what it is said to bear is where the sum for the towers says it gives way", worst < 1e-6, $"off by {worst:0.0000000} at most over 400 posts");
+        var wall = World(Oak, 4, 60, 60); int asked = 0; Pillar.Under(30, 3, 30, (x, y, z) => { asked++; return wall(x, y, z); }, 1); Check("a post in a wall of planks does not follow the wall", asked <= 1 + 5 * 9, $"{asked} blocks asked");
+        Cuboidf Box(double x0, double y0, double z0, double x1, double y1, double z1) => new((float)x0, (float)y0, (float)z0, (float)x1, (float)y1, (float)z1);
+        double cube = Weights.Bears(new[] { Box(0, 0, 0, 1, 1, 1) }), slab = Weights.Bears(new[] { Box(0, .5, 0, 1, 1, 1) }), rail = Weights.Bears(new[] { Box(.375, 0, .375, .625, 1.5, .625), Box(0, .4, .45, .375, .6, .55), Box(.625, .4, .45, 1, .6, .55) }), waist = Weights.Bears(new[] { Box(0, 0, 0, 1, .25, 1), Box(.25, .25, .25, .75, .75, .75), Box(0, .75, 0, 1, 1, 1) }), twice = Weights.Bears(new[] { Box(0, 0, 0, 1, 1, 1), Box(0, 0, 0, 1, 1, 1) });
+        Check("a block bears where it is thinnest", cube == 1 && slab == 1 && Math.Abs(rail - 1 / 16.0) < 1e-6 && Math.Abs(waist - .25) < 1e-6 && twice == 1, $"cube {cube:0.000}, slab {slab:0.000}, fence {rail:0.000}, a waist of half a block {waist:0.000}");
         long whole = Pillar.Under(0, 9, 0, World(Oak, 10)).Mark, other = Pillar.Under(0, 9, 0, (x, y, z) => y == 4 && x == 0 && z == 0 ? Brick : World(Oak, 10)(x, y, z)).Mark;
         Check("a changed block is noticed", whole != other && whole == Pillar.Under(0, 9, 0, World(Oak, 10)).Mark, $"{whole} and {other}");
         var wide = World(Brick, 40, 3, 3); for (int i = 0; i < 300; i++) Used(Pillar.Under(1, 39, 1, wide), At(40, 1000, 0)); var sw = Stopwatch.StartNew(); for (int i = 0; i < 300; i++) Used(Pillar.Under(1, 39, 1, wide), At(40, 1000, 0));

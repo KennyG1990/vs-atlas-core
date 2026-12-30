@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using AtlasCore;
 using AtlasCore.Api;
+using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 
 public sealed partial class FieldChecks
@@ -52,6 +53,12 @@ public sealed partial class FieldChecks
         if(!physics.TryScanBuild(P(21,19,-43),12,out var raft,out string whyNot))throw new Exception("no raft: "+whyNot);
         var ship=physics.Assemble("Raft",raft,new Dictionary<string,string>());ship.IsAnchored=true;
         var berth=ship.Position.Clone();double calm=0,low=0;
+        // The same question without a bridge: posts of three blocks that somebody presses on from above.
+        var fence=api.World.GetBlock(Id("woodenfence-oak-empty-free"));
+        double Bears(int x,int block,System.Func<BlockPos,Block> at=null){ba.SetBlock(rock,P(x,19,-44));for(int h=20;h<23;h++)ba.SetBlock(block,P(x,h,-44));return physics.PillarBears(P(x,22,-44),at)/9810;}
+        double bOak=Bears(30,oak),bHay=Bears(34,hay),bFence=Bears(38,fence.Id),bGone=Bears(42,oak,p=>p.Y==P(0,21,0).Y?api.World.GetBlock(0):null),bRock=physics.PillarBears(P(30,19,-44)),bAir=physics.PillarBears(P(46,22,-44));
+        Log($"a post of oak bears {bOak:F0} t from above, hay {bHay:F1}, {fence.Code} {bFence:F0}, oak without its middle {bGone:F0}, grown rock {bRock}, air {bAir}");
+        Check(bOak is >1500 and <4000 && bHay is >8 and <11 && bFence<bOak/8 && bFence>10 && bGone==0 && double.IsPositiveInfinity(bRock) && bAir==0,"what a post bears from above depends on what it is made of and how thick it is");
         double Middle(ISpan s)=>s.LeftPoints[s.Stations/2].Y-o.Y;
         double time=0,before=0;bool cut=false;long id=0;var use=new double[all.Length];
         id=api.Event.RegisterGameTickListener(dt=>Guard(()=>{

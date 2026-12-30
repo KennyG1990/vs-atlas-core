@@ -575,6 +575,14 @@ namespace AtlasCore.Api
         /// </summary>
         double WeightOnGround(Guid bodyId);
         /// <summary>
+        /// Server only. How many newtons may press straight down on this block before what stands under it gives way at its weakest joint: a prop under a roof, a post under a floor. Its own weight is taken off already.
+        /// A block counts with what it is made of and how thick it is: a fence bears a sixteenth of a full block of the same wood. Nought when there is nothing, or when it does not reach the ground.
+        /// Without end when the block is ground itself, grown rock or soil, and when that land is not loaded.
+        /// </summary>
+        /// <param name="at">What is at a place, for a question about a post that is gone already or not there yet. It is asked for every block and must not keep the position. Nothing as its answer: what is there in the world. Air is a block too.</param>
+        /// <param name="wide">How far the post may spread to the sides on its way down, from 0 to 4 blocks. At 0 only the blocks right under it bear.</param>
+        double PillarBears(BlockPos top, System.Func<BlockPos, Block> at = null, int wide = 1);
+        /// <summary>
         /// Server only: the way from where somebody stands to a place on the same body, both in the body's own space, over decks and stairs, up ladders if they can climb, and through doors if they open them.
         /// Null: there is none. Whoever walks with the game's own path finder needs no call at all: send them to a place in the world, and aboard they take this way.
         /// </summary>

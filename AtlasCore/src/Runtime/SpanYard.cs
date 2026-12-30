@@ -474,11 +474,23 @@ namespace AtlasCore.Runtime
 
         PillarBlock? Part(IBlockAccessor ba, BlockPos at)
         {
-            var b = ba.GetBlock(at, BlockLayersAccess.Solid); if (b.Id == 0) return null;
+            return Part(ba, at, ba.GetBlock(at, BlockLayersAccess.Solid));
+        }
+
+        static PillarBlock? Part(IBlockAccessor ba, BlockPos at, Block b)
+        {
+            if (b == null || b.Id == 0) return null;
             var boxes = b.GetCollisionBoxes(ba, at); if (boxes is not { Length: > 0 }) return null;
             if (Ground(b)) return new PillarBlock(0, 0, 0, true);
             double joint = Matter.JointMoment(b); string code = b.FirstCodePart();
-            return new PillarBlock(joint, code is "hay" or "strawbedding" ? .1e6 : joint * 6 * 12, Weights.Of(b, boxes), false);
+            return new PillarBlock(joint, code is "hay" or "strawbedding" ? .1e6 : joint * 6 * 12, Weights.Of(b, boxes), false, Weights.Bears(boxes));
+        }
+
+        /// <summary>What may press down on this block from above, in newtons. With at: what somebody says is there, in place of the world.</summary>
+        public double Bears(BlockPos top, System.Func<BlockPos, Block> at, int wide)
+        {
+            var ba = sapi.World.BlockAccessor; if (ba.GetChunkAtBlockPos(top) == null) return double.PositiveInfinity; var p = new BlockPos(0);
+            return Pillar.Under(top.X, top.Y, top.Z, (x, y, z) => { p.Set(x, y, z); return Part(ba, p, at?.Invoke(p) ?? ba.GetBlock(p, BlockLayersAccess.Solid)); }, System.Math.Clamp(wide, 0, Pillar.Wide)).Bears();
         }
 
         /// <summary>What nobody built: it stands by itself, however hard one pulls. A trunk or a hay bale is not ground.</summary>

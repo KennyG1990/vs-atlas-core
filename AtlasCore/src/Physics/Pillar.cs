@@ -3,8 +3,8 @@ using System.Collections.Generic;
 
 namespace AtlasCore.Physics
 {
-    /// <summary>One block of a pillar: the bending moment its joint bears, the pressure in newtons on a square metre, what it weighs, and whether it is the ground.</summary>
-    internal readonly record struct PillarBlock(double Joint, double Press, double Kg, bool Ground);
+    /// <summary>One block of a pillar: the bending moment the joint of a full block bears, the pressure in newtons on a square metre, what it weighs, whether it is the ground, and how much of its square metre it fills. A fence post a sixteenth.</summary>
+    internal readonly record struct PillarBlock(double Joint, double Press, double Kg, bool Ground, double Area = 1);
 
     /// <summary>A pull somewhere on a pillar, in newtons, with where it takes hold. A stay only holds against others: up to as much, and only the way it points.</summary>
     internal readonly record struct PillarPull(V3 At, V3 Force, bool Stay = false);
@@ -30,7 +30,8 @@ namespace AtlasCore.Physics
         public long Mark { get; private set; }
 
         /// <param name="block">What is at a place. Nothing, if nothing solid is there.</param>
-        public static Pillar Under(int x, int y, int z, Func<int, int, int, PillarBlock?> block)
+        /// <param name="wide">How far it may spread to the sides.</param>
+        public static Pillar Under(int x, int y, int z, Func<int, int, int, PillarBlock?> block, int wide = Wide)
         {
             var p = new Pillar { TopX = x, TopY = y, TopZ = z }; if (block(x, y, z) is not { } top) return p;
             if (top.Ground) { p.Stands = true; return p; }
@@ -45,8 +46,8 @@ namespace AtlasCore.Physics
                     var (cx, cz) = queue.Dequeue(); bool seed = first-- > 0;
                     if (block(cx, h, cz) is not { } b) continue;
                     if (b.Ground) { ground |= seed; continue; }
-                    cells.Add(new Cell(cx, cz, b)); p.all.Add((cx, h, cz)); mark = unchecked(mark * 1000003 + ((cx * 31 + cz) * 31 + h) * 7919L + (long)b.Joint);
-                    foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) }) { int nx = cx + dx, nz = cz + dz; if (System.Math.Abs(nx - x) <= Wide && System.Math.Abs(nz - z) <= Wide && seen.Add((nx, nz))) queue.Enqueue((nx, nz)); }
+                    cells.Add(new Cell(cx, cz, b)); p.all.Add((cx, h, cz)); mark = unchecked(mark * 1000003 + ((cx * 31 + cz) * 31 + h) * 7919L + (long)b.Joint + (long)(b.Area * 4096));
+                    foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) }) { int nx = cx + dx, nz = cz + dz; if (System.Math.Abs(nx - x) <= wide && System.Math.Abs(nz - z) <= wide && seen.Add((nx, nz))) queue.Enqueue((nx, nz)); }
                 }
                 if (ground) { p.Stands = true; break; }
                 if (cells.Count == 0) break;
@@ -62,22 +63,45 @@ namespace AtlasCore.Physics
             var held = Stayed(pulls); double worst = 0, weight = 0;
             foreach (var (y, cells) in levels)
             {
-                double area = cells.Count, mx = 0, mz = 0; foreach (var c in cells) { mx += c.X + .5; mz += c.Z + .5; weight += c.B.Kg * 9.81; } mx /= area; mz /= area;
+                var (area, mx, mz) = Middle(cells); foreach (var c in cells) weight += c.B.Kg * 9.81;
                 // Everything over this joint: the sideways pull times its height over it, and a pull down beside the middle.
                 double bendX = 0, bendZ = 0, down = weight;
                 foreach (var f in held) { double up = f.At.Y - y; if (up < 0) continue; bendX += f.Force.X * up - f.Force.Y * (f.At.X - mx); bendZ += f.Force.Z * up - f.Force.Y * (f.At.Z - mz); down -= f.Force.Y; }
-                double bend = System.Math.Sqrt(bendX * bendX + bendZ * bendZ), ux = bend > 1e-9 ? bendX / bend : 1, uz = bend > 1e-9 ? bendZ / bend : 0, stiff = 0;
-                foreach (var c in cells) { double d = (c.X + .5 - mx) * ux + (c.Z + .5 - mz) * uz; stiff += 1.0 / 12 + d * d; }
+                double bend = System.Math.Sqrt(bendX * bendX + bendZ * bendZ), ux = bend > 1e-9 ? bendX / bend : 1, uz = bend > 1e-9 ? bendZ / bend : 0, stiff = Stiff(cells, mx, mz, ux, uz);
                 double press = System.Math.Max(0, down) / area; double used = 0;
                 foreach (var c in cells)
                 {
-                    double d = System.Math.Abs((c.X + .5 - mx) * ux + (c.Z + .5 - mz) * uz) + .5, bent = bend * d / stiff, bears = c.B.Joint * 6;                 // newtons on a square metre
+                    double d = Out(c, mx, mz, ux, uz), bent = bend * d / stiff, bears = c.B.Joint * 6;                 // newtons on a square metre
                     used = System.Math.Max(used, System.Math.Max((bent - press) / System.Math.Max(1, bears), (bent + press) / System.Math.Max(1, c.B.Press)));
                 }
                 if (used > worst) (worst, weakest) = (used, y);
             }
             return worst;
         }
+
+        /// <summary>How many newtons may press straight down on the middle of its top block before the weakest joint gives way. Without end when that block is the ground itself, nought when it ends in the air or cannot even bear itself.</summary>
+        public double Bears()
+        {
+            if (!Stands) return 0; double most = double.PositiveInfinity, weight = 0;
+            foreach (var (_, cells) in levels)
+            {
+                var (area, mx, mz) = Middle(cells); foreach (var c in cells) weight += c.B.Kg * 9.81;
+                // Beside the middle of what is below it, the load bends that too: so much for every newton.
+                double ox = TopX + .5 - mx, oz = TopZ + .5 - mz, off = System.Math.Sqrt(ox * ox + oz * oz), ux = off > 1e-9 ? ox / off : 1, uz = off > 1e-9 ? oz / off : 0, stiff = Stiff(cells, mx, mz, ux, uz);
+                foreach (var c in cells)
+                {
+                    double bent = off * Out(c, mx, mz, ux, uz) / stiff, lies = weight / area;
+                    most = System.Math.Min(most, (System.Math.Max(1, c.B.Press) - lies) / (bent + 1 / area)); if (bent > 1 / area) most = System.Math.Min(most, (System.Math.Max(1, c.B.Joint * 6) + lies) / (bent - 1 / area));
+                }
+            }
+            return System.Math.Max(0, most);
+        }
+
+        static (double Area, double X, double Z) Middle(List<Cell> cells) { double a = 0, x = 0, z = 0; foreach (var c in cells) { a += c.B.Area; x += c.B.Area * (c.X + .5); z += c.B.Area * (c.Z + .5); } return (a, x / a, z / a); }
+        /// <summary>How hard a joint is to bend: each block as a square post in the middle of its place.</summary>
+        static double Stiff(List<Cell> cells, double mx, double mz, double ux, double uz) { double s = 0; foreach (var c in cells) { double d = (c.X + .5 - mx) * ux + (c.Z + .5 - mz) * uz; s += c.B.Area * (c.B.Area / 12 + d * d); } return s; }
+        /// <summary>How far the outside of this block is from the middle of the joint.</summary>
+        static double Out(Cell c, double mx, double mz, double ux, double uz) => System.Math.Abs((c.X + .5 - mx) * ux + (c.Z + .5 - mz) * uz) + System.Math.Sqrt(c.B.Area) / 2;
 
         /// <summary>Each stay takes as much of the sideways pull as it can and as is there. It is far stiffer than the pillar, so it takes that first. What it pulls down with rests on the pillar.</summary>
         static List<PillarPull> Stayed(IReadOnlyList<PillarPull> pulls)

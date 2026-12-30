@@ -52,6 +52,18 @@ namespace AtlasCore.Physics
             return System.Math.Clamp(cubes * Matter.Density(b), .05, 25000);
         }
 
+        /// <summary>How much of a square metre these boxes fill where they are thinnest, from above: a fence a sixteenth, a full block and a slab all of it. Looked at sixteen heights, as fine as a chisel cuts.</summary>
+        public static double Bears(Cuboidf[] boxes)
+        {
+            double least = 1; bool any = false;
+            for (int k = 0; k < 16; k++)
+            {
+                double y = (k + .5) / 16, a = 0; foreach (var x in boxes) if (x != null && y >= x.Y1 && y <= x.Y2) a += System.Math.Max(0, x.X2 - x.X1) * System.Math.Max(0, x.Z2 - x.Z1);
+                if (a > 0) { any = true; least = System.Math.Min(least, a); }
+            }
+            return any ? System.Math.Max(.001, least) : .001;
+        }
+
         /// <summary>What a chiselled block bears when it is bent, in newtons for a square metre: as much as the weakest of what it is made of.</summary>
         public static double? Strength(BlockEntity be) => be is BlockEntityMicroBlock { BlockIds: { Length: > 0 } ids } && be.Api != null ? ids.Min(id => Matter.Strength(be.Api.World.GetBlock(id))) : null;
 
