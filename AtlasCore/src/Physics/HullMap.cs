@@ -687,7 +687,9 @@ namespace AtlasCore.Physics
         {
             if (old == null) return;
             var full = old.Bags.FindAll(b => b.Volume > 0); foreach (var b in Bags) if (b.Volume > 0 && Nearest(full, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea, b.Here) = (was.Celsius, was.Outside, was.AboveSea, was.Here);
-            var opened = Opened(old); if (Basins.Count == 0) return; if (old.Basins.Count == 0) { Closed(old, deep); return; }
+            // The cell of a pane or a board that stands between two rooms belongs to both. It does not say which of them is which, or the water would go through the glass at every block that is changed aboard.
+            var both = Between(); var before = old.Between(); bool Twice((int X, int Y, int Z) c) => both != null && both.Contains(c) || before != null && before.Contains(c);
+            var opened = Opened(old, Twice); if (Basins.Count == 0) return; if (old.Basins.Count == 0) { Closed(old, deep); return; }
 
             // 1. Match each old basin to new basins by CellSet overlap so bulkhead splits preserve total floodwater without wiping or duplicating it.
             var bestOldForNew = new (Basin Old, int Overlap)[Basins.Count];
@@ -702,15 +704,7 @@ namespace AtlasCore.Physics
                     {
                         var nb = Basins[ni];
                         if (nb.CellSet == null || nb.CellSet.Count == 0) continue;
-                        int ov = 0;
-                        if (was.CellSet.Count <= nb.CellSet.Count)
-                        {
-                            foreach (var c in was.CellSet) if (nb.CellSet.Contains(c)) ov++;
-                        }
-                        else
-                        {
-                            foreach (var c in nb.CellSet) if (was.CellSet.Contains(c)) ov++;
-                        }
+                        int ov = 0; var (few, many) = was.CellSet.Count <= nb.CellSet.Count ? (was.CellSet, nb.CellSet) : (nb.CellSet, was.CellSet); foreach (var c in few) if (many.Contains(c) && !Twice(c)) ov++;
                         overlaps[ni] = ov;
                         totalOv += ov;
                         if (ov > bestOldForNew[ni].Overlap) bestOldForNew[ni] = (was, ov);
@@ -807,15 +801,23 @@ namespace AtlasCore.Physics
             return System.Math.Min(most, open.Water + .6 * System.Math.Sqrt(2 * Air.Gravity * head) * System.Math.Max(0, Environment.TickCount64 - open.Since) / 1000);
         }
 
+        /// <summary>The cells that lie in two rooms at once.</summary>
+        HashSet<(int X, int Y, int Z)> Between()
+        {
+            HashSet<(int X, int Y, int Z)> both = null; if (Basins.Count < 2) return null; var first = new Dictionary<(int, int, int), Basin>();
+            foreach (var b in Basins) foreach (var p in b.Parts) if (!first.TryAdd((p.X, p.Y, p.Z), b) && first[(p.X, p.Y, p.Z)] != b) (both ??= new()).Add((p.X, p.Y, p.Z));
+            return both;
+        }
+
         /// <summary>Keeps in mind which cells of a room the sea can now get at. Says which old room that was.</summary>
-        Dictionary<Basin, Holed> Opened(HullMap old)
+        Dictionary<Basin, Holed> Opened(HullMap old, Predicate<(int X, int Y, int Z)> twice)
         {
             // A block that has just been set there and keeps water out is a wall now. One that was there before, such as a slab in the bottom, belongs to the room.
             Dictionary<Basin, Holed> of = null; bool Lost((int X, int Y, int Z) c) => !InRoom(c) && (Shut(c) == 0 || Shut(c) == Cut && old.Shut(c) == Cut);
             foreach (var was in old.Basins)
             {
                 if (was.CellSet == null) continue; Holed open = null; foreach (var c in was.CellSet) if (Lost(c)) (open ??= new() { Since = Environment.TickCount64 }).Cells.Add(c); if (open == null) continue;
-                if (!Basins.Exists(b => b.CellSet != null && b.CellSet.Overlaps(was.CellSet))) open.Water = was.Water;          // otherwise the room that is left keeps what it can hold
+                if (!Basins.Exists(b => b.CellSet != null && System.Linq.Enumerable.Any(was.CellSet, c => b.CellSet.Contains(c) && !twice(c)))) open.Water = was.Water;          // otherwise the room that is left keeps what it can hold
                 (Open ??= new()).Add(open); (of ??= new())[was] = open;
             }
             // What has been shut since then took its share along.
@@ -840,10 +842,12 @@ namespace AtlasCore.Physics
                     double water = System.Math.Min(room, Under(deep, c) * room); if (k >= 0) held[k] = (held[k].Water + water, held[k].Cells + 1); else sea += water;
                 }
                 foreach (var c in b.Cells) Take(c, b.Brim.GetValueOrDefault(c, 1) * (1 - b.Stands.GetValueOrDefault(c))); foreach (var p in b.Parts) Take((p.X, p.Y, p.Z), p.Share);
+                // A wall that was taken out while the room was open: the sea came to its place through the same hole.
+                int into = sea > 0 && held != null ? System.Array.FindIndex(held, o => o.Cells > 0) : -1; if (into >= 0) { held[into].Water += sea; sea = 0; }
                 for (int k = 0; held != null && k < held.Length; k++) if (held[k].Cells > 0)
                 {
                     if (inside == null) { inside = new double[open.Count]; System.Array.Fill(inside, -1); } if (inside[k] < 0) inside[k] = Now(open[k], deep);
-                    sea += System.Math.Min(held[k].Water, inside[k] * held[k].Cells / open[k].Cells.Count);
+                    sea += System.Math.Min(held[k].Water, inside[k] * System.Math.Min(1, (double)held[k].Cells / open[k].Cells.Count));
                 }
                 if (sea > 0) b.Water = System.Math.Min(b.Volume, b.Water + sea);
             }
