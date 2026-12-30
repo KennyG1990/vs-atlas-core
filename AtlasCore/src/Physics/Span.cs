@@ -31,6 +31,13 @@ namespace AtlasCore.Physics
         public SpanState State => (SpanState)Sim.State;
         public double Length => Sim.Length;
         public double MainSag => Sim.MainSag;
+        /// <summary>For each tower top: the cell it stands on, what is under it, and how much of its strength is used. The mark is what the pillar looked like when a bridge from an older save was first seen.</summary>
+        public readonly BlockPos[] TopCell = new BlockPos[4]; public readonly Pillar[] Pillars = new Pillar[4]; public readonly double[] Used = new double[4], Asked = new double[4]; public readonly long[] FirstMark = new long[4]; public readonly int[] TooWeak = new int[4];
+        /// <summary>A bridge from before towers had to bear anything. It stays up as it is until somebody changes one of its towers.</summary>
+        public bool Trusted; public double TowersIn;
+        public IReadOnlyList<double> TowerUse => Sim.HasTowers ? Used : Array.Empty<double>();
+        public IReadOnlyList<Vec3d> TowerPulls => Sim.HasTowers ? Array.ConvertAll(Sim.TopPull, Rope.Of) : Array.Empty<Vec3d>();
+        public bool TowerHolds(int top) => Sim.HasTowers && top is >= 0 and < 4 && (Sim.TopsGone & (1 << top)) == 0;
         public int Stations => Sim.N;
         public double Tension => Sim.Tension;
         public double Strain => Sim.Strain;
@@ -109,7 +116,9 @@ namespace AtlasCore.Physics
                 Lx = lx, Ly = ly, Lz = lz,
                 Planks = PackBits(Sim.Planks),
                 IntactL = PackBits(Sim.IntactL),
-                IntactR = Sim.SingleCable ? null : PackBits(Sim.IntactR)
+                IntactR = Sim.SingleCable ? null : PackBits(Sim.IntactR),
+                TowerUse = Sim.HasTowers ? Array.ConvertAll(Used, u => (float)System.Math.Min(u, 99)) : null,
+                TowerPull = Sim.HasTowers ? Sim.TopPull.SelectMany(p => new[] { (float)p.X, (float)p.Y, (float)p.Z }).ToArray() : null
             };
             if (!Sim.SingleCable)
             {
@@ -143,6 +152,8 @@ namespace AtlasCore.Physics
             if (s.Planks != null) UnpackBits(s.Planks, Sim.Planks);
             if (s.IntactL != null) UnpackBits(s.IntactL, Sim.IntactL);
             if (!Sim.SingleCable && s.IntactR != null) UnpackBits(s.IntactR, Sim.IntactR);
+            if (s.TowerUse is { Length: 4 }) for (int k = 0; k < 4; k++) Used[k] = s.TowerUse[k];
+            if (s.TowerPull is { Length: 12 }) for (int k = 0; k < 4; k++) Sim.TopPull[k] = new V3(s.TowerPull[k * 3], s.TowerPull[k * 3 + 1], s.TowerPull[k * 3 + 2]);
             Sim.UpdateBounds();
         }
 
@@ -173,6 +184,8 @@ namespace AtlasCore.Physics
                 RightRopeId = RightRopeId == Guid.Empty ? null : RightRopeId.ToString("N"),
                 Shape = Shape(),
                 MainSags = Sim.MainSags,
+                TopsGone = Sim.TopsGone,
+                TowersBear = !Trusted,
                 Note = note
             };
         }
@@ -215,6 +228,7 @@ namespace AtlasCore.Physics
             if (Guid.TryParse(d.RightRopeId ?? "", out var rrid)) span.RightRopeId = rrid;
             if (d.Shape != null) span.ApplyShape(d.Shape);
             span.LetGo();
+            span.Trusted = !d.TowersBear; span.Sim.TopsGone = d.TopsGone & 15;
             if (towers != null) span.Sim.SetupTowers(towers, d.MainSags);
             span.Sim.RebuildMasses();
             return span;

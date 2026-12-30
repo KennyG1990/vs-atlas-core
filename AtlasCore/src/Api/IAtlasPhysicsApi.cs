@@ -168,6 +168,12 @@ namespace AtlasCore.Api
         double Length { get; }
         /// <summary>How deep the main cables of a suspension bridge hang below the line between its tower tops, in blocks: tall towers, deep cables, less pull. Nothing for other bridges.</summary>
         double MainSag { get; }
+        /// <summary>How much of its strength each tower of a suspension bridge uses, from 0 to 1, where it gives way: left and right at A, left and right at B. Empty for other bridges.</summary>
+        IReadOnlyList<double> TowerUse { get; }
+        /// <summary>What the main cable pulls each tower top with, in newtons, in the same order.</summary>
+        IReadOnlyList<Vec3d> TowerPulls { get; }
+        /// <summary>Whether that tower still holds its cable. If one of the two under a cable does not, the deck hangs on its own ropes on that side.</summary>
+        bool TowerHolds(int top);
         int Stations { get; }
         double Tension { get; }
         double Strain { get; }
@@ -679,6 +685,11 @@ namespace AtlasCore.Api
         event System.Action<ISpan, bool> SpanCableCut;
         /// <summary>Server only. A span anchor came off (0=ALeft, 1=ARight, 2=BLeft, 3=BRight).</summary>
         event System.Action<ISpan, int> SpanEndCameOff;
+        /// <summary>
+        /// A tower no longer holds its main cable: the bridge, which of the four tops, and the block of the tower that gave way, or nothing if the top was taken away. Atlas Core only lets go of the cable.
+        /// What becomes of the tower is up to the mod that built it.
+        /// </summary>
+        event System.Action<ISpan, int, BlockPos> SpanTowerGaveWay;
 
         void RegisterForceProvider(IForceProvider provider);
         void UnregisterForceProvider(string providerId);

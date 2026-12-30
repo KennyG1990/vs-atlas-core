@@ -306,6 +306,9 @@ namespace AtlasCore.Net
         [ProtoMember(13)] public byte[] Planks;
         [ProtoMember(14)] public byte[] IntactL;
         [ProtoMember(15)] public byte[] IntactR;
+        /// <summary>For each of the four tower tops: how much of its strength is used, and the pull it feels.</summary>
+        [ProtoMember(16, IsPacked = true)] public float[] TowerUse;
+        [ProtoMember(17, IsPacked = true)] public float[] TowerPull;
     }
 
     [ProtoContract]
@@ -335,6 +338,10 @@ namespace AtlasCore.Net
         [ProtoMember(22)] public string Note;
         /// <summary>How deep the two main cables hang. Bridges saved before the towers counted do not say, and get what their towers allow.</summary>
         [ProtoMember(23)] public double[] MainSags;
+        /// <summary>Tower tops that no longer hold, a bit for each.</summary>
+        [ProtoMember(24)] public int TopsGone;
+        /// <summary>Its towers have to bear what hangs on them. Bridges saved before that do not say so.</summary>
+        [ProtoMember(25)] public bool TowersBear;
     }
 
     [ProtoContract]
