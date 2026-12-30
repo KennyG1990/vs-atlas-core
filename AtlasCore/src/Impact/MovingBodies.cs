@@ -32,7 +32,7 @@ public sealed partial class KineticImpacts
         (b.Code.Domain=="game" && b.FirstCodePart() is "log" or "planks" or "rock" or "metalblock" or "stonebrick" or "cobblestone" ||
          b.Code.Domain=="horizonshulls" && b.FirstCodePart()=="planking");
     static bool Removable(SubGridBody body)=>!body.IsAnchored && body.Axle==null &&
-        !body.Tags.ContainsKey("atlasClaimOwners") &&
+        !AtlasCore.Runtime.Rights.Whole(body) &&
         (body.BlockCount>1 || body.Tags.ContainsKey(OwnerTag) && body.Tags.ContainsKey("atlasLoose"));
 
     // Shape changes must happen outside the solver iteration. Recheck the

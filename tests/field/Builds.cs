@@ -56,6 +56,10 @@ public sealed partial class FieldChecks
         {
             string all="stranger owner mate harbour",use=Who(EnumBlockAccessFlags.Use),hack=Who(EnumBlockAccessFlags.BuildOrBreak);
             Log($"without an owner: use {use}, break {hack}");Check(use==all && hack==all,"a body that says nothing of its owners stays open");
+            // A crew is a group. Who is in it needs no name on the ship, and a ship may name groups alone.
+            ship.SetTag("atlasClaimGroups","7, 9");string crew=string.Join(" ",new[]{"stranger","crew","left","harbour"}.Where(w=>May(w,EnumBlockAccessFlags.Use)));Log($"with a group: use {crew}");Check(crew=="crew harbour","who is in the group of a ship gets at what is aboard, who has left it does not");
+            bool Whole()=>(bool)typeof(AtlasCore.AtlasPhysicsModSystem).Assembly.GetType("AtlasCore.Runtime.Rights").GetMethod("Whole",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic).Invoke(null,new object[]{ship});
+            bool named=Whole();ship.SetTag("atlasWhole","0");bool rams=Whole();ship.SetTag("atlasClaimGroups",null);ship.SetTag("atlasWhole",null);Check(named && !rams && !Whole(),"a ship may say whose she is and break all the same");
             ship.SetTag("atlasClaimOwners","owner, mate");use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
             Log($"with owners: use {use}, break {hack}");Check(use=="owner mate harbour" && hack=="owner mate harbour","a claim keeps strangers from what is aboard, and nobody else");
             // Where a claim lets everybody pass, a cabin door opens, whichever half of it one clicks on, and nothing else does.
@@ -78,7 +82,7 @@ public sealed partial class FieldChecks
         {
             void Set(System.Type on,object it,string field,object to)=>on.GetField(field,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).SetValue(it,to);
             var data=new Vintagestory.Server.ServerWorldPlayerData{GameMode=EnumGameMode.Survival};Set(typeof(Vintagestory.Server.ServerWorldPlayerData),data,"Entityplayer",new EntityPlayer());Set(typeof(Vintagestory.Server.ServerWorldPlayerData),data,"connected",true);
-            var p=(Person)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Person));p.uid=who;p.serverdata=new Vintagestory.Server.ServerPlayerData();Set(typeof(Vintagestory.Server.ServerPlayer),p,"worlddata",data);return p;
+            var p=(Person)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Person));p.uid=who;p.serverdata=new Vintagestory.Server.ServerPlayerData();if(who is "crew" or "left")(p.serverdata.PlayerGroupMemberShips??=new())[9]=new PlayerGroupMembership{GroupUid=9,GroupName="Crew",Level=who=="crew"?EnumPlayerGroupMemberShip.Member:EnumPlayerGroupMemberShip.None};Set(typeof(Vintagestory.Server.ServerPlayer),p,"worlddata",data);return p;
         }
         public override string PlayerUID=>uid;
         public override IPlayerRole Role {get=>new Vintagestory.Common.PlayerRole();set{}}

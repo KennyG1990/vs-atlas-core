@@ -1741,21 +1741,17 @@ namespace AtlasCore
             double mx = com.X - .5, my = com.Y - .5, mz = com.Z - .5; Vec3d m = new(way[0].X * mx + way[1].X * my + way[2].X * mz, way[0].Y * mx + way[1].Y * my + way[2].Y * mz, way[0].Z * mx + way[1].Z * my + way[2].Z * mz);
             int ox = (int)System.Math.Floor(body.Position.X - m.X), oy = (int)System.Math.Floor(body.Position.Y - m.Y + .001), oz = (int)System.Math.Floor(body.Position.Z - m.Z);
             BlockPos To(VoxelCell c, int dx, int dy, int dz) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + dx, oy + t.Y + dy, oz + t.Z + dz, 0); }
-            HashSet<string> allowedOwners = null;
-            if (body.Tags.TryGetValue(Rights.Owners, out var rawOwners) && !string.IsNullOrWhiteSpace(rawOwners))
-            {
-                allowedOwners = new HashSet<string>(System.StringComparer.Ordinal);
-                foreach (var uid in rawOwners.Split(',')) if (!string.IsNullOrWhiteSpace(uid)) allowedOwners.Add(uid.Trim());
-            }
+            var allowedOwners = new HashSet<string>(Rights.Named(body, Rights.Owners), System.StringComparer.Ordinal); var allowedGroups = new HashSet<int>(Rights.GroupsOf(body));
             bool ClaimAllowed(BlockPos p)
             {
                 var claims = sapi.World.Claims?.Get(p);
                 if (claims == null || claims.Length == 0) return true;
-                if (allowedOwners == null || allowedOwners.Count == 0) return false;
+                if (allowedOwners.Count == 0 && allowedGroups.Count == 0) return false;
                 for (int i = 0; i < claims.Length; i++)
                 {
                     var cl = claims[i];
-                    bool ok = !string.IsNullOrEmpty(cl.OwnedByPlayerUid) && allowedOwners.Contains(cl.OwnedByPlayerUid);
+                    bool ok = !string.IsNullOrEmpty(cl.OwnedByPlayerUid) && allowedOwners.Contains(cl.OwnedByPlayerUid) || cl.OwnedByPlayerGroupUid > 0 && allowedGroups.Contains((int)cl.OwnedByPlayerGroupUid);
+                    if (!ok && cl.PermittedPlayerGroupIds != null) foreach (int g in allowedGroups) if (cl.PermittedPlayerGroupIds.TryGetValue(g, out var may) && may.HasFlag(EnumBlockAccessFlags.BuildOrBreak)) { ok = true; break; }
                     if (!ok && cl.PermittedPlayerUids != null)
                     {
                         foreach (var uid in allowedOwners)
