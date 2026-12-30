@@ -166,6 +166,8 @@ namespace AtlasCore.Api
         Guid LeftRopeId { get; }
         Guid RightRopeId { get; }
         double Length { get; }
+        /// <summary>How deep the main cables of a suspension bridge hang below the line between its tower tops, in blocks: tall towers, deep cables, less pull. Nothing for other bridges.</summary>
+        double MainSag { get; }
         int Stations { get; }
         double Tension { get; }
         double Strain { get; }

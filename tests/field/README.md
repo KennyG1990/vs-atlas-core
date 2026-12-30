@@ -4,6 +4,7 @@ Run `python tests/field/build.py` with .NET 10. The standalone trebuchet compile
 
 - `python tests/field/host.py full` creates an isolated loopback server, tests the mechanism, terrain, prediction and snow, then reopens the same disposable world.
 - `python tests/field/host.py impacts` checks [server kinetic impacts](../../docs/impacts.md), including weak and glancing blows, claims, detachment, a moving block, occlusion and a live creature.
+- `python tests/field/host.py ashore` checks that nobody who steps off a low deck goes through the ground.
 - `python tests/field/host.py solo` checks that the Creative mod loads alone.
 - `python tests/field/host.py snow` measures a larger slide on a 16 by 12 block slope.
 - `python tests/field/host.py off` checks that the server can disable avalanche physics.

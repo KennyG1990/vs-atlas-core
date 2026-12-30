@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AtlasCore.Api;
 using AtlasCore.Physics;
 using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
@@ -11,7 +12,8 @@ namespace AtlasCore.Runtime
 {
     /// <summary>
     /// Whoever is struck by something heavy and fast gets hurt: under a load that comes down, a drawbridge whose chain is cut, the bow of a ship. Only the speed counts at which the thing itself comes
-    /// at them, and how heavy it is next to them. Let down slowly on a brake it hurts nobody, and nobody is hurt by what they stand on.
+    /// at them, and how heavy it is next to them. Let down slowly on a brake it hurts nobody, and nobody is hurt by what they stand on, or by what rides along beside them. Nor is a team by the sled or the
+    /// cart that it pulls: when an animal misses a step, that runs up on it.
     /// </summary>
     static class Blows
     {
@@ -19,6 +21,8 @@ namespace AtlasCore.Runtime
         internal const double Harmless = 3;
         /// <summary>Health lost for every block a second above it. A stone from two blocks up takes about half of what a healthy person has, one from four blocks kills.</summary>
         internal const double Hurts = 2.5;
+        /// <summary>The mark that a mod puts on an animal in harness, among its watched attributes.</summary>
+        internal const string Harnessed = "atlasHarnessed";
         static readonly Dictionary<long, double> struck = new();
         static readonly Dictionary<long, (Guid On, double At)> rode = new();
 
@@ -36,18 +40,33 @@ namespace AtlasCore.Runtime
                 float near = (float)reach + 2;
                 api.World.GetEntitiesAround(body.Position, near, near, e =>
                 {
-                    if (e is EntityAgent { Alive: true } && !struck.ContainsKey(e.EntityId) && !(rode.TryGetValue(e.EntityId, out var r) && r.On == body.Id)) Meet(api, body, e, now, dt);
+                    if (e is EntityAgent { Alive: true } && !struck.ContainsKey(e.EntityId) && !(rode.TryGetValue(e.EntityId, out var r) && r.On == body.Id)) Meet(reg, api, body, e, now, dt);
                     return false;
                 });
             }
         }
 
-        static void Meet(ICoreServerAPI api, SubGridBody body, Entity e, double now, double dt)
+        /// <summary>In harness, and on a rope to this body.</summary>
+        static bool Pulls(SideRegistry reg, Entity e, SubGridBody body)
+        {
+            if (e.WatchedAttributes?.GetBool(Harnessed) != true) return false;
+            foreach (var r in reg.Ropes.Values) if (Ties(r.A, r.B) || Ties(r.B, r.A)) return true;
+            return false;
+            bool Ties(RopeEnd animal, RopeEnd load) => animal.Tie == RopeTie.Entity && animal.EntityId == e.EntityId && load.Tie == RopeTie.Body && load.BodyId == body.Id;
+        }
+
+        static void Meet(SideRegistry reg, ICoreServerAPI api, SubGridBody body, Entity e, double now, double dt)
         {
             var box = e.CollisionBox; if (box == null) return; double h = box.Y2 - box.Y1; var p = new Vec3d(e.Pos.X, e.Pos.Y + h / 2, e.Pos.Z);
+            // The server moves animals along with their deck once a tick, after all the steps. Until then they are where the deck was, and their own motion says nothing of the ride. Where a player stands on a
+            // deck their own game says. Their place in the world is older than that: it is where that game drew them, a tenth of a second behind, and a fast ship is a block further by then.
+            SubGridBody deck = null; bool said = false;
+            if (BerthPatches.ServerAboard?.Invoke(e.EntityId) is { } told) { if (reg.Bodies.TryGetValue(told.Body, out var under) && under.BlockCount > 0) { (deck, said) = (under, true); p = deck.LocalToWorld(told.Local); p.Y += h / 2; } }
+            else if (e is not EntityPlayer && rode.TryGetValue(e.EntityId, out var ride) && ride.At == now && reg.Bodies.TryGetValue(ride.On, out var on) && on.BlockCount > 0) { deck = on; p = deck.LocalToWorld(deck.PrevWorldToLocal(p)); }
             var comes = body.VelocityAt(p); if (comes.Length() < Harmless) return;
             // Somebody who runs along with it is not run over. The game counts in blocks per sixtieth of a second, and lets whoever stands on the ground fall a little, which is none.
-            var own = e.Pos.Motion.Clone().Mul(60); if (own.Length() > 20) own = new Vec3d(); if (e.OnGround) own.Y = System.Math.Max(0, own.Y); var meets = comes - own;
+            // What it says of a player is their way over the ground, with the ship in it and in jumps when their game is slow. On a deck only the speed of the deck counts, so nobody is hurt by running into cargo there.
+            var own = said ? new Vec3d() : e.Pos.Motion.Clone().Mul(60); if (own.Length() > 20) own = new Vec3d(); if (e.OnGround) own.Y = System.Math.Max(0, own.Y); if (deck != null) own += deck.VelocityAt(p); var meets = comes - own;
             double wide = (box.X2 - box.X1) / 2, reach = body.BoundingRadius + h / 2 + wide + meets.Length() * dt; if (p.SquareDistanceTo(body.Position) > reach * reach) return;
             var turn = body.RotationQuat; var c = body.WorldToLocal(p); var way = turn.UnrotateVector(meets) * -dt;                 // how they move past it in one tick, seen from it
             Vec3d x = turn.UnrotateVector(new Vec3d(1, 0, 0)), y = turn.UnrotateVector(new Vec3d(0, 1, 0)), z = turn.UnrotateVector(new Vec3d(0, 0, 1));
@@ -66,7 +85,7 @@ namespace AtlasCore.Runtime
                 first = enter; double s = -System.Math.Sign(go[axis]); face = axis == 0 ? new Vec3d(s, 0, 0) : axis == 1 ? new Vec3d(0, s, 0) : new Vec3d(0, 0, s);
             });
             if (face == null) return;
-            var n = turn.RotateVector(face); double yet = System.Math.Max(0, -n.Y) * 9.81 * System.Math.Clamp(first, 0, 1) * dt, speed = System.Math.Min(comes.Dot(n), meets.Dot(n)) + yet, weight = e is EntityPlayer ? 80 : System.Math.Max(5, e.Properties.Weight), harm = Damage(speed, body.Mass, weight); if (harm < .25) return;
+            var n = turn.RotateVector(face); double yet = System.Math.Max(0, -n.Y) * 9.81 * System.Math.Clamp(first, 0, 1) * dt, speed = System.Math.Min(comes.Dot(n), meets.Dot(n)) + yet, weight = e is EntityPlayer ? 80 : System.Math.Max(5, e.Properties.Weight), harm = Damage(speed, body.Mass, weight); if (harm < .25 || Pulls(reg, e, body)) return;
             if (!Impact.KineticImpacts.CanCrush(api, body, e, out var owner)) return;
             struck[e.EntityId] = now; e.ReceiveDamage(new DamageSource { Source = owner == null ? EnumDamageSource.Block : EnumDamageSource.Player, SourceEntity = owner?.Entity, Type = EnumDamageType.Crushing, SourcePos = p - n }, (float)harm);
 

@@ -52,6 +52,11 @@ namespace AtlasCore.Physics
         internal byte RollAxis;
         /// <summary>Hydrostatic crush depth limit for this block (metres of water below surface).</summary>
         internal double CrushDepth = double.PositiveInfinity;
+        /// <summary>A block that hangs on its neighbour and takes up only part of its place (<c>atlasHangs</c>): the box that it fills. Its weight and its underside are there. Nothing for any other.</summary>
+        internal Cuboidd Hung;
+        internal double WeightX => X + (Hung == null ? .5 : (Hung.X1 + Hung.X2) / 2);
+        internal double WeightY => Y + (Hung == null ? .5 : (Hung.Y1 + Hung.Y2) / 2);
+        internal double WeightZ => Z + (Hung == null ? .5 : (Hung.Z1 + Hung.Z2) / 2);
         /// <summary>What an entity bumps into.</summary>
         public Cuboidf[] Boxes { get; set; } = System.Array.Empty<Cuboidf>();
 
@@ -60,7 +65,7 @@ namespace AtlasCore.Physics
             X = x, Y = y, Z = z, BlockCode = BlockCode, ResolvedBlockId = ResolvedBlockId,
             BlockEntityNbt = nbt, CellMassKg = CellMassKg, Weighed = Weighed, CargoKg = CargoKg, Tight = Tight, Cloth = Cloth,
             Fill = Fill, Wet = Wet, Carved = Carved, Leafy = Leafy, Hull = Hull,
-            Grip = Grip, RollAxis = RollAxis, CrushDepth = CrushDepth, Boxes = Boxes
+            Grip = Grip, RollAxis = RollAxis, CrushDepth = CrushDepth, Hung = Hung, Boxes = Boxes
         };
     }
 
@@ -255,7 +260,7 @@ namespace AtlasCore.Physics
         HullMap.Cell[] ShapeLocked()
         {
             var all = new HullMap.Cell[voxels.Count]; int k = 0;
-            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy, c.Hull, c.RollAxis, c.CrushDepth);
+            foreach (var c in voxels.Values) all[k++] = new HullMap.Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, ownWind.Contains((c.X, c.Y, c.Z)), c.Leafy, c.Hull, c.RollAxis, c.CrushDepth, c.Hung);
             return all;
         }
         HashSet<(int X, int Y, int Z)> ownWind = new();
@@ -448,6 +453,12 @@ namespace AtlasCore.Physics
             cell.Hull = HullShape.ProfileOf(b);
             cell.Grip = at?["atlasGrip"].AsDouble(0) ?? 0;
             cell.CrushDepth = Matter.CrushDepth(b);
+            cell.Hung = null;
+            if (at?["atlasHangs"].AsBool(false) == true) foreach (var x in cell.Boxes)
+            {
+                if (x == null) continue; var h = cell.Hung ??= new Cuboidd(x.X1, x.Y1, x.Z1, x.X2, x.Y2, x.Z2);
+                h.Set(System.Math.Min(h.X1, x.X1), System.Math.Min(h.Y1, x.Y1), System.Math.Min(h.Z1, x.Z1), System.Math.Max(h.X2, x.X2), System.Math.Max(h.Y2, x.Y2), System.Math.Max(h.Z2, x.Z2));
+            }
             cell.RollAxis = 0;
             string runner = at?["atlasRunner"].AsString(null);
             bool hasRunner = !string.IsNullOrEmpty(runner) && !string.Equals(runner, "false", StringComparison.OrdinalIgnoreCase);
@@ -764,9 +775,9 @@ namespace AtlasCore.Physics
                 double m = c.CellMassKg;
                 if (c.Grip > maxGrip) maxGrip = c.Grip;
                 totalM += m;
-                sx += (c.X + 0.5) * m;
-                sy += (c.Y + 0.5) * m;
-                sz += (c.Z + 0.5) * m;
+                sx += c.WeightX * m;
+                sy += c.WeightY * m;
+                sz += c.WeightZ * m;
                 if (c.X < minX) minX = c.X;
                 if (c.Y < minY) minY = c.Y;
                 if (c.Z < minZ) minZ = c.Z;
@@ -791,9 +802,9 @@ namespace AtlasCore.Physics
             double maxR = 1.0;
             foreach (var c in voxels.Values)
             {
-                double dx = (c.X + 0.5) - com.X;
-                double dy = (c.Y + 0.5) - com.Y;
-                double dz = (c.Z + 0.5) - com.Z;
+                double dx = c.WeightX - com.X;
+                double dy = c.WeightY - com.Y;
+                double dz = c.WeightZ - com.Z;
                 double m = c.CellMassKg;
                 ix += m * (dy * dy + dz * dz + 1.0 / 6.0);
                 iy += m * (dx * dx + dz * dz + 1.0 / 6.0);

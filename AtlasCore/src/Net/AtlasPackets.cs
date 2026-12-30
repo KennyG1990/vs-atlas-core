@@ -333,6 +333,8 @@ namespace AtlasCore.Net
         [ProtoMember(20)] public string RightRopeId;
         [ProtoMember(21)] public AtlasSpanShapeDto Shape;
         [ProtoMember(22)] public string Note;
+        /// <summary>How deep the two main cables hang. Bridges saved before the towers counted do not say, and get what their towers allow.</summary>
+        [ProtoMember(23)] public double[] MainSags;
     }
 
     [ProtoContract]
