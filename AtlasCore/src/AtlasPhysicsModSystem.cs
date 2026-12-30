@@ -1331,7 +1331,9 @@ namespace AtlasCore
         /// <summary>Their game has loaded, and the ship has gone on meanwhile. They stand where they stood, and their own game is told: from now on it says itself where they are.</summary>
         void Returns(IServerPlayer who)
         {
-            if (AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg || reg.Away.Returns(who?.PlayerUID ?? "") is not { } s || who.Entity is not { Alive: true } e || !reg.Bodies.TryGetValue(s.Body, out var body)) return;
+            if (AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
+            if (reg.Away.Swims(who?.PlayerUID)) who.SendMessage(Vintagestory.API.Config.GlobalConstants.GeneralChatGroup, Vintagestory.API.Config.Lang.GetL(who.LanguageCode, "atlasphysics:away-sunk"), EnumChatType.Notification);
+            if (reg.Away.Returns(who?.PlayerUID ?? "") is not { } s || who.Entity is not { Alive: true } e || !reg.Bodies.TryGetValue(s.Body, out var body)) return;
             var w = body.LocalToWorld(s.At); e.Pos.SetPos(w.X, w.Y, w.Z); e.PositionBeforeFalling.Set(w.X, w.Y, w.Z);
             players[e.EntityId] = (s.Body, s.At, sapi.World.ElapsedMilliseconds);
             serverNet?.SendPacket(new AtlasAboardPacket { BodyId = s.Body.ToString("N"), X = (float)s.At.X, Y = (float)s.At.Y, Z = (float)s.At.Z }, who);
