@@ -67,6 +67,8 @@ namespace AtlasCore.Runtime
                     harmony.Patch(isColliding, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterIsColliding)));
                 var tests = AccessTools.Method(typeof(Vintagestory.GameContent.EntityBehaviorControlledPhysics), "ApplyTests");
                 if (tests != null) harmony.Patch(tests, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterPhysics)));
+                foreach (var walks in new[] { typeof(Vintagestory.GameContent.EntityBehaviorControlledPhysics), typeof(Vintagestory.GameContent.EntityBehaviorPlayerPhysics) })
+                    if (AccessTools.DeclaredMethod(walks, "HandleSteppingOnBlocks") is { } step) harmony.Patch(step, prefix: new HarmonyMethod(typeof(CollisionPatches), nameof(BeforeStep)), finalizer: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterStep)));
                 var breathe = AccessTools.Method(typeof(Vintagestory.GameContent.EntityBehaviorBreathe), "Check");
                 if (breathe != null) harmony.Patch(breathe, postfix: new HarmonyMethod(typeof(CollisionPatches), nameof(AfterBreatheCheck)));
                 BerthPatches.Install(harmony);
@@ -106,6 +108,10 @@ namespace AtlasCore.Runtime
         }
 
         [ThreadStatic] static bool level;
+        /// <summary>The game is looking whether somebody can step up here.</summary>
+        [ThreadStatic] static bool stepping;
+        static void BeforeStep() => stepping = true;
+        static void AfterStep() => stepping = false;
 
         static void AfterApplyTerrainCollision(CollisionTester __instance, Entity entity, EntityPos entityPos, float dtFactor, ref Vec3d newPosition, float stepHeight, float yExtra)
         {
@@ -134,7 +140,7 @@ namespace AtlasCore.Runtime
                 // From a finger's breadth higher, because an edge of up to a hundredth is a wall as well, and too low for the game to step up.
                 var on = new Vec3d(); double sinking = entityPos.Motion.Y, feet = entityPos.Y; bool stands = entity.CollidedVertically; level = true; entityPos.Motion.Y = 0; entityPos.Y = feet + Lip;
                 try { __instance.ApplyTerrainCollision(entity, entityPos, dtFactor, ref on, stepHeight, yExtra); } finally { level = false; entityPos.Motion.Y = sinking; entityPos.Y = feet; }
-                if (System.Math.Abs(on.X - newPosition.X) + System.Math.Abs(on.Z - newPosition.Z) > 1e-6) { newPosition.Set(on.X, startW.Y, on.Z); endW = newPosition.Clone(); } else (entity.CollidedHorizontally, entity.CollidedVertically) = (true, stands);
+                if (System.Math.Abs(on.X - newPosition.X) + System.Math.Abs(on.Z - newPosition.Z) > 1e-6) { newPosition.Set(on.X, System.Math.Max(startW.Y, Shore(entity.World.BlockAccessor, on.X + footX, startW.Y, on.Z + footZ, footW, footD)), on.Z); endW = newPosition.Clone(); } else (entity.CollidedHorizontally, entity.CollidedVertically) = (true, stands);
             }
 
             SubGridBody bestBody = null;
@@ -245,13 +251,13 @@ namespace AtlasCore.Runtime
 
             // Walkable cable-and-slat spans (rope bridges, Tibetan V-bridges, suspension bridges)
             if (!reg.Spans.IsEmpty)
-                ApplySpanCollision(reg, entity, entityPos, dtFactor, ref newPosition, stepHeight, hw, hd, bestBody != null ? newPosition.Y : land);
+                ApplySpanCollision(reg, entity, entityPos, dtFactor, ref newPosition, stepHeight, hw, hd, bestBody != null ? newPosition.Y : land, footX, footZ, footW, footD);
         }
 
         /// <summary>The game lifts whoever climbs a step by a little at a time, and after each lift it asks once more, with a step height of 1. Taken back down onto the deck in between, they would never get up.</summary>
         static bool Climbs(Entity e, float stepHeight) => e is EntityAgent { Controls: { } c } && (c.IsStepping || stepHeight >= 1 && c.TriesToMove);
 
-        static void ApplySpanCollision(SideRegistry reg, Entity entity, EntityPos entityPos, float dtFactor, ref Vec3d newPosition, float stepHeight, double hw, double hd, double floorAlready)
+        static void ApplySpanCollision(SideRegistry reg, Entity entity, EntityPos entityPos, float dtFactor, ref Vec3d newPosition, float stepHeight, double hw, double hd, double floorAlready, double footX, double footZ, double footW, double footD)
         {
             if (entityPos.Motion.Y > 0.14) return;
             double entHalf = System.Math.Max(hw, hd);
@@ -283,7 +289,7 @@ namespace AtlasCore.Runtime
 
             // There is land higher than the deck under their feet, or a finger's breadth above them: the bank at its end. It holds them, and on the deck they would stand inside it.
             double feet = newPosition.Y;
-            if (bestSpan != null && Highest(entity.World.BlockAccessor, newPosition.X, bestY, System.Math.Max(feet, bestY) + .06, newPosition.Z, hw, hd) is var bank && bank > bestY)
+            if (bestSpan != null && Highest(entity.World.BlockAccessor, newPosition.X + footX, bestY, System.Math.Max(feet, bestY) + .06, newPosition.Z + footZ, footW, footD) is var bank && bank > bestY)
             {
                 bestSpan = null;
                 if (bank > feet && entityPos.Motion.Y <= 0) { newPosition.Y = floorAlready = bank; entityPos.Motion.Y = 0; entity.OnGround = true; entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } }; }
@@ -478,8 +484,8 @@ namespace AtlasCore.Runtime
                 {
                     if (span.Sim.QueryFoot(centerW.X, feetY, centerW.Z, halfW, out _, out _, out _, out var surf, out _, out _, out _))
                     {
-                        // Whether there is room to step up is asked without touching. A deck that lies a step higher at most is no wall then, they are lifted onto it.
-                        if (feetY < surf.Y - (alsoCheckTouch ? 0.01 : 0.65) && headY > surf.Y - Ribbon.SlatThick * 2) { __result = true; return; }
+                        // Is there room to step up? A deck that lies a step higher at most is no wall then, they are lifted onto it.
+                        if (feetY < surf.Y - (stepping ? 0.65 : 0.01) && headY > surf.Y - Ribbon.SlatThick * 2) { __result = true; return; }
                     }
                 }
             }

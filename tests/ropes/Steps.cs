@@ -44,7 +44,7 @@ static class StepsBench
 
     public static int All()
     {
-        bad = 0; var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); var game = new Harmony("steps"); game.Patch(AccessTools.Method(typeof(CollisionTester), "ApplyTerrainCollision"), postfix: new HarmonyMethod(typeof(CollisionPatches).GetMethod("AfterApplyTerrainCollision", all))); game.Patch(AccessTools.Method(typeof(CollisionTester), "IsColliding", new[] { typeof(IBlockAccessor), typeof(Cuboidf), typeof(Vec3d), typeof(bool) }), postfix: new HarmonyMethod(typeof(CollisionPatches).GetMethod("AfterIsColliding", all)));
+        bad = 0; var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); var game = new Harmony("steps"); game.Patch(AccessTools.Method(typeof(CollisionTester), "ApplyTerrainCollision"), postfix: new HarmonyMethod(typeof(CollisionPatches).GetMethod("AfterApplyTerrainCollision", all))); game.Patch(AccessTools.Method(typeof(CollisionTester), "IsColliding", new[] { typeof(IBlockAccessor), typeof(Cuboidf), typeof(Vec3d), typeof(bool) }), postfix: new HarmonyMethod(typeof(CollisionPatches).GetMethod("AfterIsColliding", all))); foreach (var walks in new[] { typeof(EntityBehaviorControlledPhysics), typeof(EntityBehaviorPlayerPhysics) }) game.Patch(AccessTools.DeclaredMethod(walks, "HandleSteppingOnBlocks"), prefix: new HarmonyMethod(typeof(CollisionPatches).GetMethod("BeforeStep", all)), finalizer: new HarmonyMethod(typeof(CollisionPatches).GetMethod("AfterStep", all)));
         DeckBench.Scene s = null; double Deck(double x) => s.Bridge.Sim.QueryFoot(x, 10, 10, .3, out _, out _, out _, out var top, out _, out _, out _) ? top.Y : double.NaN;
         void Bridge(double slack = 1.02, double behind = .2, bool rails = false) { s = new DeckBench.Scene(300, 98100, .02, 2, 10, slack: slack, behind: behind, rails: rails); reg.Bodies.Clear(); reg.EntityCarriers.Clear(); reg.Spans.Clear(); reg.SpanCarriers.Clear(); reg.Spans[s.Bridge.Id] = s.Bridge; }
         // From a deck up the bank behind it. The bank is as much higher as the deck is low where somebody stands who touches the bank.
@@ -82,6 +82,17 @@ static class StepsBench
             // Standing on a deck that goes down and up under them, nobody is left in the air or under it.
             Bridge(); Land(30, x => false); var w = new Walker(false, 16, Deck(16), 0, 1); w.Stop(); double most = 0; for (int k = 0; k < 600; k++) { if (k % 3 == 0) { if (k % 120 < 60) s.Bridge.Sim.AddRiderLoad(.5, 0, 300); s.Bridge.Sim.Step(.025, default); } w.Tick(); most = Math.Max(most, Math.Abs(w.At.Y - Deck(w.At.X))); }
             Check("whoever stands on a deck that sways stays on it", most < .15, $"at most {most:0.00} off");
+        }
+        {
+            // They come down close to the rim, a hair above or below its top, while they still belong to the bridge. Nobody ends up in the bank or falls through it.
+            string told = ""; bool ok = true; foreach (double falls in new[] { 0, -.004, -.02 }) for (int n = -5; n <= 10; n++)
+            {
+                Bridge(); double bank = Deck(23.7) + .2; Land(bank, x => x < 8 || x >= 24); var w = new Walker(false, 23.5, Deck(23.5), 0, 1); w.Tick(); w = new Walker(false, 23.69, bank + n * .002, .03, 1); w.Who.OnGround = w.Who.CollidedVertically = false; w.At.Motion.Y = falls; double low = 9; for (int k = 0; k < 90; k++) { w.Tick(); if (w.At.X > 23.71) low = Math.Min(low, w.At.Y - bank); }
+                bool fine = w.At.X > 24.2 && Math.Abs(w.At.Y - bank) < .02 && low > -.0005; ok &= fine; if (!fine) told += FormattableString.Invariant($" {n * .002:0.000} above, falling {falls}: at {w.At.X:0.00}, {w.At.Y - bank:0.000} to the bank, lowest {low:0.000};");
+            }
+            Check("whoever comes down at the rim of the bank is on it, not in it", ok, $"{told}");
+            // For everybody but the step a deck is a wall from a hundredth on: for a climber on a rope below it, for whoever wants to stand up under it.
+            Bridge(); var ground = new CollisionTester(); var body = new Cuboidf(-.3f, 0, -.3f, .3f, 1.85f, .3f); var stands = new Cuboidf(-.3f, 1, -.3f, .3f, 1.85f, .3f); bool Hits(double below, bool up = false) => ground.IsColliding(HungBench.Yard.Blocks, up ? stands : body, new Vec3d(16, Deck(16) - below, 10), false); bool Seen() { AtlasGridRegistry.ServerBlockAccessor = HungBench.Yard.Blocks; return Hits(.3) && Hits(.6) && Hits(1.4, true) && !Hits(0) && !Hits(-.1); } Check("a deck stays a wall for a climber below it", Seen(), $"0.3 below {Hits(.3)}, 0.6 {Hits(.6)}, standing up 1.4 below {Hits(1.4, true)}, on it {Hits(0)}");
         }
         {
             // Up the bank at a slant: the handrail holds on the way up too, or they step past the end of a narrow bank.
