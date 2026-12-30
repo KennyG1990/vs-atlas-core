@@ -66,8 +66,16 @@ namespace AtlasCore.Client
             if (!tracks.TryGetValue(r.Id, out var t)) tracks[r.Id] = t = new Track();
             // Tied differently or longer now, but still the same rope on screen: it carries on from where it is drawn.
             if (Reg.Ropes.TryGetValue(r.Id, out var old)) { r.Line.P = old.Line.P.Length == r.Line.P.Length ? old.Line.P : Rope.Along(old.Line.P, wantN); if (Held == old) Held = r; }
+            else if (at > 0) Follow(r, d.Shape);
             Reg.Ropes[r.Id] = r;
             Add(t, at, Rope.Points(d.Shape), d.Shape);
+        }
+
+        /// <summary>A new rope with this player on it, who holds another one: that one was cut above their hands, and they go down with the piece they hold.</summary>
+        void Follow(Rope r, AtlasRopeShapeDto d)
+        {
+            if (Held == null || d?.Climbers == null || capi.World.Player?.Entity is not { } me || d.Climbers.Find(c => c.EntityId == me.EntityId) is not { } on) return;
+            (Held, along, tellIn) = (r, on.Along, 0); RopeHands.Client[me.EntityId] = r.Id;
         }
 
         static void Add(Track t, double at, V3[] p, AtlasRopeShapeDto d)
@@ -198,7 +206,7 @@ namespace AtlasCore.Client
                     var was = on?.Find(o => o.EntityId == c.EntityId) ?? c;
                     var p = r.Line.PointAt(was.Along + (c.Along - was.Along) * s);
                     e.Pos.SetPos(p.X + was.X + (c.X - was.X) * s, p.Y - Grip, p.Z + was.Z + (c.Z - was.Z) * s);
-                    RopeHands.Client[c.EntityId] = 1;
+                    RopeHands.Client[c.EntityId] = id;
                 }
             }
             foreach (var e in RopeHands.Client.Keys) if (e != me && !now.Contains(e)) RopeHands.Client.TryRemove(e, out _);
@@ -270,7 +278,7 @@ namespace AtlasCore.Client
                     (lastAt, swing) = (r.Line.PointAt(s), default);
                     pulled = Rope.Of(me.Pos.XYZ) - (lastAt - new V3(0, Grip, 0) + d);
                     if (pulled.Length > 6) continue;
-                    RopeHands.Client[me.EntityId] = 1; Reg.EntityCarriers.TryRemove(me.EntityId, out _);
+                    RopeHands.Client[me.EntityId] = id; Reg.EntityCarriers.TryRemove(me.EntityId, out _);
                     (tellIn, jumpWas) = (0, true);
                     return true;
                 }

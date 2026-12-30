@@ -2007,6 +2007,7 @@ namespace AtlasCore
         public event System.Action<ISpan, int> SpanEndCameOff;
         public event System.Action<ISpan, int, BlockPos> SpanTowerGaveWay;
         public bool IsOnRope(long entityId) => RopeHands.Has(coreApi?.Side ?? EnumAppSide.Server, entityId);
+        public IRope RopeOf(long entityId) => RopeHands.On(coreApi?.Side ?? EnumAppSide.Server, entityId) is { } id ? GetRope(id) : null;
         public bool GrabRope(Guid id, double along) => ropeView?.Grab(id, along, RopeTraverse.Climb) == true;
         public bool GrabRope(Guid id, double along, RopeTraverse mode) => ropeView?.Grab(id, along, mode) == true;
         public void LetGoOfRope() => ropeView?.LetGo(false);

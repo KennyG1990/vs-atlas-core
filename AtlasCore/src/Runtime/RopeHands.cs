@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using HarmonyLib;
 using Vintagestory.API.Common;
@@ -9,8 +10,10 @@ namespace AtlasCore.Runtime
     /// <summary>Who hangs on a rope. Their feet are nobody's business but the rope's: the game's own walking and falling waits until they let go.</summary>
     internal static class RopeHands
     {
-        public static readonly ConcurrentDictionary<long, byte> Server = new(), Client = new();
+        /// <summary>Who hangs on a rope, and on which one.</summary>
+        public static readonly ConcurrentDictionary<long, Guid> Server = new(), Client = new();
         public static bool Has(EnumAppSide side, long entity) => (side == EnumAppSide.Server ? Server : Client).ContainsKey(entity);
+        public static Guid? On(EnumAppSide side, long entity) => (side == EnumAppSide.Server ? Server : Client).TryGetValue(entity, out var rope) ? rope : null;
 
         public static void Install(Harmony harmony)
         {

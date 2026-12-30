@@ -1,0 +1,93 @@
+// Water in a hull and loads that change aboard: they have to be set going too (no game required): run with -- load
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using AtlasCore.Api;
+using AtlasCore.Physics;
+using Vintagestory.API.Common;
+using Vintagestory.API.Datastructures;
+using Vintagestory.API.MathTools;
+
+static class LoadBench
+{
+    static int bad;
+    static void Check(string what, bool good, FormattableString how) { if (!good) bad++; Console.WriteLine($"{(good ? "PASS" : "FAIL")} {what}: {FormattableString.Invariant(how)}"); }
+    // By name, so that this also compiles without it and fails.
+    static readonly MethodInfo carry = typeof(ISubGridBody).GetMethod("Carry");
+    static bool Carry(SubGridBody b, int x, int y, int z, double kg) => carry != null && (bool)carry.Invoke(b, new object[] { x, y, z, kg });
+
+    static readonly System.Func<ISubGridBody, int, int, int, double, bool> quick = carry?.CreateDelegate<System.Func<ISubGridBody, int, int, int, double, bool>>();
+    static bool Quick(ISubGridBody b, int x, int y, int z, double kg) => quick(b, x, y, z, kg);
+
+    static IWorldAccessor World()
+    {
+        HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear(); HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>();
+        HungBench.Make(2, "planks", 0, EnumBlockMaterial.Wood, false); HungBench.Make(4, "stone", 0, EnumBlockMaterial.Stone, false); var cloth = HungBench.Make(5, "cloth", 0, EnumBlockMaterial.Cloth, false); cloth.Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasCloth\":true,\"atlasMassKg\":2}"));
+        return DispatchProxy.Create<IWorldAccessor, HungBench.Yard>();
+    }
+    /// <summary>An open hull, five wide, three high and nine long, room for 42 cubic metres. With a balloon above it if wanted.</summary>
+    static SubGridBody Hull(IWorldAccessor world, bool balloon = false)
+    {
+        var all = new List<(int, int, int, string, byte[])>(); for (int x = 0; x < 5; x++) for (int y = 0; y < 3; y++) for (int z = 0; z < 9; z++) if (y == 0 || x is 0 or 4 || z is 0 or 8) all.Add((x, y, z, x == 4 && y == 0 ? "game:stone" : "game:planks", null));
+        if (balloon) for (int x = -1; x < 6; x++) for (int y = 6; y < 13; y++) for (int z = 0; z < 9; z++) if (x is -1 or 5 || y is 6 or 12 || z is 0 or 8) all.Add((x, y, z, "game:cloth", null));
+        var b = new SubGridBody(Guid.NewGuid(), "hull", new Vec3d(), world); b.SetBlocks(all); _ = b.Map; b.SetPose(new Vec3d(100, 60, 100), new AtlasQuatD(.1, .2, .05, 1)); b.TakeAir(); return b;
+    }
+
+    /// <summary>Everything aboard, block by block, as it was always reckoned: weight, middle of what moves, and how hard it is to turn.</summary>
+    static (double Kg, double Moves, Vec3d At, double[] I) Sum(SubGridBody b, params (double Kg, double X, double Y, double Z, bool Weighs, double Own)[] more)
+    {
+        var all = b.LiveCells().Select(c => (Kg: c.CellMassKg, X: c.X + .5, Y: c.Y + .5, Z: c.Z + .5, Weighs: true, Own: 1 / 6.0)).Concat(more).ToList(); double kg = all.Where(a => a.Weighs).Sum(a => a.Kg), along = 0, sx = all.Sum(a => a.Kg * a.X), sy = all.Sum(a => a.Kg * a.Y), sz = all.Sum(a => a.Kg * a.Z);
+        foreach (var g in b.Map.Bags) { double m = g.Volume * Air.Along; along += m; sx += m * g.LocalCentre.X; sy += m * g.LocalCentre.Y; sz += m * g.LocalCentre.Z; }
+        along += all.Where(a => !a.Weighs).Sum(a => a.Kg); double whole = kg + along; var c = new Vec3d(sx / whole, sy / whole, sz / whole); var I = new double[3];
+        void Add(double m, double x, double y, double z, double own) { double dx = x - c.X, dy = y - c.Y, dz = z - c.Z; I[0] += m * (dy * dy + dz * dz + own); I[1] += m * (dx * dx + dz * dz + own); I[2] += m * (dx * dx + dy * dy + own); }
+        foreach (var a in all) Add(a.Kg, a.X, a.Y, a.Z, a.Own); foreach (var g in b.Map.Bags) { Add(g.Volume * Air.Along, g.LocalCentre.X, g.LocalCentre.Y, g.LocalCentre.Z, 0); for (int k = 0; k < 3; k++) I[k] += Air.Along * g.Spread[k]; }
+        return (kg, whole, c, I);
+    }
+    static double Off(SubGridBody b, (double Kg, double Moves, Vec3d At, double[] I) s) => new[] { b.Mass / s.Kg - 1, b.Moves / s.Moves - 1, b.LocalCenterOfMass.DistanceTo(s.At), b.Inertia.X / s.I[0] - 1, b.Inertia.Y / s.I[1] - 1, b.Inertia.Z / s.I[2] - 1 }.Max(Math.Abs);
+    static double Pushed(SubGridBody b) { b.LinearVelocity = new Vec3d(); b.AngularVelocity = new Vec3d(); for (int k = 0; k < 40; k++) b.KickAt(b.Position, new Vec3d(5000 * .025, 0, 0)); return b.LinearVelocity.X; }
+    static readonly (int X, int Z)[] tanks = { (1, 1), (2, 1), (3, 1), (1, 7), (2, 7), (3, 7), (2, 3), (2, 5) };
+
+    public static int All()
+    {
+        bad = 0; var world = World(); SubGridBody dry = Hull(world), wet = Hull(world), full = Hull(world), up = Hull(world, true); double kg = dry.Mass;
+        Check("the hull holds water and the balloon air", dry.Map.Basins.Count == 1 && dry.Map.Basins[0].Volume >= 21 && up.Map.Bags.Count == 1 && up.Along > 50, $"{dry.Map.Basins.Count} hull of {dry.Map.Basins.FirstOrDefault()?.Volume:0} cubic metres, {kg:0} kg, {up.Map.Bags.Count} balloon with {up.Along:0} kg of air");
+        Check("a hull without water weighs and turns as before", Off(dry, Sum(dry)) < 1e-9, $"off by {Off(dry, Sum(dry)):0.0e0}"); Check("and so does one under a balloon", Off(up, Sum(up)) < 1e-9, $"off by {Off(up, Sum(up)):0.0e0}");
+
+        // The same push on an empty hull, on one with eight tonnes of water in it, and on one with eight tonnes in tanks.
+        ((IHullCavity)wet.Map.Basins[0]).Water = 8; foreach (var (x, z) in tanks) Carry(full, x, 0, z, 1000); wet.TakeAir(); full.TakeAir(); double a = Pushed(dry), b = Pushed(wet), c = Pushed(full), want = kg / (kg + 8000);
+        Check("water in the hull has to be set going too", Math.Abs(b / a - want) < .001, $"{b / a:0.000} of the speed of an empty one, should be {want:0.000}"); Check("and so has water in tanks", Math.Abs(c / a - want) < .001, $"{c / a:0.000} of the speed");
+        double high = 1 + 8 / 21.0 / 2; Check("the water sits where it is", Off(wet, Sum(wet, (8000, 2.5, high, 4.5, false, 0))) < 1e-6, $"middle at {wet.LocalCenterOfMass.X:0.000} {wet.LocalCenterOfMass.Y:0.000} {wet.LocalCenterOfMass.Z:0.000}, off by {Off(wet, Sum(wet, (8000, 2.5, high, 4.5, false, 0))):0.0e0}");
+        var load = tanks.Select(t => (1000.0, t.X + .5, .5, t.Z + .5, true, 1 / 6.0)).ToArray(); Check("the tanks sit where they are", Off(full, Sum(full, load)) < 1e-9, $"off by {Off(full, Sum(full, load)):0.0e0}");
+        Check("what blocks weigh is told without the water in the hull, as before", Math.Abs(wet.Mass - kg) < 1e-6 && Math.Abs(full.Mass - kg - 8000) < 1e-6, $"{wet.Mass:0} and {full.Mass:0} kg");
+
+        // The weight pulls once, and in the middle of what moves: it turns nothing.
+        foreach (var (s, name, of) in new[] { (dry, "an empty hull", kg), (wet, "water in the hull", kg + 8000), (full, "water in tanks", kg + 8000) })
+        {
+            s.AccumulatedForce.Set(0, 0, 0); s.AccumulatedTorque.Set(0, 0, 0); s.LinearVelocity = new Vec3d(); s.AngularVelocity = new Vec3d(); Forces.Apply(s, world, new Land(world), Array.Empty<IBuoyancyField>(), default, .025); var f = s.AccumulatedForce; var t = s.AccumulatedTorque;
+            Check($"{name} pulls down once and turns nothing", Math.Abs(-f.Y / of / Air.Gravity - 1) < 1e-3 && t.Length() < 1e-3 * of * Air.Gravity, $"{-f.Y / Air.Gravity:0} kg, should be {of:0}, turned by {t.Length():0.0} Nm");
+        }
+
+        // The hull stays where it is and moves as it did when water comes and goes.
+        foreach (var (s, name) in new[] { (wet, "in the hull"), (full, "in tanks") })
+        {
+            s.LinearVelocity = new Vec3d(2, .5, 1); s.AngularVelocity = new Vec3d(.2, .5, -.1); var corner = new Vec3d(0, 0, 9); var at = s.LocalToWorld(corner); var speed = s.VelocityAt(at); var mid = s.LocalCenterOfMass.Clone(); s.IsSleeping = true;
+            if (s == wet) { s.Map.Basins[0].Water = 1; s.Wake(); } else Carry(s, 1, 0, 1, 0); bool woke = !s.IsSleeping; long told = s.MassVersion; s.TakeAir(); woke &= told == s.MassVersion; double moved = s.LocalToWorld(corner).DistanceTo(at), faster = s.VelocityAt(at).DistanceTo(speed), middle = s.LocalCenterOfMass.DistanceTo(mid);
+            Check($"when the water {name} changes, the hull stays and moves on as it did", moved < 1e-9 && faster < 1e-9 && middle > .01 && woke, $"moved {moved:0.0e0}, speed off by {faster:0.0e0}, its middle went {middle:0.000}, {(woke ? "awake" : "ASLEEP")}");
+        }
+
+        // What a tank bears goes with the tank.
+        full = Hull(world); bool none = Carry(full, 2, 1, 4, 500), nan = Carry(full, 1, 0, 1, double.NaN), less = Carry(full, 1, 0, 1, -5); full.TakeAir(); Check("nothing can lie where there is no block, and no nonsense either", carry != null && !none && !nan && !less && Math.Abs(full.Mass - kg) < 1e-6, $"{none} {nan} {less}, {full.Mass:0} kg");
+        Carry(full, 1, 0, 1, 700); Carry(full, 2, 0, 1, 300); full.TakeAir(); double with = full.Mass; full.SetBlock(4, 2, 4, null); full.TakeAir(); double after = full.Mass; full.SetBlock(4, 2, 4, "game:planks"); full.SetBlock(1, 0, 1, null); full.TakeAir(); double lost = full.Mass; double tank = full.LiveCells().First(q => (q.X, q.Y, q.Z) == (2, 0, 1)).CellMassKg;
+        Check("it stays when other blocks go, and goes with its own", Math.Abs(with - kg - 1000) < 1e-6 && Math.Abs(after - with + tank) < 1e-6 && Math.Abs(lost - (kg - tank + 300)) < 1e-6, $"{with - kg:0} kg on board, {after - kg + tank:0} with a plank less, {lost - kg + tank:0} with the tank gone");
+        full.SetBlock(1, 0, 1, "game:planks"); Carry(full, 2, 0, 1, 0); full.TakeAir(); Check("all gone, it is as before", Off(full, Sum(full)) < 1e-9 && full.BoundingRadius - dry.BoundingRadius is > -1e-9 and < .1, $"off by {Off(full, Sum(full)):0.0e0}, reaches {full.BoundingRadius:0.000}, before {dry.BoundingRadius:0.000}");
+
+        // Nothing for a body where nothing changes, next to nothing where a pump runs.
+        var big = new List<(int, int, int, string, byte[])>(); for (int x = 0; x < 21; x++) for (int y = 0; y < 8; y++) for (int z = 0; z < 61; z++) if (y == 0 || x is 0 or 20 || z is 0 or 60 || y < 7 && (x % 5 == 0 || z % 10 == 0)) big.Add((x, y, z, "game:planks", null));
+        var ship = new SubGridBody(Guid.NewGuid(), "big", new Vec3d(), world); ship.SetBlocks(big); _ = ship.Map; ship.TakeAir(); double Took(Action<int> what, int often) { for (int k = 0; k < often; k++) what(k); var w = Stopwatch.StartNew(); for (int k = 0; k < often; k++) what(k); return w.Elapsed.TotalMicroseconds / often; }
+        double still = Took(_ => ship.TakeAir(), 20000), pumps = carry == null ? 0 : Took(k => { for (int i = 1; i < 11; i++) Quick(ship, i, 0, i, 500 + k % 100); ship.TakeAir(); }, 2000), floods = Took(k => { ship.Map.Basins[0].Water = 5 + k % 100 * .01; ship.TakeAir(); }, 2000), blockwise = Took(_ => ship.SetBlock(3, 0, 3, "game:planks"), 30);
+        Check("nothing to pay when nothing changes, and little when it does", still < 1 && pumps < 30 && floods < 60, $"{big.Count} blocks, {ship.Map.Basins.Count} rooms: {still:0.00} us a step at rest, {pumps:0.0} with ten pumps, {floods:0.0} with water coming in; asking every block takes {blockwise:0}");
+        Console.WriteLine(bad == 0 ? "LOAD_BENCH ALL PASS" : $"LOAD_BENCH {bad} FAILED"); return bad;
+    }
+}

@@ -340,13 +340,13 @@ namespace AtlasCore.Api
         AtlasQuatD Rotation { get; }
         Vec3d LinearVelocity { get; set; }
         Vec3d AngularVelocity { get; set; }
-        /// <summary>What its blocks weigh.</summary>
+        /// <summary>What its blocks weigh, with what lies in them.</summary>
         double Mass { get; }
-        /// <summary>What a push has to get going: its blocks, and the air in and around its balloons, which weighs nothing but moves along.</summary>
+        /// <summary>What a push has to get going: its blocks, the water in its hull, and the air in and around its balloons, which weighs nothing but moves along.</summary>
         double Moves { get; }
-        /// <summary>How hard it is to turn about its own three axes, in kg m2, balloon air included.</summary>
+        /// <summary>How hard it is to turn about its own three axes, in kg m2, balloon air and water in the hull included.</summary>
         Vec3d Inertia { get; }
-        /// <summary>The middle of all that moves, balloon air included. It turns about this.</summary>
+        /// <summary>The middle of all that moves, balloon air and water in the hull included. It turns about this.</summary>
         Vec3d LocalCenterOfMass { get; }
         /// <summary>The middle of what its blocks weigh.</summary>
         Vec3d WeightAt { get; }
@@ -395,6 +395,12 @@ namespace AtlasCore.Api
         bool SetBlock(int lx, int ly, int lz, string blockCode, byte[] blockEntityNbt = null);
         byte[] GetBlockEntityData(int lx, int ly, int lz);
         bool SetBlockEntityData(int lx, int ly, int lz, byte[] nbt);
+        /// <summary>
+        /// Server only. Kilograms that lie in one of its blocks on top of what the block weighs, for a load that changes all the time, such as water in a tank. They weigh and have to be set going like the block itself, from the next step on.
+        /// Nought takes them away. False when there is no block. It is not saved and does not go over to a piece that comes off: whoever owns the load says it again.
+        /// For a container whose load changes now and then, <see cref="IWeighs"/> is enough. Do not push down with the same weight as well.
+        /// </summary>
+        bool Carry(int lx, int ly, int lz, double kg);
         void AddForce(Vec3d worldForce, Vec3d worldPoint = null);
         void AddImpulse(Vec3d worldImpulse, Vec3d worldPoint = null);
         void AddTorque(Vec3d worldTorque);
@@ -649,6 +655,8 @@ namespace AtlasCore.Api
         void ThrowRope(Guid id, Vec3d speed);
         /// <summary>Who hangs on ropes, on either side.</summary>
         bool IsOnRope(long entityId);
+        /// <summary>The rope that somebody hangs on or climbs, on either side. After a cut it is the piece they still hold. Nothing when they hang on none.</summary>
+        IRope RopeOf(long entityId);
         /// <summary>Client only: this player takes hold of a rope, or lets go. While they hold on they climb with the walking keys, swing with left and right, slide with sneak and let go with jump.</summary>
         bool GrabRope(Guid id, double along);
         /// <summary>Client only: clip onto a rope with a specific traverse mode (hand climbing or iron/steel zipline trolley).</summary>

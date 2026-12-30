@@ -20,6 +20,8 @@ namespace AtlasCore.Runtime
         readonly BlockPos at = new(0), beside = new(0);
         readonly List<string> gone = new();
         readonly Dictionary<long, (Guid Rope, AtlasGripPacket Grip, long Ms)> grips = new();
+        /// <summary>Whose rope was cut above their hands a moment ago: which piece they were on, which they are on now, and how much shorter it is above them.</summary>
+        readonly Dictionary<(long Entity, Guid From), (Guid To, double Cut, long Ms)> passed = new();
         readonly System.Func<V3, V3> windFn;
         readonly System.Action<V3, V3, List<RopeWall>> solidsFn;
         readonly System.Func<V3, bool> waterFn;
@@ -405,6 +407,9 @@ namespace AtlasCore.Runtime
         public void Grip(long entity, AtlasGripPacket m)
         {
             if (m == null || !Guid.TryParse(m.RopeId ?? "", out var id) || !reg.Ropes.TryGetValue(id, out var r)) { LetGo(entity); return; }
+            // Their own game hears of a cut a moment later. Until then it goes on speaking of the piece above.
+            for (int k = 0; k < 4 && passed.TryGetValue((entity, id), out var p) && sapi.World.ElapsedMilliseconds - p.Ms < 1500 && reg.Ropes.TryGetValue(p.To, out var below); k++)
+                (id, r, m.RopeId, m.Along) = (p.To, below, p.To.ToString("N"), (float)(m.Along - p.Cut));
             if (!float.IsFinite(m.Along + m.X + m.Z + m.SwayX + m.SwayZ) || sapi.World.GetEntityById(entity) is not { } e) return;
             m.Along = System.Math.Clamp(m.Along, 0, (float)r.Length);
             (m.X, m.Z) = (System.Math.Clamp(m.X, -.8f, .8f), System.Math.Clamp(m.Z, -.8f, .8f)); (m.SwayX, m.SwayZ) = (System.Math.Clamp(m.SwayX, -1, 1), System.Math.Clamp(m.SwayZ, -1, 1));
@@ -412,13 +417,14 @@ namespace AtlasCore.Runtime
             if ((!grips.TryGetValue(entity, out var was) || was.Rope != id) && (Rope.Of(r.Line.PointAt(m.Along)) - e.Pos.XYZ).Length() > 9) return;
             if (was.Rope != id) LetGo(entity);
             grips[entity] = (id, m, sapi.World.ElapsedMilliseconds);
-            RopeHands.Server[entity] = 1;
+            RopeHands.Server[entity] = id;
             if (r.Line.Asleep) Stir(r);
         }
 
         public void LetGo(long entity)
         {
             RopeHands.Server.TryRemove(entity, out _);
+            if (passed.Count > 0) foreach (var k in passed.Keys.Where(k => k.Entity == entity).ToArray()) passed.Remove(k);
             if (grips.Remove(entity, out var was) && reg.Ropes.TryGetValue(was.Rope, out var r)) { r.Climbers.Remove(entity); r.Line.Asleep = false; }
         }
 
@@ -1190,7 +1196,12 @@ namespace AtlasCore.Runtime
                 if (child.B.Tie == RopeTie.Hook && child.B.HookRopeId == r.Id && child.B.HookEndB) Tie(child.Id, true, RopeEnd.ToHook(second.Id, true));
             }
             TouchCloth(r.A); TouchCloth(second.B);
-            foreach (var (eid, g) in grips.Where(g => g.Value.Rope == r.Id && g.Value.Grip.Along > cut).ToArray()) { g.Grip.RopeId = second.Id.ToString("N"); g.Grip.Along = (float)System.Math.Max(0, g.Grip.Along - cut); grips[eid] = (second.Id, g.Grip, g.Ms); }
+            foreach (var (eid, g) in grips.Where(g => g.Value.Rope == r.Id && g.Value.Grip.Along > cut).ToArray())
+            {
+                g.Grip.RopeId = second.Id.ToString("N"); g.Grip.Along = (float)System.Math.Max(0, g.Grip.Along - cut); grips[eid] = (second.Id, g.Grip, g.Ms); RopeHands.Server[eid] = second.Id; passed[(eid, r.Id)] = (second.Id, cut, sapi.World.ElapsedMilliseconds);
+                // Named on the new piece from its first message on: that is how their own game knows that it went with them.
+                r.Climbers.Remove(eid); second.Climbers[eid] = new AtlasClimberDto { EntityId = eid, Along = g.Grip.Along, X = g.Grip.X, Z = g.Grip.Z };
+            }
             Broke?.Invoke(r, second);
             return second;
         }

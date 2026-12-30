@@ -111,18 +111,36 @@ namespace AtlasCore.Physics
         public Vec3d LinearVelocity { get; set; } = new();
         public Vec3d AngularVelocity { get; set; } = new();
         public double Mass { get; private set; } = 1000.0;
-        /// <summary>Kilograms of air that have to go wherever it goes.</summary>
+        /// <summary>Kilograms that have to go wherever it goes, besides its blocks: the air of its balloons and the water in its hull. What they weigh is reckoned where they are.</summary>
         internal double Along { get; private set; }
         public double Moves => Mass + Along;
         public Vec3d Inertia => InertiaDiag;
         public Vec3d WeightAt { get; private set; } = new(0.5, 0.5, 0.5);
         HullMap airOf;
-        /// <summary>Counts the air in and around its balloons in, whenever they have changed. The ship stays where it is, only the point it turns about moves, for a balloon weighs more than the ship below it.</summary>
+        /// <summary>Counts in what goes along with its blocks and has changed since the last step: the air in and around its balloons, the water in its hull, and what somebody has set with <see cref="Carry"/>. The ship stays where it is, only the point it turns about moves, for a balloon weighs more than the ship below it.</summary>
         internal void TakeAir()
         {
-            var now = Map; if (ReferenceEquals(now, airOf)) return;
-            bool any = now.Bags.Count > 0 || Along > 0; airOf = now; if (!any) return;
-            var from = LocalToWorld(new Vec3d()); var prev = PrevLocalToWorld(new Vec3d()); lock (gate) RecomputeMassPropertiesLocked(); StayAt(from, prev);
+            var now = Map; bool any = carriedNew;
+            if (!ReferenceEquals(now, airOf)) { any |= now.Bags.Count > 0 || Along > 0; airOf = now; }
+            if (!any) { double news = 0; foreach (var b in now.Basins) news += System.Math.Abs(b.Water - b.Counted); if (news * Air.Water < System.Math.Max(1, Mass * 1e-4)) return; }
+            var from = LocalToWorld(new Vec3d()); var prev = PrevLocalToWorld(new Vec3d()); lock (gate) AddUpLocked(); StayAt(from, prev);
+        }
+
+        /// <summary>What lies in single blocks on top of what they weigh, and which block it was meant for.</summary>
+        Dictionary<(int X, int Y, int Z), (double Kg, string Code)> carried; bool carriedNew;
+        public bool Carry(int lx, int ly, int lz, double kg)
+        {
+            if (!double.IsFinite(kg) || kg < 0) return false;
+            lock (gate)
+            {
+                if (!voxels.TryGetValue((lx, ly, lz), out var cell)) return false;
+                double had = carried != null && carried.TryGetValue((lx, ly, lz), out var was) ? was.Kg : 0;
+                if (System.Math.Abs(kg - had) < .01 && (kg > 0 || had == 0)) return true;
+                if (kg > 0) (carried ??= new())[(lx, ly, lz)] = (kg, cell.BlockCode); else carried.Remove((lx, ly, lz));
+                carriedNew = true;
+            }
+            Wake();
+            return true;
         }
         public Vec3d LocalCenterOfMass { get; private set; } = new(0.5, 0.5, 0.5);
         public Vec3d InertiaDiag { get; private set; } = new(2000.0, 2000.0, 2000.0);
@@ -668,6 +686,8 @@ namespace AtlasCore.Physics
 
         /// <summary>Goes up whenever a block's mass changes without altering collision geometry (such as loading or unloading a chest).</summary>
         internal long MassVersion { get; private set; } = 1;
+        /// <summary>Goes up whenever what is aboard is added up anew, which water in a hull or a running pump does all the time. Only for what costs next to nothing to work out again.</summary>
+        internal long LoadVersion { get; private set; } = 1;
 
         /// <summary>Doors swing and chiselled blocks have shapes of their own: asks each block what there is to bump into right now.</summary>
         internal void Reshape(System.Func<int, int, int, Cuboidf[]> ask, System.Func<int, int, int, bool> where = null, System.Func<int, int, int, (double Kg, double Cargo)?> weigh = null)
@@ -774,11 +794,17 @@ namespace AtlasCore.Physics
             return true;
         }
 
+        /// <summary>The blocks alone: what they weigh, where their middle is and how hard they are to turn about it. Kept, so that a load that changes does not ask every block again.</summary>
+        (double Kg, double X, double Y, double Z, double Xx, double Yy, double Zz, double Xy, double Xz, double Yz) own;
+        /// <summary>How far the blocks reach from a spot. Another spot is at most as much further from them as it is away from this one.</summary>
+        (double R, double X, double Y, double Z) reach;
+
         void RecomputeMassPropertiesLocked()
         {
+            own = default; reach = default; carriedNew = false;
             if (voxels.Count == 0)
             {
-                Mass = 500.0; Along = 0; cellGrip = 0;
+                Mass = 500.0; Along = 0; cellGrip = 0; carried = null;
                 LocalCenterOfMass = WeightAt = new Vec3d(0.5, 0.5, 0.5);
                 InertiaDiag = new Vec3d(500.0, 500.0, 500.0);
                 LocalMin = new Vec3d(0, 0, 0);
@@ -809,47 +835,87 @@ namespace AtlasCore.Physics
             }
 
             cellGrip = maxGrip;
-            Mass = System.Math.Max(totalM, 5.0);
-            var com = WeightAt = new Vec3d(sx / totalM, sy / totalM, sz / totalM); Along = 0;
-            if (airOf is { Bags.Count: > 0 })
-            {
-                double ax = 0, ay = 0, az = 0; foreach (var g in airOf.Bags) { double kg = g.Volume * Air.Along; Along += kg; ax += g.LocalCentre.X * kg; ay += g.LocalCentre.Y * kg; az += g.LocalCentre.Z * kg; }
-                com = new Vec3d((sx + ax) / (totalM + Along), (sy + ay) / (totalM + Along), (sz + az) / (totalM + Along));
-            }
-            LocalCenterOfMass = com;
             LocalMin = new Vec3d(minX, minY, minZ);
             LocalMax = new Vec3d(maxX, maxY, maxZ);
 
+            double bx = sx / totalM, by = sy / totalM, bz = sz / totalM;
             double ix = 0.0, iy = 0.0, iz = 0.0, xy = 0.0, xz = 0.0, yz = 0.0;
-            double maxR = 1.0;
             foreach (var c in voxels.Values)
             {
-                double dx = c.WeightX - com.X;
-                double dy = c.WeightY - com.Y;
-                double dz = c.WeightZ - com.Z;
+                double dx = c.WeightX - bx;
+                double dy = c.WeightY - by;
+                double dz = c.WeightZ - bz;
                 double m = c.CellMassKg;
                 ix += m * (dy * dy + dz * dz + 1.0 / 6.0);
                 iy += m * (dx * dx + dz * dz + 1.0 / 6.0);
                 iz += m * (dx * dx + dy * dy + 1.0 / 6.0);
                 xy -= m * dx * dy; xz -= m * dx * dz; yz -= m * dy * dz;
-                double r = System.Math.Sqrt(dx * dx + dy * dy + dz * dz) + 0.9;
+            }
+            own = (totalM, bx, by, bz, ix, iy, iz, xy, xz, yz);
+            // What lay in a block goes with it. The same block set anew keeps it.
+            if (carried != null)
+            {
+                foreach (var (at, load) in carried) if (!voxels.TryGetValue(at, out var c) || c.BlockCode != load.Code) carried.Remove(at);
+                if (carried.Count == 0) carried = null;
+            }
+            AddUpLocked();
+
+            var com = LocalCenterOfMass; double maxR = 1.0;
+            foreach (var c in voxels.Values)
+            {
+                double dx = c.WeightX - com.X, dy = c.WeightY - com.Y, dz = c.WeightZ - com.Z, r = System.Math.Sqrt(dx * dx + dy * dy + dz * dz) + 0.9;
                 if (r > maxR) maxR = r;
             }
-            if (Along > 0) foreach (var g in airOf.Bags)
+            reach = (maxR, com.X, com.Y, com.Z); BoundingRadius = maxR;
+        }
+
+        /// <summary>The blocks, and what goes along with them: loads that weigh on the body, and air and water that only have to be set going, for their weight is reckoned where they are.</summary>
+        void AddUpLocked()
+        {
+            carriedNew = false; if (own.Kg <= 0) return;
+            double kg = own.Kg, sx = own.X * own.Kg, sy = own.Y * own.Kg, sz = own.Z * own.Kg;
+            if (carried != null) foreach (var (at, load) in carried) { kg += load.Kg; sx += (at.X + .5) * load.Kg; sy += (at.Y + .5) * load.Kg; sz += (at.Z + .5) * load.Kg; }
+            Mass = System.Math.Max(kg, 5.0);
+            var com = WeightAt = new Vec3d(sx / kg, sy / kg, sz / kg); Along = 0;
+            if (airOf != null)
             {
-                double kg = g.Volume * Air.Along, dx = g.LocalCentre.X - com.X, dy = g.LocalCentre.Y - com.Y, dz = g.LocalCentre.Z - com.Z; var o = g.Spread;
-                ix += kg * (dy * dy + dz * dz) + Air.Along * o[0]; iy += kg * (dx * dx + dz * dz) + Air.Along * o[1]; iz += kg * (dx * dx + dy * dy) + Air.Along * o[2];
-                xy += Air.Along * o[3] - kg * dx * dy; xz += Air.Along * o[4] - kg * dx * dz; yz += Air.Along * o[5] - kg * dy * dz;
+                double ax = 0, ay = 0, az = 0;
+                foreach (var g in airOf.Bags) { double m = g.Volume * Air.Along; Along += m; ax += g.LocalCentre.X * m; ay += g.LocalCentre.Y * m; az += g.LocalCentre.Z * m; }
+                foreach (var b in airOf.Basins)
+                {
+                    b.Counted = b.Water; if (b.Water <= 0) continue;
+                    double m = b.Water * Air.Water; b.CountedY = (b.Floor + b.Level) * .5; Along += m; ax += b.Centre.X * m; ay += b.CountedY * m; az += b.Centre.Z * m;
+                }
+                if (Along > 0) com = new Vec3d((sx + ax) / (kg + Along), (sy + ay) / (kg + Along), (sz + az) / (kg + Along));
+            }
+            LocalCenterOfMass = com;
+
+            double ix = own.Xx, iy = own.Yy, iz = own.Zz, xy = own.Xy, xz = own.Xz, yz = own.Yz;
+            void Add(double m, double x, double y, double z)
+            {
+                double dx = x - com.X, dy = y - com.Y, dz = z - com.Z;
+                ix += m * (dy * dy + dz * dz); iy += m * (dx * dx + dz * dz); iz += m * (dx * dx + dy * dy); xy -= m * dx * dy; xz -= m * dx * dz; yz -= m * dy * dz;
+            }
+            Add(own.Kg, own.X, own.Y, own.Z);
+            if (carried != null) foreach (var (at, load) in carried) { Add(load.Kg, at.X + .5, at.Y + .5, at.Z + .5); double round = load.Kg / 6; ix += round; iy += round; iz += round; }
+            if (airOf != null)
+            {
+                foreach (var g in airOf.Bags)
+                {
+                    Add(g.Volume * Air.Along, g.LocalCentre.X, g.LocalCentre.Y, g.LocalCentre.Z); var o = g.Spread;
+                    ix += Air.Along * o[0]; iy += Air.Along * o[1]; iz += Air.Along * o[2]; xy += Air.Along * o[3]; xz += Air.Along * o[4]; yz += Air.Along * o[5];
+                }
+                foreach (var b in airOf.Basins) if (b.Counted > 0) Add(b.Counted * Air.Water, b.Centre.X, b.CountedY, b.Centre.Z);
             }
             InertiaDiag = new Vec3d(System.Math.Max(ix, Mass * 0.4), System.Math.Max(iy, Mass * 0.4), System.Math.Max(iz, Mass * 0.4));
-            BoundingRadius = maxR;
+            if (reach.R > 0) BoundingRadius = reach.R + System.Math.Sqrt((com.X - reach.X) * (com.X - reach.X) + (com.Y - reach.Y) * (com.Y - reach.Y) + (com.Z - reach.Z) * (com.Z - reach.Z));
             // The full inertia tensor, inverted once.
-            double a = InertiaDiag.X, b = InertiaDiag.Y, e = InertiaDiag.Z;
-            (about, aboutCross) = (InertiaDiag, new Vec3d(xy, xz, yz));
-            double c00 = b * e - yz * yz, c01 = xz * yz - xy * e, c02 = xy * yz - xz * b;
+            double a = InertiaDiag.X, h = InertiaDiag.Y, e = InertiaDiag.Z;
+            (about, aboutCross) = (InertiaDiag, new Vec3d(xy, xz, yz)); LoadVersion++;
+            double c00 = h * e - yz * yz, c01 = xz * yz - xy * e, c02 = xy * yz - xz * h;
             double det = a * c00 + xy * c01 + xz * c02;
-            if (!(det > 1e-6 * a * b * e)) { inv = new[] { 1 / a, 1 / b, 1 / e, 0, 0, 0 }; return; }
-            inv = new[] { c00 / det, (a * e - xz * xz) / det, (a * b - xy * xy) / det, c01 / det, c02 / det, (xy * xz - a * yz) / det };
+            if (!(det > 1e-6 * a * h * e)) { inv = new[] { 1 / a, 1 / h, 1 / e, 0, 0, 0 }; return; }
+            inv = new[] { c00 / det, (a * e - xz * xz) / det, (a * h - xy * xy) / det, c01 / det, c02 / det, (xy * xz - a * yz) / det };
         }
 
         double[] inv = { 1e-3, 1e-3, 1e-3, 0, 0, 0 };        // xx yy zz xy xz yz

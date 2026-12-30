@@ -18,6 +18,7 @@ namespace AtlasCore.Physics
         public bool Sealed => Rim == null;
         public bool IsTank { get; set; }
         public double Water;                                 // cubic metres that have come in
+        internal double Counted, CountedY;                   // how much of it the body has taken along, and how high its middle was then
         double air = 1.0;
         /// <summary>Breathable cabin oxygen fraction in [0..1] (1 = fresh air, 0 = depleted).</summary>
         public double Air { get => air; set => air = double.IsFinite(value) ? System.Math.Clamp(value, 0, 1) : 1.0; }
