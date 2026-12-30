@@ -498,6 +498,8 @@ namespace AtlasCore.Physics
             bool idChanged = cell.ResolvedBlockId != b.Id;
             cell.ResolvedBlockId = b.Id;
             var at = b.Attributes;
+            // A chiselled block that has just been set has no shape until its entity knows it. Till then it is a whole one: as a hole in the hull it would let the sea into a room that was never open.
+            if (boxes is { Length: 0 } && b.EntityClass != null && Carved.Counts(b)) boxes = null;
             cell.Boxes = boxes ?? b.CollisionBoxes ?? System.Array.Empty<Cuboidf>();
             double fill = 0; bool whole = false;
             foreach (var x in cell.Boxes)
