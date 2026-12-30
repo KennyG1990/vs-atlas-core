@@ -82,8 +82,26 @@ static class AirBench
         double still = Push(0, 0), up = Push(6, 0), falls = Push(0, -6), along = Push(6, 6); Check("air that rises pushes a raft up like a fall does", up > 100 && Math.Abs(up - falls) < .01 * falls && Math.Abs(still) < 1 && Math.Abs(along) < 1, $"{up:0} N in air that rises with 6 m/s, {falls:0} N falling with 6 m/s, {along:0} N going up with it");
     }
 
+    /// <summary>The game as a mod sees it: its world and the drawer where mods leave things for each other.</summary>
+    public class Core : DispatchProxy
+    {
+        public IWorldAccessor Of; public Dictionary<string, object> Drawer = new();
+        protected override object Invoke(MethodInfo asked, object[] with) => asked.Name switch { "get_World" => Of, "get_ObjectCache" => Drawer, _ => asked.ReturnType.IsValueType && asked.ReturnType != typeof(void) ? Activator.CreateInstance(asked.ReturnType) : null };
+    }
+
+    /// <summary>What makes the waves: the wind over open water if a mod knows it, else the wind of the game.</summary>
+    static void Sea()
+    {
+        var api = DispatchProxy.Create<ICoreAPI, Core>(); var core = (Core)(object)api; core.Of = World(new Vec3d(.8, 0, -.2)); var got = new double[2]; var at = new Vec3d(100, 111, 200);
+        string Blows() { got[0] = got[1] = 77; AtlasAir.SeaWind(api, at, got); return FormattableString.Invariant($"{got[0]:0.0} {got[1]:0.0}"); }
+        string game = Blows(); core.Drawer["weatherwerks.openwind"] = (System.Func<double, double, double[], bool>)((x, z, into) => { into[0] = x / 10; into[1] = z / -10; return true; }); string open = Blows();
+        core.Drawer["weatherwerks.openwind"] = "something else"; string other = Blows(); core.Drawer["weatherwerks.openwind"] = (System.Func<double, double, double[], bool>)((_, _, _) => throw new Exception("broken")); string broken = Blows();
+        core.Drawer["weatherwerks.openwind"] = (System.Func<double, double, double[], bool>)((_, _, into) => { into[0] = double.NaN; return true; }); string none = Blows();
+        Check("the waves follow the wind over open water, and the wind of the game when nobody knows that", game == "12.0 -3.0" && open == "10.0 -20.0" && other == game && broken == game && none == game, $"of the game {game}, over open water {open}, something else there {other}, broken {broken}, no number {none}");
+    }
+
     public static int All()
     {
-        bad = 0; Local(); Asked(); Rising(); Pushed(); Console.WriteLine(bad == 0 ? "AIR_BENCH ALL PASS" : $"AIR_BENCH {bad} FAILED"); return bad;
+        bad = 0; Local(); Asked(); Rising(); Pushed(); Sea(); Console.WriteLine(bad == 0 ? "AIR_BENCH ALL PASS" : $"AIR_BENCH {bad} FAILED"); return bad;
     }
 }

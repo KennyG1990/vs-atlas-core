@@ -320,6 +320,7 @@ namespace AtlasCore.Client
             GL.ActiveTexture(TextureUnit.Texture0);
         }
 
+        readonly double[] blows = new double[2];
         public void OnRenderFrame(float dt, EnumRenderStage stage)
         {
             var me = capi.World?.Player?.Entity;
@@ -327,12 +328,7 @@ namespace AtlasCore.Client
             var cam = me.CameraPos;
             if (!hasServerSea)
             {
-                int rx = (int)System.Math.Floor(cam.X), rz = (int)System.Math.Floor(cam.Z);
-                int rainY = capi.World.BlockAccessor.GetRainMapHeightAt(rx, rz);
-                double skyY = System.Math.Min(capi.World.BlockAccessor.MapSizeY - 2, System.Math.Max(cam.Y, rainY + 2));
-                var w = capi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(cam.X, skyY, cam.Z));
-                windX = w.X * Air.StiffWind;
-                windZ = w.Z * Air.StiffWind;
+                Api.AtlasAir.SeaWind(capi, cam, blows); windX = blows[0]; windZ = blows[1];
             }
 
             double t = motion != null && hasServerSea ? motion.PlayTime : capi.World.ElapsedMilliseconds * 0.001;

@@ -1059,6 +1059,7 @@ namespace AtlasCore
             serverNet.BroadcastPacket(pkt);
         }
 
+        readonly double[] seaBlows = new double[2];
         void UpdateSeaWind(List<SubGridBody> list, double dt)
         {
             if (waveOverrideActive)
@@ -1084,12 +1085,7 @@ namespace AtlasCore
                         if (online[i] is IServerPlayer { ConnectionState: EnumClientState.Playing, Entity: { } e }) { sampleAt = e.Pos.XYZ; break; }
                 }
                 sampleAt ??= sapi.World.DefaultSpawnPosition?.XYZ ?? new Vec3d(0, sapi.World.SeaLevel, 0);
-                // Sample above terrain/roofs so an indoor player or roofed boathouse never silences open-sea wind server-wide.
-                int rx = (int)System.Math.Floor(sampleAt.X), rz = (int)System.Math.Floor(sampleAt.Z);
-                int rainY = sapi.World.BlockAccessor.GetRainMapHeightAt(rx, rz);
-                double skyY = System.Math.Min(sapi.World.BlockAccessor.MapSizeY - 2, System.Math.Max(sampleAt.Y, rainY + 2));
-                var w = sapi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(sampleAt.X, skyY, sampleAt.Z));
-                double tx = w.X * Air.StiffWind, tz = w.Z * Air.StiffWind;
+                AtlasAir.SeaWind(sapi, sampleAt, seaBlows); double tx = seaBlows[0], tz = seaBlows[1];
                 double tSpdSq = tx * tx + tz * tz;
                 if (tSpdSq < 0.05 * 0.05) { seaWindX = 0; seaWindZ = 0; }
                 else
