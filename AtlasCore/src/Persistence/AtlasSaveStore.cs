@@ -20,6 +20,7 @@ namespace AtlasCore.Persistence
         [ProtoMember(3)] public List<AtlasRopeDto> Ropes = new();
         [ProtoMember(4)] public List<AtlasClothDto> Cloths = new();
         [ProtoMember(5)] public List<AtlasSpanDto> Spans = new();
+        [ProtoMember(6)] public List<AtlasAwayDto> Away;
     }
 
     public static class AtlasSaveStore
@@ -149,6 +150,7 @@ namespace AtlasCore.Persistence
             foreach (var r in reg.Ropes.Values) payload.Ropes.Add(r.Pack());
             foreach (var c in reg.Cloths.Values) payload.Cloths.Add(c.Pack());
             foreach (var s in reg.Spans.Values) payload.Spans.Add(s.Pack());
+            payload.Away = reg.Away.Pack();
             using var ms = new MemoryStream();
             Serializer.Serialize(ms, payload);
             return ms.ToArray();
@@ -191,6 +193,7 @@ namespace AtlasCore.Persistence
             }
             foreach (var sDto in payload.Spans ?? new())
                 if (Span.Unpack(sDto) is { } span) reg.Spans[span.Id] = span;
+            reg.Away.Unpack(payload.Away);
         }
     }
 }

@@ -39,6 +39,8 @@ namespace AtlasCore.Runtime
         public ConcurrentDictionary<long, CarrierState> EntityCarriers { get; } = new();
         public ConcurrentDictionary<long, SpanCarrierState> SpanCarriers { get; } = new();
         internal ConcurrentDictionary<long, Guid> CrossingOnto { get; } = new();
+        /// <summary>Who left the game aboard, and comes back there.</summary>
+        internal Away Away { get; } = new();
         internal ConcurrentDictionary<long, Guid> CrossingOff { get; } = new();
         internal JointSolver Joints { get; }
         internal ConcurrentDictionary<Guid, Rope> Ropes { get; } = new();
@@ -57,7 +59,7 @@ namespace AtlasCore.Runtime
             Berthed.Clear();
             EntityCarriers.Clear();
             SpanCarriers.Clear();
-            CrossingOnto.Clear();
+            CrossingOnto.Clear(); Away.Clear();
             CrossingOff.Clear();
             Joints.Clear();
             Ropes.Clear(); Cloths.Clear(); Spans.Clear();
