@@ -1,6 +1,6 @@
 # Ropes with weight and tension
 
-Requested on 2026-12-24, in full on 2026-12-25.
+Design of 2026-12-24, completed on 2026-12-25.
 
 **The trip it makes possible:** park the ship over a place you want to explore, throw a rope down, rappel, tie the rope to something solid so that the ship stays moored, look around, climb back up the rope or a rope ladder, untie and fly on.
 
