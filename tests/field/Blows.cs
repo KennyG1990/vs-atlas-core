@@ -207,7 +207,8 @@ public sealed partial class FieldChecks
             {
                 void Put(ISubGridBody b,Vec3d local,Vec3d at,double speed){b.SetPose(b.Position+(at-b.LocalToWorld(local)),new AtlasQuatD(0,0,0,1));b.LinearVelocity=new Vec3d(speed,0,0);b.AngularVelocity=new Vec3d();}
                 var real=drawn.AddCopy(ship*late,0,0);Put(deck,stands,real,ship);Put(crate,new Vec3d(1,0,.5),real.AddCopy(-half-gap,.05,0),ship+slides);
-                health.Health=health.MaxHealth;who.Pos.SetPos(drawn);who.Pos.Motion.Set((ship-runs)/60,0,0);now+=5;
+                // The game protects whoever was hurt for half a second, and all these cases take less than that.
+                health.Health=health.MaxHealth;who.ActivityTimers.Remove("invulnerable");who.Pos.SetPos(drawn);who.Pos.Motion.Set((ship-runs)/60,0,0);now+=5;
                 deal.Invoke(null,new object[]{reg,api,now,.025,new List<KeyValuePair<long,Guid>>()});
                 if(health.Health<health.MaxHealth-.1)hurt[(slides,runs)].Add(FormattableString.Invariant($"ship at {ship}, {late} s behind, crate {gap:F2} away"));
                 if(slides>0&&gap>.3&&health.Health<health.MaxHealth-.1)afar++;
@@ -215,6 +216,7 @@ public sealed partial class FieldChecks
         }
         finally{told.SetValue(null,was);physics.RemoveBody(crate.Id);physics.RemoveBody(deck.Id);who.Die(EnumDespawnReason.Removed);}
         Log($"a player on a moving ship: struck {hurt[(0,0)].Count} times by a crate that rides along ({string.Join("; ",hurt[(0,0)].Take(4))}), {hurt[(0,5)].Count} times when they run into it ({string.Join("; ",hurt[(0,5)].Take(4))}), {hurt[(6,0)].Count} times by one that slides at them ({string.Join("; ",hurt[(6,0)].Take(4))}), {afar} of them before it was there");
+        foreach(var (slides,runs) in hurt.Keys)Log($"crate slides at {slides}, player runs aft at {runs}: struck of 40 distances each, "+string.Join(", ",new[]{6,8}.SelectMany(ship=>new[]{"0","0.1","0.15","0.4"}.Select(late=>$"ship {ship} and {late} s behind {hurt[(slides,runs)].Count(s=>s.StartsWith($"ship at {ship}, {late} s behind"))}"))));
         Check(hurt[(0,0)].Count==0,"a crate that rides along leaves the player beside it whole");
         Check(hurt[(0,5)].Count==0,"nor does it hurt to run into one that stands still on the deck");
         // At both speeds of the ship, and however far behind the player is drawn.
