@@ -1702,7 +1702,7 @@ namespace AtlasCore
             made.LinearVelocity = body.VelocityAt(made.Position); made.AngularVelocity = body.AngularVelocity.Clone();
             reg.Bodies[made.Id] = made; yard.Book(reg, made); BroadcastDelta(made.Id); made.SyncedVersion = made.Version; made.News.Clear(); made.NewsAll = false;
             reg.Away.Parts(id, made.Id, (x, y, z) => want.Contains((x, y, z)));
-            ropes.Along(id, made.Id, want); Take(id, cells); yard.Fill(reg, made); ropes.Changed(made); return made;
+            ropes.Along(id, made.Id, want); spans.Along(id, made.Id, want); Take(id, cells); yard.Fill(reg, made); ropes.Changed(made); return made;
         }
 
         public void Take(Guid id, IReadOnlyCollection<BlockPos> cells)

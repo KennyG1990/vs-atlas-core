@@ -262,6 +262,26 @@ namespace AtlasCore.Runtime
             }
         }
 
+        /// <summary>These cells of a body are one of their own from now on, and what is tied to them goes along.</summary>
+        public void Along(Guid body, Guid to, HashSet<(int, int, int)> cells)
+        {
+            foreach (var s in reg.Spans.Values)
+            {
+                bool any = false;
+                for (int k = 0; k < 4; k++)
+                {
+                    if (Goes(s.Ends[k]) is { } end) { s.Ends[k] = end; any = true; }
+                    if (Goes(s.Tops[k]) is { } top) { s.Tops[k] = top; any = true; }
+                }
+                if (any) { s.Changed = true; s.Sim.Wake(); }
+            }
+            RopeEnd Goes(RopeEnd e)
+            {
+                if (e is not { Tie: RopeTie.Body, Cell: { } c } || e.BodyId != body || !cells.Contains((c.X, c.Y, c.Z))) return null;
+                var now = RopeEnd.ToBody(to, e.At, c); (now.Facing, now.KnotFactor, now.Turns) = (e.Facing, e.KnotFactor, e.Turns); return now;
+            }
+        }
+
         public void Ashore(Guid bodyId, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block)
         {
             foreach (var s in reg.Spans.Values)
@@ -307,7 +327,7 @@ namespace AtlasCore.Runtime
                 {
                     span.CheckIn = 0.35 + sapi.World.Rand.NextDouble() * 0.1;
                     CheckAnchors(span);
-                    if (span.Sim.HasTowers && span.Sim.State == 0) CheckTowers(span);
+                    if (span.Sim.HasTowers) { if (span.Sim.State == 0) CheckTowers(span); else { System.Array.Clear(span.Used); System.Array.Clear(span.Asked); } }
                 }
 
                 // Update anchor positions & velocities from world / moving SubGridBodies
