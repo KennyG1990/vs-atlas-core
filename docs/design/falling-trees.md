@@ -1,6 +1,6 @@
 # Trees fall over
 
-**Wanted:** chop the bottom of a tree and the whole tree falls. It must not burst into blocks: it falls over by physics and stays lying there.
+**Goal:** chop the bottom of a tree and the whole tree falls. It must not burst into blocks: it falls over by physics and stays lying there.
 
 **State, 26 December 2026:** built, in the mod folder [`HeavyWorld`](../../HeavyWorld). All 31 kinds of tree that the game grows from one trunk fall and lie still on a test server. Not looked at in the running game yet.
 
