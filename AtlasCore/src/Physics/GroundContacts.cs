@@ -298,6 +298,8 @@ namespace AtlasCore.Physics
                 for (int i = 0; i < corners.Length; i += skip)
                 {
                     var f = corners[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r; if (!s.Sim.QueryFoot(p.X, p.Y, p.Z, .02, out _, out double u, out double v, out var top, out var n, out var goes, out _)) continue;
+                    // At the very edge the nearest plank that still reaches it can be one far ahead. It stands on none but the one below it.
+                    if ((top.X - p.X) * (top.X - p.X) + (top.Z - p.Z) * (top.Z - p.Z) > .02) continue;
                     double deep = (top.Y - p.Y) * n.Y, closing = (goes - lin - ang.Cross(r)).Dot(n);
                     // Whoever comes from above or from the bank stands on it. What comes up from far below does not get lifted onto it.
                     if (deep > .6 || deep > .35 && !known && deep - closing * dt > .1) continue;

@@ -285,11 +285,11 @@ namespace AtlasCore.Runtime
         const double Sight = 160;
 
         readonly List<Span> decks = new();
-        /// <summary>The bridges whose deck a body can touch. Nothing for all that are away from one, after comparing two boxes.</summary>
+        /// <summary>The bridges whose deck a body can touch. Nothing for all that are away from one, after comparing two boxes. A ship does not stand on the bridge that is tied to it.</summary>
         internal List<Span> Near(SubGridBody b)
         {
             if (reg.Spans.IsEmpty) return null; decks.Clear(); double far = b.BoundingRadius + 1; var p = b.Position;
-            foreach (var s in reg.Spans.Values) { var (lo, hi) = (s.Sim.Min, s.Sim.Max); if (s.Sim.State < 3 && p.X > lo.X - far && p.X < hi.X + far && p.Y > lo.Y - far && p.Y < hi.Y + far && p.Z > lo.Z - far && p.Z < hi.Z + far) decks.Add(s); }
+            foreach (var s in reg.Spans.Values) { var (lo, hi) = (s.Sim.Min, s.Sim.Max); if (s.Sim.State < 3 && p.X > lo.X - far && p.X < hi.X + far && p.Y > lo.Y - far && p.Y < hi.Y + far && p.Z > lo.Z - far && p.Z < hi.Z + far && !Array.Exists(s.Ends, e => e.Tie == RopeTie.Body && e.BodyId == b.Id)) decks.Add(s); }
             return decks.Count == 0 ? null : decks;
         }
 

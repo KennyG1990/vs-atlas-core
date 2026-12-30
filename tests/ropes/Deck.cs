@@ -33,8 +33,15 @@ static class DeckBench
         public void Step(double pull)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew(); if (Sled.Decks is { } on) foreach (var l in on) for (int k = 0; k < 4; k++) if (l.Kg[k] > 0) l.On.Sim.AddBodyLoad(l.U[k], l.Side[k], l.Kg[k], l.Kg[k] * l.Own); Bridge.Sim.Step(Dt, default);
-            Sled.LinearVelocity.Y -= Air.Gravity * Dt * (1 + Aboard / Sled.Mass); if (pull > 0 && Sled.LinearVelocity.X < pull) Sled.LinearVelocity.X = Math.Min(pull, Sled.LinearVelocity.X + 14 * Dt); GroundContacts.Solve(Sled, world, land, null, Dt, out _, Bridge.Sim.State < 3 ? decks : null); Work += clock.Elapsed.TotalMilliseconds; Steps++;
+            Sled.LinearVelocity.Y -= Air.Gravity * Dt * (1 + Aboard / Sled.Mass); if (pull > 0) Pull(pull); GroundContacts.Solve(Sled, world, land, null, Dt, out _, Bridge.Sim.State < 3 ? decks : null); Work += clock.Elapsed.TotalMilliseconds; Steps++;
             var (from, was) = (Sled.Position, Sled.RotationQuat); HungBench.Move(Sled, Dt); BodyContacts.Resolve(Sled, from, was, world, land, null);
+        }
+        /// <summary>A team five blocks ahead in the middle of the way pulls at the front of the sled, until it is fast enough. Pushed in the middle a sled turns across the bridge. The last bay before the bank is a ramp of 30 degrees under a heavy sled, and on dry planks that takes one and a half times its weight.</summary>
+        void Pull(double fast)
+        {
+            var front = Sled.LocalToWorld(new Vec3d(4, .3, 1)); var team = new Vec3d(front.X + 5, 10.3, 10); if (Bridge.Sim.QueryFoot(team.X, front.Y, team.Z, .3, out _, out _, out _, out var top, out _, out _, out _)) team.Y = top.Y + .3;
+            var way = (team - front).Normalize(); double now = Sled.LinearVelocity.Dot(way); if (now >= fast) return; var jolt = way * (Math.Min(fast - now, 20 * Dt) * Sled.Mass);
+            Sled.LinearVelocity += jolt * (1 / Sled.Mass); Sled.AngularVelocity += Sled.Spin(SubGridBody.Cross(front - Sled.Position, jolt));
         }
         public double Kg => Sled.Decks?.Sum(l => l.Kg.Sum()) ?? 0;
         public Vec3d Low(double x) => Sled.LocalToWorld(new Vec3d(x, 0, 1));
@@ -64,7 +71,8 @@ static class DeckBench
         }
         {
             // By hand: a load P in the middle of 16.4 blocks that hang 1.8 down pulls each of the two ropes with P * 16.4 / (8 * 1.8). That is 22 kN for 2 t and 89 kN for 8 t, and flax bears 39.
-            var two = new Scene(2000, 39240, .08, 2, 10.02); double when = 0, bore = 0; for (int k = 0; k < 14 / Dt; k++) { two.Step(2); bore = Math.Max(bore, two.Bridge.Sim.Strain); if (when == 0 && two.Bridge.Sim.State != 0) when = two.Low(2).X; } Check("a sled of two tons gets over a bridge of flax", two.Bridge.Sim.State == 0 && two.Low(0).X > 24 && Math.Abs(two.Low(2).Y - 10) < .1, $"now at {two.Low(0).X:0.0}, state {two.Bridge.Sim.State}, broke with the sled at {when:0.0}, bore {bore * 100:0} %");
+            // Its last bay is a ramp of 45 degrees, so at 2 m/s it goes up with about as much. A sled that is thrown up is faster.
+            var two = new Scene(2000, 39240, .08, 2, 10.02); double when = 0, bore = 0, up = 0; for (int k = 0; k < 14 / Dt; k++) { two.Step(2); bore = Math.Max(bore, two.Bridge.Sim.Strain); up = Math.Max(up, two.Sled.LinearVelocity.Y); if (when == 0 && two.Bridge.Sim.State != 0) when = two.Low(2).X; } Check("a sled of two tons gets over a bridge of flax", two.Bridge.Sim.State == 0 && two.Low(0).X > 24 && Math.Abs(two.Low(2).Y - 10) < .1 && bore < .85 && up < 3, $"now at {two.Low(0).X:0.0}, state {two.Bridge.Sim.State}, broke with the sled at {when:0.0}, bore {bore * 100:0} %, rose with {up:0.0} m/s at most");
             var s = new Scene(8000, 39240, .08, 2, 10.02); double at = 0; for (int k = 0; k < 12 / Dt; k++) { s.Step(2); if (at == 0 && s.Bridge.Sim.State != 0) at = s.Low(2).X; } Check("a sled of eight tons breaks it and falls", s.Bridge.Sim.State != 0 && s.Low(2).Y < 0, $"the bridge gave way with the sled at {at:0.0}, state {s.Bridge.Sim.State}, it bears {s.Bridge.Sim.Strain * 100:0} %, the sled at {s.Low(2).X:0.0} is {10 - s.Low(2).Y:0} blocks down, {s.Off():0.00} off the deck, presses with {s.Kg:0} of {s.Sled.Mass:0} kg");
         }
         {
