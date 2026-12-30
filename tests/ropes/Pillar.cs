@@ -2,8 +2,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using AtlasCore.Physics;
 using Vintagestory.API.MathTools;
+using Block = Vintagestory.API.Common.Block;
+using EnumBlockMaterial = Vintagestory.API.Common.EnumBlockMaterial;
+using IBlockAccessor = Vintagestory.API.Common.IBlockAccessor;
 
 static class PillarBench
 {
@@ -87,6 +91,15 @@ static class PillarBench
         int storey = 0; var house = Pillar.Under(0, 14, 0, (x, y, z) => { storey++; return y < 0 ? Soil : y == 10 ? Hay : y is > 10 and < 15 && x == 0 && z == 0 || y is >= 0 and < 10 && x == 0 && z == 0 ? Brick : null; }); Check("but a floor of a single layer is not the ground", house.Height > 10, $"{house.Height} heights are looked at");
         var wide = World(Brick, 40, 3, 3); for (int i = 0; i < 300; i++) Used(Pillar.Under(1, 39, 1, wide), At(40, 1000, 0)); var sw = Stopwatch.StartNew(); for (int i = 0; i < 300; i++) Used(Pillar.Under(1, 39, 1, wide), At(40, 1000, 0));
         Check("cheap enough to ask now and then", sw.Elapsed.TotalMilliseconds / 300 < .5, $"{sw.Elapsed.TotalMilliseconds / 300:0.000} ms for a tower of 40 by 3 by 3 blocks");
+        // The towers of a bridge as they are built: over its post, .48 thick, and with a saddle on top. They bear what they always did, however thin those two are. Asked by the code that asks in the game.
+        {
+            HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear(); HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>(); int id = 0; Block Of(string code, EnumBlockMaterial of, float side = 0, float high = 1) { var b = HungBench.Make(++id, code, 0, of, false); b.CollisionBoxes = new[] { new Cuboidf(side, 0, side, 1 - side, high, 1 - side) }; return b; }
+            var rock = Of("rock-granite", EnumBlockMaterial.Stone); var brick = Of("stonebricks-granite", EnumBlockMaterial.Stone); var wood = Of("planks-oak-ud", EnumBlockMaterial.Wood); var post = Of("anchor-east", EnumBlockMaterial.Wood, .26f, .8f); var saddle = Of("saddle-east", EnumBlockMaterial.Wood, .1f, .85f); var earth = Of("soil-medium-none", EnumBlockMaterial.Soil);
+            var part = typeof(AtlasCore.Runtime.SpanYard).GetMethod("Part", BindingFlags.NonPublic | BindingFlags.Instance, new[] { typeof(IBlockAccessor), typeof(BlockPos) }); var yard = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(AtlasCore.Runtime.SpanYard)); var at = new BlockPos(0);
+            Pillar Stands(Block foot, Block body, Block top, Block land) { HungBench.Yard.At.Clear(); for (int x = 0; x < 13; x++) for (int z = 0; z < 13; z++) for (int y = 0; y < 5; y++) HungBench.Yard.At[(x, y, z)] = y == 0 ? rock : land; HungBench.Yard.At[(6, 5, 6)] = foot; for (int y = 6; y < 15; y++) HungBench.Yard.At[(6, y, 6)] = body; HungBench.Yard.At[(6, 15, 6)] = top; return Pillar.Under(6, 15, 6, (x, y, z) => (PillarBlock?)part.Invoke(yard, new object[] { HungBench.Yard.Blocks, at.Set(x, y, z) })); }
+            double Pulled(Pillar p) => p.Used(new[] { new PillarPull(new V3(6.5, 15.9, 6.5), new V3(8000, -9000, 0)) }, out _); double solid = Pulled(Stands(wood, brick, wood, rock)), built = Pulled(Stands(post, brick, saddle, rock)), grown = Pulled(Stands(post, brick, saddle, earth)), oak = Pulled(Stands(post, wood, saddle, earth)), oakFull = Pulled(Stands(wood, wood, wood, rock));
+            Check("a tower over the post of its bridge bears what it always did", solid > .3 && solid < .9 && Math.Abs(built - solid) < .02 && Math.Abs(oak - oakFull) < .02, $"nine of brick use {100 * solid:0} % with full blocks at both ends and {100 * built:0} % as they are built, of oak {100 * oakFull:0} and {100 * oak:0} %"); Check("and no less on four of earth than on rock", Math.Abs(grown - built) < .01, $"{100 * grown:0} % on earth");
+        }
         Console.WriteLine(bad == 0 ? "PILLAR_BENCH ALL PASS" : $"PILLAR_BENCH {bad} FAILED"); return bad;
     }
 }

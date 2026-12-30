@@ -505,7 +505,8 @@ namespace AtlasCore.Runtime
         {
             var b = ba.GetBlock(at, BlockLayersAccess.Solid); if (b?.BlockMaterial is EnumBlockMaterial.Snow or EnumBlockMaterial.Leaves) return null;          // both lie on things and hold no tower up
             // Earth is piled up as easily as anything. Whether it is a hill is told by how much of it there is (Pillar.Massive), so nobody has to know who put it there.
-            return Part(ba, at, b, b?.BlockMaterial is EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Sand);
+            // In the tower of a bridge every block counts as a full one. It stands over the post of its bridge, half a block thick, and one stands there already that has borne its cables like that.
+            return Part(ba, at, b, b?.BlockMaterial is EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Sand) is { } part ? part with { Area = 1 } : null;
         }
 
         static PillarBlock? Part(IBlockAccessor ba, BlockPos at, Block b, bool piled = false)
