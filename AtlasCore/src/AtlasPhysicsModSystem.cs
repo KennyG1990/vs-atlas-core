@@ -1967,6 +1967,7 @@ namespace AtlasCore
         public void SetSpanSlat(Guid id, int index, bool present) => spans?.SetSlat(id, index, present);
         public void SetSpanSlatMass(Guid id, double slatKgPerBlock) => spans?.SetSlatMass(id, slatKgPerBlock);
         public void CutSpanCable(Guid id, bool rightSide, double along) => spans?.CutCable(id, rightSide, along);
+        public bool MendSpanCable(Guid id, bool rightSide, RopeEnd a, RopeEnd b) => spans?.MendCable(id, rightSide, a, b) == true;
         public event System.Action<ISpan> SpanBroke;
         public event System.Action<ISpan, bool> SpanCableCut;
         public event System.Action<ISpan, int> SpanEndCameOff;

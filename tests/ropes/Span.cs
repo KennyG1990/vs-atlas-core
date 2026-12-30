@@ -408,6 +408,16 @@ static class SpanBench
             double one = Fastest(was), two = Fastest(now); Check("a bridge that is saved right after the cut does not jerk when it is loaded", gap > 1.5 && two < one * 1.25 + .5, $"ends {gap:0.0} apart, fastest afterwards {one:0.0} blocks a second, saved and loaded {two:0.0}");
         }
 
+        // One torn cable is put back, wherever it tore, and also when it only came off its post. The deck comes level without a jump, somebody stands on it meanwhile, and then the bridge is the one it was.
+        foreach (var (what, right, along, off, kg) in new[] { ("torn in the middle", false, .5, -1, 0.0), ("torn near its post, somebody on it", true, .08, -1, 80.0), ("off its post", false, 0, 2, 0.0), ("off the other post, somebody on it", true, 0, 1, 80.0) })
+        {
+            Ribbon New() { var n = new Ribbon(0, 1.4, 12.87, .35, 18, 39240, .08); n.Lay(new V3(.5, .78, 0), new V3(.5, .78, 1.4), new V3(12.5, .78, 0), new V3(12.5, .78, 1.4)); return n; }
+            double fast = 0, most = 0; void Run(Ribbon r, double s, bool watch = false) { for (double t = 0; t < s; t += Dt) { if (kg > 0) r.AddRiderLoad(.45, right ? -.4 : .4, kg); r.Step(Dt, default); if (watch) { fast = Math.Max(fast, Math.Max(r.VL.Max(p => p.Length), r.VR.Max(p => p.Length))); most = Math.Max(most, r.Strain); } } }
+            var good = New(); Run(good, 12); var torn = New(); Run(torn, 4); if (off < 0) torn.SeverCable(right, (int)(torn.N * along)); else torn.ReleaseAnchor(off); Run(torn, 5); bool not = torn.Mend(!right); int before = torn.State; bool did = torn.Mend(right); Run(torn, .5, true); Run(torn, 3.5, true);
+            double level = Enumerable.Range(0, torn.N + 1).Max(i => Math.Abs(torn.L[i].Y - torn.R[i].Y)); Run(torn, 8, true); double apart = Enumerable.Range(0, torn.N + 1).Max(i => Math.Max((torn.L[i] - good.L[i]).Length, (torn.R[i] - good.R[i]).Length));
+            Check("one torn cable is put back, " + what, before == (right ? 2 : 1) && !not && did && torn.State == 0 && !torn.Mend(right) && level < .25 && apart < .05 && fast < 8 && most < .5 && Math.Abs(torn.Strain - good.Strain) < .02, $"after 4 s one side {level:0.00} lower at most, in the end {apart:0.000} from a whole one, fastest {fast:0.0} blocks a second, pull {most:P0} at most, then {torn.Strain:P1} and {good.Strain:P1}");
+        }
+
         // Nobody near the end of a bridge is held up by it, and everybody who has a foot on it is. Also where the last edge does not lie square to the bridge.
         {
             var wrong = new List<string>(); int asked = 0;
