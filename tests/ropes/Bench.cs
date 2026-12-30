@@ -117,6 +117,27 @@ static class Bench
         }
     }
 
+    /// <summary>The same brake with a load that swings, and with the chain run over a pulley. Only what pulls harder than six tons, at the lowest point of a swing too, takes chain out.</summary>
+    static void BrakesMore()
+    {
+        foreach (var (kg, lean) in new[] { (2500.0, .4), (4000, .4), (5000, .3), (5500, .15), (5900, .02), (5500, .4) })
+        {
+            var knot = new V3(.08, .56, 0); double far = 4.56; var at = knot + new V3(Math.Sin(lean) * far, -Math.Cos(lean) * far, 0);
+            var w = new Thing { Kg = kg, W = Block(kg, .5), At = at }; w.Force = t => new V3(0, -G * kg, 0); var r = Rope(at, knot, 4.57, 98100, 2.4); r.Stretch = .02; r.A = new RopeHold { On = w.W }; r.B = new RopeHold { From = knot }; r.Drum = new RopeDrum { Drag = 58860, Most = 40 }; double start = 0, least = 9;
+            double peak = kg * G * (3 - 2 * Math.Cos(lean)); bool holds = peak < 58860;
+            for (int k = 0; k < 24 / Dt; k++) { w.Before(); r.A.From = w.At; if (RopeLine.PiecesFor(r.Length, false) != r.Pieces) r.Resize(r.Length); if (Math.Abs(k * Dt - 4) < Dt / 2) start = r.Length; RopeLine.Step(new[] { r }, new[] { w.W }, Dt, null, null, null); w.After(); least = Math.Min(least, r.Length); }
+            Check($"a brake of 6 t with {kg:0} kg that swing by {lean:0.00}, up to {peak / G:0} kg, {(holds ? "holds" : "slips")}", (holds ? Math.Abs(r.Length - start) < .01 : r.Length > 4.6) && least > 4.56, $"{r.Length - start:0.0000} blocks went out in 20 seconds, {r.Length - 4.57:0.000} in all");
+        }
+        foreach (double kg in new[] { 300.0, 2500, 5000, 5800, 6500 })
+        {
+            var sheave = new V3(4, 0, 0); var knot = new V3(0, 0, 0); var w = new Thing { Kg = kg, W = Block(kg, .5), At = new V3(4, -4.5, 0) }; w.Force = t => new V3(0, -G * kg, 0) - t.W.V * (kg * .05);
+            var r = Rope(new V3(4, -4, 0), knot, 8, 98100, 2.4); r.Stretch = .02; r.A = new RopeHold { On = w.W, Arm = new V3(0, .5, 0) }; r.B = new RopeHold { From = knot }; r.Guides = new[] { new RopeGuideHold { Hold = new RopeHold { From = sheave }, Friction = 0 } }; r.Drum = new RopeDrum { Drag = 58860, Most = 40 }; double at = 0, lo = 1e9, hi = 0, least = 9; bool holds = kg * G < 58860;
+            for (int k = 0; k < 8 / Dt; k++) { w.Before(); r.A.From = w.At + r.A.Arm; if (RopeLine.PiecesFor(r.Length, false) != r.Pieces) r.Resize(r.Length); if (Math.Abs(k * Dt - 6) < Dt / 2) at = r.Length; RopeLine.Step(new[] { r }, new[] { w.W }, Dt, null, null, null); w.After(); least = Math.Min(least, r.Length); if (k * Dt > 6) { lo = Math.Min(lo, r.Tension); hi = Math.Max(hi, r.Tension); } }
+            // Close to six tons the first bounce on the new chain is more than the brake holds.
+            Check($"a brake of 6 t with {kg:0} kg over a pulley {(holds ? "holds" : "slips")}", (holds ? Math.Abs(r.Length - at) < .001 && r.Length < (kg > 5500 ? 8.5 : 8.02) && hi < lo * 1.05 + 200 && Math.Abs(hi - kg * G) < kg * G * .1 + 300 : r.Length > at + .5) && least > 7.98, $"{r.Length - 8:0.000} blocks went out in all, the load hangs {-4.5 - w.At.Y:0.00} lower, pull {lo:0} to {hi:0} N");
+        }
+    }
+
     /// <summary>A shaft winds a chain in at a steady pace, whatever hangs on it, as long as it is strong enough. When the end is stuck it stops before anything breaks.</summary>
     static void Wound()
     {
@@ -154,7 +175,7 @@ static class Bench
         if (only.Length > 0 && only[0] == "span") { System.Environment.ExitCode = SpanBench.All(); return; }
         if (only.Length > 0 && only[0] == "down") { LetDown(); return; }
         if (only.Length > 0 && only[0] == "wound") { Wound(); return; }
-        if (only.Length > 0 && only[0] == "brakes") { Brakes(); return; }
+        if (only.Length > 0 && only[0] == "brakes") { Brakes(); BrakesMore(); return; }
         if (only.Length > 0 && only[0] == "edges") { Edges(only.Length > 1); return; }
         if (only.Length > 0 && only[0] == "freed") { Freed(); return; }
         if (only.Length > 0) { Legs(); Console.WriteLine($"failures {bad}"); return; }
@@ -251,7 +272,7 @@ static class Bench
             string first = null; Run(20, new() { r }, new() { w }, t => { hull.Middle = w.At; if (first == null && w.At.Y < -1) first = $"passed at {t:0.00} s: {Say()}"; }); double each = r.Load[0], book = kg * G / 2 / (high / Math.Sqrt(high * high + side * side));
             Check($"{kg / 1000:0.0} t, {wide} wide, on one rope that goes under it", w.At.Y > -.6 && Math.Abs(each / book - 1) < .1, $"sunk {-w.At.Y:0.00}, each side pulls {each:0} N, books say {book:0}"); if (first != null || Environment.GetEnvironmentVariable("SAY") != null) Console.WriteLine("     " + first + "\n     " + Say());
         }
-        Legs(); Freed(); Edges(false); Brakes(); Wound(); LetDown();
+        Legs(); Freed(); Edges(false); Brakes(); BrakesMore(); Wound(); LetDown();
         {   // a drum: a block of stone on iron chain falls with it, a brake catches it, somebody winds it up again
             (Thing, RopeLine) Drop(double kg, double chain, RopeDrum drum, double breaks = 98100, double weight = 2.4) { var w = new Thing { Kg = kg, W = Block(kg, .5), At = new V3(0, 50 - chain, 0), Force = t => new V3(0, -G * t.Kg, 0) }; var r = Rope(w.At, new V3(0, 50, 0), chain, breaks, weight); r.Stretch = .02; r.A = new RopeHold { On = w.W }; r.B = Fix(0, 50, 0); r.Drum = drum; return (w, r); }
             void Go(double sec, Thing w, RopeLine r, Func<bool> until = null) { for (int k = 0; k < sec / Dt && until?.Invoke() != true; k++) { w.Before(); r.A.From = w.At; if (RopeLine.PiecesFor(r.Length, false) != r.Pieces) r.Resize(r.Length); RopeLine.Step(new List<RopeLine> { r }, new[] { w.W }, Dt, null, null, null); w.After(); } }
