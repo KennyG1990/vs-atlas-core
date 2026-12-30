@@ -189,6 +189,7 @@ public sealed partial class FieldChecks
     }
 
     // The same for a player. Where they stand on the deck the server hears from their own game, but their place in the world is the one that game drew them at, a tenth of a second and more behind the ship.
+    // Their motion on the server is their way over the ground, so the speed of the ship is in it.
     // An animal takes the player's part, and the blows are asked for directly, so that nothing else moves it.
     void Told()
     {
@@ -198,22 +199,26 @@ public sealed partial class FieldChecks
         var deck=physics.Assemble("Ship",cells,new Dictionary<string,string>());ba.SetBlock(wood,P(0,74,0));var crate=physics.Assemble("Crate",new[]{P(0,74,0)},new Dictionary<string,string>());
         var who=api.World.ClassRegistry.CreateEntity(api.World.GetEntityType(new AssetLocation("game:wolf-eurasian-adult-male")));who.Pos.SetPos(P(4,71,0).ToVec3d().Add(.5,.001,.5));api.World.SpawnEntity(who);
         var health=who.GetBehavior<EntityBehaviorHealth>();var drawn=who.Pos.XYZ;var stands=deck.WorldToLocal(drawn);double half=who.CollisionBox.X2,now=1e6;var was=told.GetValue(null);
-        System.Func<long,(Guid Body,Vec3d Local)?> tell=id=>id==who.EntityId?(deck.Id,stands):null;var hurt=new Dictionary<double,List<string>>{[0]=new(),[6]=new()};
+        System.Func<long,(Guid Body,Vec3d Local)?> tell=id=>id==who.EntityId?(deck.Id,stands):null;var hurt=new Dictionary<(double Slides,double Runs),List<string>>{[(0,0)]=new(),[(0,5)]=new(),[(6,0)]=new()};int afar=0;
         try
         {
             told.SetValue(null,tell);
-            foreach(double slides in new[]{0.0,6})foreach(double ship in new[]{6.0,8})foreach(double late in new[]{0,.1,.15,.4})for(double gap=.05;gap<4;gap+=.1)
+            foreach(var (slides,runs) in hurt.Keys)foreach(double ship in new[]{6.0,8})foreach(double late in new[]{0,.1,.15,.4})for(double gap=.05;gap<4;gap+=.1)
             {
                 void Put(ISubGridBody b,Vec3d local,Vec3d at,double speed){b.SetPose(b.Position+(at-b.LocalToWorld(local)),new AtlasQuatD(0,0,0,1));b.LinearVelocity=new Vec3d(speed,0,0);b.AngularVelocity=new Vec3d();}
                 var real=drawn.AddCopy(ship*late,0,0);Put(deck,stands,real,ship);Put(crate,new Vec3d(1,0,.5),real.AddCopy(-half-gap,.05,0),ship+slides);
-                health.Health=health.MaxHealth;who.Pos.SetPos(drawn);who.Pos.Motion.Set(0,0,0);now+=5;
+                health.Health=health.MaxHealth;who.Pos.SetPos(drawn);who.Pos.Motion.Set((ship-runs)/60,0,0);now+=5;
                 deal.Invoke(null,new object[]{reg,api,now,.025,new List<KeyValuePair<long,Guid>>()});
-                if(health.Health<health.MaxHealth-.1)hurt[slides].Add(FormattableString.Invariant($"ship at {ship}, {late} s behind, crate {gap:F2} away"));
+                if(health.Health<health.MaxHealth-.1)hurt[(slides,runs)].Add(FormattableString.Invariant($"ship at {ship}, {late} s behind, crate {gap:F2} away"));
+                if(slides>0&&gap>.3&&health.Health<health.MaxHealth-.1)afar++;
             }
         }
         finally{told.SetValue(null,was);physics.RemoveBody(crate.Id);physics.RemoveBody(deck.Id);who.Die(EnumDespawnReason.Removed);}
-        Log($"a player on a moving ship: struck {hurt[0].Count} times by a crate that rides along ({string.Join("; ",hurt[0].Take(4))}), {hurt[6].Count} times by one that slides at them ({string.Join("; ",hurt[6].Take(4))})");
-        Check(hurt[0].Count==0,"a crate that rides along leaves the player beside it whole");
-        Check(hurt[6].Count>0,"a crate that slides at a player on a moving ship strikes them");
+        Log($"a player on a moving ship: struck {hurt[(0,0)].Count} times by a crate that rides along ({string.Join("; ",hurt[(0,0)].Take(4))}), {hurt[(0,5)].Count} times when they run into it ({string.Join("; ",hurt[(0,5)].Take(4))}), {hurt[(6,0)].Count} times by one that slides at them ({string.Join("; ",hurt[(6,0)].Take(4))}), {afar} of them before it was there");
+        Check(hurt[(0,0)].Count==0,"a crate that rides along leaves the player beside it whole");
+        Check(hurt[(0,5)].Count==0,"nor does it hurt to run into one that stands still on the deck");
+        // At both speeds of the ship, and however far behind the player is drawn.
+        Check(new[]{6,8}.All(ship=>new[]{"0","0.1","0.15","0.4"}.All(late=>hurt[(6,0)].Any(s=>s.StartsWith($"ship at {ship}, {late} s behind")))),"a crate that slides at a player on a moving ship strikes them");
+        Check(afar==0,"and it strikes them where they stand, not where they were drawn");
     }
 }
