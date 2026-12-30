@@ -577,7 +577,8 @@ namespace AtlasCore.Runtime
                     reg.SpanCarriers.TryRemove(kv.Key, out _);
                     continue;
                 }
-                if (ent is EntityPlayer) continue;
+                // Players are taken along on their own computer, and so is the animal they steer.
+                if (ent is EntityPlayer || ent.GetInterface<IMountable>()?.Controller is EntityPlayer) continue;
                 var st = kv.Value;
                 if (span.Sim.SampleSurface(st.U, st.V, out var nowSurf, out _, out _))
                 {

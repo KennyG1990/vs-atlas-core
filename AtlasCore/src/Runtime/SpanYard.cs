@@ -297,8 +297,7 @@ namespace AtlasCore.Runtime
                     reg.SpanCarriers.TryRemove(kv.Key, out _);
                     continue;
                 }
-                double kg = e is EntityHumanoid ? 80.0 : System.Math.Max(5.0, e.Properties?.Weight ?? 25.0);
-                sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, kg);
+                sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, WithRiders(e));
             }
 
             foreach (var span in reg.Spans.Values)
@@ -341,6 +340,14 @@ namespace AtlasCore.Runtime
 
                 if (snapped) HandleStateChange(span, wasState, span.Sim.WorstRight, fromOverload: true);
             }
+        }
+
+        /// <summary>What somebody presses on the deck with, and everybody who sits on them.</summary>
+        internal static double WithRiders(Entity e)
+        {
+            double kg = Own(e); if (e.GetInterface<IMountable>()?.Seats is { } seats) foreach (var s in seats) if (s?.Passenger is { } p && p != e) kg += Own(p);
+            return kg;
+            static double Own(Entity e) => e is EntityHumanoid ? 80.0 : System.Math.Max(5.0, e.Properties?.Weight ?? 25.0);
         }
 
         void CheckAnchors(Span span)
