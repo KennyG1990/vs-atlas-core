@@ -1837,7 +1837,8 @@ namespace AtlasCore
             if (path.StartsWith("hay-")) return false;          // a plant to the game, but somebody cut it, bound it and put it there
             if (b.BlockMaterial is EnumBlockMaterial.Air or EnumBlockMaterial.Water or EnumBlockMaterial.Soil or EnumBlockMaterial.Gravel or EnumBlockMaterial.Sand
                 or EnumBlockMaterial.Plant or EnumBlockMaterial.Leaves or EnumBlockMaterial.Snow or EnumBlockMaterial.Ice or EnumBlockMaterial.Lava or EnumBlockMaterial.Fire or EnumBlockMaterial.Mantle) return true;
-            return path.StartsWith("rock-") || path.StartsWith("ore-") || path.StartsWith("looseboulders") || path.StartsWith("loosestones");
+            // A reef is stone to the game, but it grew there. What people make of coral is called otherwise: fencecoral, cobblestone-coral.
+            return path.StartsWith("rock-") || path.StartsWith("ore-") || path.StartsWith("looseboulders") || path.StartsWith("loosestones") || path.StartsWith("reef") || path.StartsWith("coral-");
         }
 
         /// <summary>A hull taken out of water would leave a hole in it. Still water beside the hole closes over it, including submerged dry cabin spaces inside a launched hull.</summary>
