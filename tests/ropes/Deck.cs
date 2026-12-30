@@ -29,18 +29,26 @@ static class DeckBench
             Bridge.Sim.Lay(new V3(7.8, 10, l), new V3(7.8, 10, r), new V3(24.2, 10, l), new V3(24.2, 10, r)); for (int i = 0; i < 400; i++) Bridge.Sim.Step(Dt, default); decks = new() { Bridge };
             Sled = new SubGridBody(Guid.NewGuid(), "sled", new Vec3d(), world); for (int i = 0; i < 4; i++) for (int z = 0; z < 2; z++) Sled.SetBlock(i, 0, z, "game:planks"); _ = Sled.Map; Sled.SetPose(Sled.Position + (new Vec3d(x, y, 9) - Sled.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1));
         }
+        public SubGridBody Cargo;
+        /// <summary>A stone two blocks long and two wide on top of it.</summary>
+        public Scene With(double kg)
+        {
+            HungBench.Make(3, "stone", 0, EnumBlockMaterial.Stone, false).Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse(FormattableString.Invariant($"{{\"atlasMass\":{kg / 4}}}"))); Cargo = new SubGridBody(Guid.NewGuid(), "stone", new Vec3d(), world);
+            for (int i = 0; i < 2; i++) for (int z = 0; z < 2; z++) Cargo.SetBlock(i, 0, z, "game:stone"); _ = Cargo.Map; Cargo.SetPose(Cargo.Position + (Sled.LocalToWorld(new Vec3d(1, 1.001, 0)) - Cargo.LocalToWorld(new Vec3d())), Sled.Rotation); return this;
+        }
         /// <summary>One step in the order of the server: first the bridge with what stands on it, then the body.</summary>
         public void Step(double pull)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew(); if (Sled.Decks is { } on) foreach (var l in on) for (int k = 0; k < 4; k++) if (l.Kg[k] > 0) l.On.Sim.AddBodyLoad(l.U[k], l.Side[k], l.Kg[k], l.Kg[k] * l.Own); Bridge.Sim.Step(Dt, default);
-            Sled.LinearVelocity.Y -= Air.Gravity * Dt * (1 + Aboard / Sled.Mass); if (pull > 0) Pull(pull); GroundContacts.Solve(Sled, world, land, null, Dt, out _, Bridge.Sim.State < 3 ? decks : null); Work += clock.Elapsed.TotalMilliseconds; Steps++;
-            var (from, was) = (Sled.Position, Sled.RotationQuat); HungBench.Move(Sled, Dt); BodyContacts.Resolve(Sled, from, was, world, land, null);
+            Sled.LinearVelocity.Y -= Air.Gravity * Dt * (1 + Aboard / Sled.Mass); if (pull > 0) Pull(pull); Sled.Grounded = GroundContacts.Solve(Sled, world, land, null, Dt, out _, Bridge.Sim.State < 3 ? decks : null); Work += clock.Elapsed.TotalMilliseconds; Steps++;
+            var (from, was) = (Sled.Position, Sled.RotationQuat); HungBench.Move(Sled, Dt); BodyContacts.Resolve(Sled, from, was, world, land, null); Sled.Footing.Step(Dt); if (Cargo == null) return;
+            var below = new List<SubGridBody> { Sled }; Cargo.LinearVelocity.Y -= Air.Gravity * Dt; Cargo.Grounded = GroundContacts.Solve(Cargo, world, land, below, Dt, out _, Bridge.Sim.State < 3 ? decks : null); (from, was) = (Cargo.Position, Cargo.RotationQuat); HungBench.Move(Cargo, Dt); BodyContacts.Resolve(Cargo, from, was, world, land, below); Cargo.Footing.Step(Dt);
         }
-        /// <summary>A team five blocks ahead in the middle of the way pulls at the front of the sled, until it is fast enough. Pushed in the middle a sled turns across the bridge. The last bay before the bank is a ramp of 30 degrees under a heavy sled, and on dry planks that takes one and a half times its weight.</summary>
+        /// <summary>A team five blocks ahead in the middle of the way pulls at the front of the sled, until it is fast enough. Pushed in the middle a sled turns across the bridge. The last bay before the bank is a ramp of up to 37 degrees under a heavy sled, and on dry planks that takes twice its weight.</summary>
         void Pull(double fast)
         {
             var front = Sled.LocalToWorld(new Vec3d(4, .3, 1)); var team = new Vec3d(front.X + 5, 10.3, 10); if (Bridge.Sim.QueryFoot(team.X, front.Y, team.Z, .3, out _, out _, out _, out var top, out _, out _, out _)) team.Y = top.Y + .3;
-            var way = (team - front).Normalize(); double now = Sled.LinearVelocity.Dot(way); if (now >= fast) return; var jolt = way * (Math.Min(fast - now, 20 * Dt) * Sled.Mass);
+            var way = (team - front).Normalize(); double now = Sled.LinearVelocity.Dot(way); if (now >= fast) return; var jolt = way * Math.Min((fast - now) * Sled.Mass, 26 * Dt * (Sled.Mass + (Cargo?.Mass ?? 0)));
             Sled.LinearVelocity += jolt * (1 / Sled.Mass); Sled.AngularVelocity += Sled.Spin(SubGridBody.Cross(front - Sled.Position, jolt));
         }
         public double Kg => Sled.Decks?.Sum(l => l.Kg.Sum()) ?? 0;
@@ -68,6 +76,10 @@ static class DeckBench
             var s = new Scene(600, 98100, .02, 14, 10); for (int k = 0; k < 8 / Dt; k++) s.Step(0); double lo = 9e9, hi = -9e9, a = 9e9, b = 0; for (int k = 0; k < 8 / Dt; k++) { s.Step(0); double y = s.Low(2).Y; (lo, hi) = (Math.Min(lo, y), Math.Max(hi, y)); (a, b) = (Math.Min(a, s.Kg), Math.Max(b, s.Kg)); }
             Check("a sled that stands on a bridge stands still", hi - lo < .02 && Math.Abs((a + b) / 2 - 600) < 30 && b - a < 60, $"moves by {hi - lo:0.000} in eight seconds, presses with {a:0} to {b:0} kg of 600");
             Check("and costs little", s.Work / s.Steps < .1, $"{s.Work / s.Steps * 1000:0} millionths of a second for each step, bridge and sled together");
+            // What a light sled carries can be many times its own weight.
+            var laden = new Scene(300, 98100, .02, 14, 10); for (int k = 0; k < 6 / Dt; k++) laden.Step(0); laden.With(2600); for (int k = 0; k < 15 / Dt; k++) laden.Step(0); double lies = Math.Abs(laden.Cargo.LocalToWorld(new Vec3d()).DistanceTo(laden.Sled.LocalToWorld(new Vec3d(1, 1, 0)))); Check("a stone of 2.6 t on a sled of 300 kg weighs on the bridge", Math.Abs(laden.Kg - 2900) < 150 && lies < .15 && laden.Bridge.Sim.State == 0, $"{laden.Kg:0} kg of 2900, the stone has moved {lies:0.00} on the sled");
+            // Only on the level: where the sled tips over the edge of the bank onto a bridge that sags, a stone that is not tied down slides off.
+            var goes = new Scene(300, 98100, .02, 1, 10.02).With(1200); double fast = 0; for (int k = 0; k < 7.5 / Dt; k++) { goes.Step(Math.Min(1.4, .4 * k * Dt)); fast = Math.Max(fast, goes.Sled.LinearVelocity.X); } double slid = goes.Cargo.LocalToWorld(new Vec3d()).DistanceTo(goes.Sled.LocalToWorld(new Vec3d(1, 1, 0))); Check("a stone of 1.2 t is drawn along on it", goes.Low(0).X > 3.5 && slid < .15 && fast is > .5 and < 1.5, $"now at {goes.Low(0).X:0.0}, {fast:0.00} blocks a second, the stone has moved {slid:0.00} on the sled");
         }
         {
             // By hand: a load P in the middle of 16.4 blocks that hang 1.8 down pulls each of the two ropes with P * 16.4 / (8 * 1.8). That is 22 kN for 2 t and 89 kN for 8 t, and flax bears 39.

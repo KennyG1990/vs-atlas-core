@@ -575,7 +575,7 @@ namespace AtlasCore
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X * System.Math.Pow(0.997, part), body.LinearVelocity.Y * System.Math.Pow(0.988, part), body.LinearVelocity.Z * System.Math.Pow(0.997, part));
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X * spin, body.AngularVelocity.Y * System.Math.Pow(0.98, part), body.AngularVelocity.Z * spin);
                 }
-                var near = Near(body, list);
+                var near = Near(body, list); if (body.Sprung = Wheeled(body)) body.TakePressed();
                 bool heldWorld = false;
                 bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld, spans?.Near(body));
 
@@ -598,6 +598,7 @@ namespace AtlasCore
                 bool wheeledFloor = Wheeled(body) && ApplyBodyTerrainFloor(body, sapi.World, reg, out worldFloorHit);
                 body.Grounded = Wheeled(body) ? (wheeledFloor || body.WheelOnWorld || body.CarrierBodyId != null) : held;
                 body.GroundedOnWorld = Wheeled(body) ? (worldFloorHit || body.WheelOnWorld) : heldWorld;
+                body.Footing.Step(bDt);
                 if (loadedFootprintBuf.Contains(body.Id))
                     body.SupportedByWorld = body.SubmergedBlocks > 0 || body.GroundedOnWorld;
 
@@ -920,6 +921,14 @@ namespace AtlasCore
             return list;
         }
 
+        public double WeightOnGround(Guid bodyId)
+        {
+            var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); if (sapi == null || reg == null || !reg.Bodies.TryGetValue(bodyId, out var body)) return 0;
+            // Who has slept since the world was opened has never been weighed. Half a second awake is enough.
+            foreach (var b in reg.Bodies.Values) if (b.IsSleeping && !b.IsAnchored && b.Axle == null && !b.Footing.Known && b.Position.DistanceTo(body.Position) < b.BoundingRadius + body.BoundingRadius + 1) b.Wake();
+            return Footing.OnGround(body, reg.Bodies.Values, b => { double kg = 0; Tread(b, (_, one) => kg += one); return kg; });
+        }
+
         /// <summary>A sleeping deck wakes when somebody steps on it or off it who could move it, and when what it lies on has gone.</summary>
         void Doze(SideRegistry reg, List<SubGridBody> list, double dt)
         {
@@ -943,7 +952,7 @@ namespace AtlasCore
             }
         }
 
-        static bool ApplyBodyTerrainFloor(SubGridBody body, IWorldAccessor world, SideRegistry reg, out bool worldFloorHit)
+        internal static bool ApplyBodyTerrainFloor(SubGridBody body, IWorldAccessor world, SideRegistry reg, out bool worldFloorHit)
         {
             var min = body.LocalMin; var hangs = body.Map.HungAt;
             double maxPen = 0.0;
@@ -993,7 +1002,10 @@ namespace AtlasCore
             {
                 body.Position = new Vec3d(body.Position.X, body.Position.Y + maxPen, body.Position.Z);
                 if (body.LinearVelocity.Y < 0.0)
+                {
+                    double push = -body.LinearVelocity.Y * body.Moves; if (deckHit != null) body.Footing.On(deckHit, push); else body.Footing.OnLand(push);
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X, 0.0, body.LinearVelocity.Z);
+                }
                 if (deckHit != null)
                     body.CarrierBodyId ??= deckHit.Id;
             }

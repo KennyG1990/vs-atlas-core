@@ -398,6 +398,7 @@ namespace AtlasCore.Physics
             double c = a.Mass * 8.8 * j.Spec.Damping;
             double normalForce = System.Math.Max(0.0, k * comp - c * vN);
             a.AddForce(upW * (normalForce * forceScale), mountW);
+            double push = normalForce * forceScale * subDt * 4; if (push > 0) { if (carrierHit != null) a.Footing.On(carrierHit, push); else a.Footing.OnLand(push); }
 
             // Lateral tire grip scaled by steer angle so bogies turn cleanly instead of sliding sideways.
             var rightLocal = new Vec3d(System.Math.Cos(j.Spec.SteerAngleRad), 0, -System.Math.Sin(j.Spec.SteerAngleRad));

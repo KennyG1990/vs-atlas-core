@@ -570,6 +570,11 @@ namespace AtlasCore.Api
         /// <summary>Server only: everyone and everything standing aboard this body right now — their weight in kilograms and local position on the body.</summary>
         IReadOnlyList<(double Kg, Vec3d Local)> RidersOn(Guid bodyId);
         /// <summary>
+        /// Server only. Kilograms that a body passes on to the ground: itself, who is aboard, and what lies on it, hangs on it or is joined to it, as far as neither water nor gas, a rope or another body bears it.
+        /// Right while it is at rest, up to a second late after something has changed. The deck of a bridge and another body are no ground. Nought when it touches none, or hangs on an axle. What is anchored passes on everything.
+        /// </summary>
+        double WeightOnGround(Guid bodyId);
+        /// <summary>
         /// Server only: the way from where somebody stands to a place on the same body, both in the body's own space, over decks and stairs, up ladders if they can climb, and through doors if they open them.
         /// Null: there is none. Whoever walks with the game's own path finder needs no call at all: send them to a place in the world, and aboard they take this way.
         /// </summary>

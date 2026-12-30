@@ -24,7 +24,7 @@ static class LoadBench
     static IWorldAccessor World()
     {
         HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear(); HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>();
-        HungBench.Make(2, "planks", 0, EnumBlockMaterial.Wood, false); HungBench.Make(4, "stone", 0, EnumBlockMaterial.Stone, false); var cloth = HungBench.Make(5, "cloth", 0, EnumBlockMaterial.Cloth, false); cloth.Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasCloth\":true,\"atlasMassKg\":2}"));
+        HungBench.Make(2, "planks", 0, EnumBlockMaterial.Wood, false); HungBench.Make(4, "stone", 0, EnumBlockMaterial.Stone, false); var cloth = HungBench.Make(5, "cloth", 0, EnumBlockMaterial.Cloth, false); cloth.Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasCloth\":true,\"atlasMass\":2}"));
         return DispatchProxy.Create<IWorldAccessor, HungBench.Yard>();
     }
     /// <summary>An open hull, five wide, three high and nine long, room for 42 cubic metres. With a balloon above it if wanted.</summary>

@@ -48,15 +48,16 @@ namespace AtlasCore.Physics
         /// <summary>A body as the sums need it: how it moves, and how it gives way when it is pushed.</summary>
         sealed class Moving
         {
-            public readonly SubGridBody Body; public V3 V, W; public readonly double Give; public readonly bool Fixed; readonly M3 turn; readonly double[] inv; readonly Axle axle; readonly V3 along, arm; readonly double ease;
-            public Moving(SubGridBody b) { Body = b; V = Rope.Of(b.LinearVelocity); W = Rope.Of(b.AngularVelocity); Fixed = b.IsAnchored || b.Axle != null; Give = 1 / b.Moves; turn = b.Turn; inv = b.InverseInertia;
+            public readonly SubGridBody Body; public V3 V, W; readonly double give, up, turns; public double Up => up; public readonly bool Fixed; readonly M3 turn; readonly double[] inv; readonly Axle axle; readonly V3 along, arm; readonly double ease;
+            /// <param name="laden">How many times its own weight it stands there with. What lies on it goes up, down and over with it. Sideways it has to be dragged along by friction.</param>
+            public Moving(SubGridBody b, double laden = 1) { Body = b; V = Rope.Of(b.LinearVelocity); W = Rope.Of(b.AngularVelocity); Fixed = b.IsAnchored || b.Axle != null; give = 1 / b.Moves; up = give / laden; turns = 1 / laden; turn = b.Turn; inv = b.InverseInertia;
                 if ((axle = b.Axle) != null) (along, arm, ease) = (Rope.Of(axle.Along), Rope.Of(b.Position - axle.At), 1 / axle.Inertia(b)); }
-            V3 Spun(V3 t) { t = turn.In(t); return turn.Out(inv[0] * t.X + inv[3] * t.Y + inv[4] * t.Z, inv[3] * t.X + inv[1] * t.Y + inv[5] * t.Z, inv[4] * t.X + inv[5] * t.Y + inv[2] * t.Z); }
+            public V3 Spun(V3 t) { t = turn.In(t) * turns; return turn.Out(inv[0] * t.X + inv[3] * t.Y + inv[4] * t.Z, inv[3] * t.X + inv[1] * t.Y + inv[5] * t.Z, inv[4] * t.X + inv[5] * t.Y + inv[2] * t.Z); }
             public V3 At(V3 r) => V + W.Cross(r);
             /// <summary>What hangs on an axle can only turn: a push on it is a push on a lever.</summary>
             double Lever(V3 r, V3 n) => (r + arm).Cross(n).Dot(along);
-            public double Gives(V3 r, V3 n) { if (axle == null) return Give + Spun(r.Cross(n)).Cross(r).Dot(n); double l = Lever(r, n); return l * l * ease; }
-            public void Kick(V3 r, V3 j) { if (axle != null) { W = along * (W.Dot(along) + Lever(r, j) * ease); V = W.Cross(arm); return; } V += j * Give; W += Spun(r.Cross(j)); }
+            public double Gives(V3 r, V3 n) { if (axle == null) return give * (n.X * n.X + n.Z * n.Z) + up * n.Y * n.Y + Spun(r.Cross(n)).Cross(r).Dot(n); double l = Lever(r, n); return l * l * ease; }
+            public void Kick(V3 r, V3 j) { if (axle != null) { W = along * (W.Dot(along) + Lever(r, j) * ease); V = W.Cross(arm); return; } V += new V3(j.X * give, j.Y * up, j.Z * give); W += Spun(r.Cross(j)); }
             public void Tell() { Body.LinearVelocity = Rope.Of(V); Body.AngularVelocity = Rope.Of(W); }
         }
 
@@ -254,7 +255,7 @@ namespace AtlasCore.Physics
                 double falls = -(lin + ang.Cross(r)).Y; if (falls >= .5) RecordLand(p, own, new V3(0, 1, 0), falls, on.BlockMaterial, true);
             }
             if (decks != null) foreach (var s in decks) Deck(s);
-            if (hits == null) { if (body.Decks != null) Bear(null); return false; }
+            if (hits == null) { if (body.Decks != null) Bear(null); body.TakePressed(); (body.HeldV, body.HeldW) = (Rope.Of(body.LinearVelocity), Rope.Of(body.AngularVelocity)); return false; }
             if (hasLandStrike)
             {
                 // Map the struck grid corner to the outermost solid cell facing the terrain along -nLocal (never bypassing outer armor/sheathing to an inner backing cell).
@@ -314,11 +315,12 @@ namespace AtlasCore.Physics
             // follow it and the deck the push, each a little too late, and in half a minute a sled that stands still would rock itself off the bridge.
             void Bear(Contact[] c)
             {
-                double all = 0; if (c != null) foreach (var h in c) if (h.N.Y > .3) all += h.Push * h.N.Y; bool touches = all > 0;
+                // On a deck that sags its ends stand on a slope, and there friction bears a part.
+                double all = 0; if (c != null) foreach (var h in c) if (h.N.Y > .3) all += h.Push * h.N.Y + h.Rub.Y; bool touches = all > 0;
                 foreach (var l in body.Decks)
                 {
-                    double mine = 0; if (touches) foreach (var h in c) if (h.Deck == l.On) mine += h.Push * h.N.Y;
-                    if (mine > 0) { l.Off = 0; l.Part += (mine / all - l.Part) * System.Math.Min(1, dt / .2); l.Rests += (all / dt / Air.Gravity / body.Mass - l.Rests) * dt; l.Rests = System.Math.Clamp(l.Rests, 0, 4); }
+                    double mine = 0; if (touches) foreach (var h in c) if (h.Deck == l.On) mine += h.Push * h.N.Y + h.Rub.Y;
+                    mine = System.Math.Min(mine, all); if (mine > 0) { l.Off = 0; l.Part += (mine / all - l.Part) * System.Math.Min(1, dt / .2); l.Rests += (all / dt / Air.Gravity / body.Mass - l.Rests) * dt; l.Rests = System.Math.Clamp(l.Rests, 0, 4 + body.Footing.Borne / body.Mass); }
                     else if ((l.Off += dt) > .15 || touches) l.Part -= l.Part * System.Math.Min(1, dt / .1);
                     // On a rope or in the water it needs less, with somebody aboard or after a fall more. Whatever is close to its own weight is that.
                     double rests = l.Rests < .8 ? l.Rests / .8 : l.Rests < 1.03 ? 1 : l.Rests; l.Own = System.Math.Min(1, 1 / System.Math.Max(rests, 1e-6));
@@ -351,13 +353,40 @@ namespace AtlasCore.Physics
                     body, strike.On, strike.R, strike.N, cell, at + (count == 0 ? strike.R : centre * (1.0 / count)));
             }
             var me = new Moving(body); var others = new Moving[c.Length];
+            // What stands on something itself is firm for whoever rests on it, however light it is, and hands the weight on to what is below. Else a stone would push the sled below it out of the way
+            // before the ground can hold it, and sink in. A blow is shared as ever.
+            bool Rests(in Contact h, Moving o) => o is { Fixed: false } && h.N.Y > .5 && o.Body.Grounded && !o.Body.Sprung && (o.At(h.Ro) - me.At(h.R)).Dot(h.N) < .6;
+            var standing = new bool[c.Length];
             for (int i = 0; i < c.Length; i++)
             {
                 ref var h = ref c[i];
                 if (h.On != null) { for (int k = 0; k < i && others[i] == null; k++) if (ReferenceEquals(c[k].On, h.On)) others[i] = others[k]; others[i] ??= new Moving(h.On); }
+                standing[i] = Rests(h, others[i]);
+            }
+            bool laden = body.Pressed(out var load, out var tips);
+            if (laden)
+            {
+                // What has pushed it since the last step was reckoned for it alone, and has to move the load as well. Only its own fall is the same for both.
+                double times = System.Math.Clamp(1 - load.Y / (body.Moves * Air.Gravity * dt), 1, 100), fall = body.HeldV.Y - Air.Gravity * dt; me = new Moving(body, times);
+                me.V = new V3(me.V.X, fall + (me.V.Y - fall) / times, me.V.Z); me.W = body.HeldW + (me.W - body.HeldW) * (1 / times); me.Kick(default, new V3(load.X, 0, load.Z)); me.W += me.Spun(tips);
+            }
+            for (int i = 0; i < c.Length; i++)
+            {
+                ref var h = ref c[i];
                 var side = System.Math.Abs(h.N.X) < .7 ? new V3(1, 0, 0) : new V3(0, 0, 1);
                 h.Kn = me.Gives(h.R, h.N); h.Kt = me.Gives(h.R, side);
-                if (others[i] is { Fixed: false } o) { h.Kn += o.Gives(h.Ro, h.N); h.Kt += o.Gives(h.Ro, side); }
+                if (others[i] is { Fixed: false } o) { if (!standing[i]) h.Kn += o.Gives(h.Ro, h.N); h.Kt += o.Gives(h.Ro, side); }
+            }
+            if (laden) Spread();
+            // What presses from above goes to the feet as a lever spreads it, before the rounds begin. A heavy load on a light body would take many rounds to find its way there, and rock it meanwhile.
+            void Spread()
+            {
+                bool Foot(int i) => c[i].N.Y > .9 && (c[i].On == null || standing[i] || others[i] is { Fixed: true }); double n = 0, x = 0, z = 0, xx = .001, zz = .001, xz = 0, sum = 0; if (load.Y >= 0) return;
+                for (int i = 0; i < c.Length; i++) if (Foot(i)) { n++; x += c[i].R.X; z += c[i].R.Z; } if (n == 0) return; x /= n; z /= n;
+                for (int i = 0; i < c.Length; i++) if (Foot(i)) { double a = c[i].R.X - x, b = c[i].R.Z - z; xx += a * a; zz += b * b; xz += a * b; }
+                double all = -load.Y, tx = -tips.Z - x * all, tz = tips.X - z * all, det = xx * zz - xz * xz, px = (tx * zz - tz * xz) / det, pz = (tz * xx - tx * xz) / det;
+                for (int i = 0; i < c.Length; i++) if (Foot(i)) sum += c[i].Push = System.Math.Max(0, all / n + px * (c[i].R.X - x) + pz * (c[i].R.Z - z));
+                if (sum > 0) for (int i = 0; i < c.Length; i++) if (Foot(i)) { c[i].Push *= all / sum; me.Kick(c[i].R, c[i].N * c[i].Push); }
             }
             double rough = body.Grip > 0 ? body.Grip : brushes ? Twigs : Friction;
             bool braked = body.IsAnchored || body.GetSignal("brake") > 0.5;
@@ -372,7 +401,7 @@ namespace AtlasCore.Physics
                     var slip = me.At(h.R) - h.Goes; if (o != null) slip -= o.At(h.Ro);
                     double push = System.Math.Max(0, h.Push + (want - slip.Dot(h.N)) / h.Kn);
                     if (push == 0 && h.Push == 0) continue;
-                    var j = h.N * (push - h.Push); me.Kick(h.R, j); if (o is { Fixed: false }) o.Kick(h.Ro, j * -1);
+                    var j = h.N * (push - h.Push); me.Kick(h.R, j); if (o is { Fixed: false } && !standing[i]) o.Kick(h.Ro, j * -1);
                     h.Push = push;
                     slip = me.At(h.R) - h.Goes; if (o != null) slip -= o.At(h.Ro); var t = slip - h.N * slip.Dot(h.N);
                     var rub = h.Rub - t * (1 / h.Kt);
@@ -451,17 +480,25 @@ namespace AtlasCore.Physics
                 {
                     up *= 1 / up.Length; goes *= 1 / all; me.W -= (me.W - up * me.W.Dot(up)) * System.Math.Min(1, 4 * dt);
                     // What stands holds on by its own weight and goes where the deck goes, until something pulls harder. Else it would creep along by hairs, blocks in an hour.
-                    if (firm && !rolls && (me.V - goes).Length < .03 && me.W.Length < .05) (me.V, me.W) = (goes, default);
+                    if (firm && !rolls && (me.V - goes).Length < .03 && me.W.Length < .05)
+                    {
+                        // The rounds leave a hair of its fall. Holding that takes a push like the rest of its weight, or the deck would be told too little.
+                        double felt = 0, more = (goes.Y - me.V.Y) / me.Up; foreach (var h in c) felt += h.Push * h.N.Y + h.Rub.Y; if (felt > 0 && more > 0) for (int i = 0; i < c.Length; i++) { c[i].Push *= 1 + more / felt; c[i].Rub *= 1 + more / felt; }
+                        (me.V, me.W) = (goes, default);
+                    }
                 }
             }
-            me.Tell(); if (body.Decks != null) Bear(c); bool held = false;
+            me.Tell(); (body.HeldV, body.HeldW) = (me.V, me.W); if (body.Decks != null) Bear(c); bool held = false;
             for (int i = 0; i < c.Length; i++)
             {
                 bool support = c[i].Push > 0 && c[i].N.Y > .5;
                 held |= support;
+                double down = c[i].Push > 0 ? c[i].N.Y * c[i].Push + c[i].Rub.Y : 0;
+                if (c[i].On is { } its) { if (down > 0) { body.Footing.On(its, down); its.Footing.Bears(down); } else if (down < 0) { its.Footing.On(body, -down); body.Footing.Bears(-down); } }
+                else if (down > 0) { if (c[i].Deck != null) body.Footing.OnDeck(down); else body.Footing.OnLand(down); }
                 if (support && c[i].On == null) onWorld = true;
                 if (others[i] is not { Fixed: false } o) continue;
-                o.Tell(); if (c[i].Push > 0 && o.Body.IsSleeping) o.Body.Wake();
+                o.Tell(); if (c[i].Push > 0 && o.Body.IsSleeping) o.Body.Wake(); if (standing[i] && c[i].Push > 0) o.Body.Press(c[i].N * -c[i].Push, c[i].Ro);
             }
             if (onWorld && Impact.TreeLanding.Pending(body))
             {

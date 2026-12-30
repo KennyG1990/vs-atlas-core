@@ -164,6 +164,18 @@ namespace AtlasCore.Physics
         public long MeshVersion { get; internal set; } = 1;
         public double LastStepDeltaYaw { get; internal set; }
         public Guid? CarrierBodyId { get; internal set; }
+        internal readonly Footing Footing = new();
+        /// <summary>It stands on wheel springs or hangs on joints, which hold it instead of the ground.</summary>
+        internal bool Sprung;
+        /// <summary>How it moved when the ground had last been asked.</summary>
+        internal V3 HeldV, HeldW;
+        V3 pressed, pressedTurn; bool isPressed;
+        /// <summary>Somebody who rests on it presses on it at a spot (seen from its middle). It feels that together with what holds it from below.</summary>
+        internal void Press(V3 push, V3 at) { pressed += push; pressedTurn += at.Cross(push); isPressed = true; }
+        /// <summary>What has been pressed on it since it was last asked, and how that turns it.</summary>
+        internal bool Pressed(out V3 push, out V3 turn) { bool any = isPressed; (push, turn) = (pressed, pressedTurn); (pressed, pressedTurn, isPressed) = (default, default, false); return any; }
+        /// <summary>Nothing holds it from below: it simply goes where it is pressed.</summary>
+        internal void TakePressed() { if (Pressed(out var push, out var turn)) { LinearVelocity = LinearVelocity + Rope.Of(push * (1 / Moves)); AngularVelocity = AngularVelocity + Spin(Rope.Of(turn)); } }
         internal long SyncedVersion { get; set; }
 
         /// <summary>Which berth of the hidden dimension its blocks stand in, counted from 1. 0: none yet.</summary>
