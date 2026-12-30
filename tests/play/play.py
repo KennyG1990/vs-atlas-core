@@ -34,14 +34,15 @@ tag = uuid.uuid4().hex[:6]; run = RUNS / tag; mods, shots = run / "data/Mods", r
 for n in ("atlasphysics", "atlasplay"): shutil.copyfile(BUILT / f"{n}.zip", mods / f"{n}.zip")
 blank = run / "blank"; (blank / "assets/atlasblank/lang").mkdir(parents=True); (blank / "assets/atlasblank/lang/en.json").write_text("{}")
 (blank / "modinfo.json").write_text(json.dumps(dict(type="content", modid="atlasblank", name="Blank", version="0.0.1", dependencies={"game": "1.22.0"})))
-env = {k: v for k, v in os.environ.items() if k not in ("VSLIVE_TEST_WORLD", "VSLIVE_MCP_TOKEN")}
-env.update(VSLIVE_DATA_PATH=str(run / "data"), VSLIVE_PREFS_PATH=str(run / "prefs.json"), VSLIVE_MCP_AGENTS_PATH=str(run / "agents.json"), VSLIVE_LAYOUT_PROFILE="atlas-" + tag, VSLIVE_MUTE="1", VSLIVE_HEADLESS="1", VSLIVE_SCRUB_SIGNIN="1")
-for k in ("VSLIVE_DATA_PATH", "VSLIVE_PREFS_PATH", "VSLIVE_MCP_AGENTS_PATH"): os.environ[k] = env[k]
 os.environ["VSLIVE_API_PORT"] = os.environ.get("CLIENT_PORT", "47864")
 sys.path.insert(0, str(ROOT / "scripts/harness/hotload8"))
 import test as h
 spec = importlib.util.spec_from_file_location("cb1", ROOT / "scripts/harness/crossbow1/test.py"); cb1 = importlib.util.module_from_spec(spec); spec.loader.exec_module(cb1)
-world = "atlas-" + tag; log = run / "data/Logs/client-main.log"; t0 = time.time(); good = True
+# Only now: the import above has chosen the secrets with which the editor answers, and put them into the environment.
+env = {k: v for k, v in os.environ.items() if k not in ("VSLIVE_TEST_WORLD", "VSLIVE_MCP_TOKEN")}
+env.update(VSLIVE_DATA_PATH=str(run / "data"), VSLIVE_PREFS_PATH=str(run / "prefs.json"), VSLIVE_MCP_AGENTS_PATH=str(run / "agents.json"), VSLIVE_LAYOUT_PROFILE="atlas-" + tag, VSLIVE_MUTE="1", VSLIVE_HEADLESS="1", VSLIVE_SCRUB_SIGNIN="1")
+for k in ("VSLIVE_DATA_PATH", "VSLIVE_PREFS_PATH", "VSLIVE_MCP_AGENTS_PATH"): os.environ[k] = env[k]
+world = "atlas-" + tag; log = run / "data/Logs/client-main.log"; t0 = time.time(); good = True; errs = set()
 
 
 def say(*a):
@@ -58,9 +59,13 @@ def settle():
     except OSError as e: say("slow:", str(e)[:120]); ask("dialogs/close", {}); h.wait(lambda: h.api("status")["paused"] is False, 180)
     for c in ("/time set 11:00", "/time speed 0", "/weather setprecip -1", "/weather acp 0", "/weather setw lightbreeze", "/gamemode survival"): ask("command", {"text": c})
     ask("viewport", {"mode": "free", "cameraMode": "firstperson"}); time.sleep(2)
+def errors():
+    """A server begins new logs with every world, so they are read before that and at the end."""
+    for f in ("client-main.log", "server-main.log"):
+        if (at := run / "data/Logs" / f).exists(): errs.update(l[20:320] for l in at.read_text("utf-8", "replace").splitlines() if re.search(r"\[(Error|Fatal)\]", l))
 def again():
     """Leaves the world and enters it again. The answer comes while the old world is still open. Whoever takes that for the new one sends commands into a game that is loading, and it loses its server for good."""
-    ask("world/reload", {})
+    errors(); ask("world/reload", {})
     for inside, most in ((False, 60), (True, 300)):
         end = time.time() + most; phase = None
         while phase is None or (phase == "in world") != inside:
@@ -101,7 +106,7 @@ finally:
         q = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*" + run.name + "*' -and $_.Name -like 'VsLive.E*' } | ForEach-Object { taskkill /F /PID $_.ProcessId }"
         print(subprocess.run(["powershell", "-NoProfile", "-Command", q], capture_output=True, text=True).stdout)
     for n in ("clientsettings.json", "clientsettings.json.bkp", "clientsettings.bkp"): (run / "data" / n).unlink(missing_ok=True)   # these copies hold sign-in data
-    errs = {l[20:320] for f in ("client-main.log", "server-main.log") if (run / "data/Logs" / f).exists() for l in (run / "data/Logs" / f).read_text("utf-8", "replace").splitlines() if re.search(r"\[(Error|Fatal)\]", l)}
+    errors()
     say("FAIL" if errs else "PASS", "no errors in the logs of the game:", len(errs)); print("\n".join(sorted(errs)[:12]))
     if good:
         shutil.move(run / "data/Logs", run / "logs")
