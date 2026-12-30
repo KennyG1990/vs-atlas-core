@@ -55,7 +55,7 @@ public sealed partial class FieldChecks
         {
             string all="stranger owner mate harbour",use=Who(EnumBlockAccessFlags.Use),hack=Who(EnumBlockAccessFlags.BuildOrBreak);
             Log($"without an owner: use {use}, break {hack}");Check(use==all && hack==all,"a body that says nothing of its owners stays open");
-            ship.SetTag("atlasOwners","owner, mate");use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
+            ship.SetTag("atlasClaimOwners","owner, mate");use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
             Log($"with owners: use {use}, break {hack}");Check(use=="owner mate harbour" && hack=="owner mate harbour","a claim keeps strangers from what is aboard, and nobody else");
             harbour.AllowUseEveryone=true;use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
             Check(use==all && hack=="owner mate harbour","what a claim allows everybody it allows aboard too");harbour.AllowUseEveryone=false;
