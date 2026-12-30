@@ -1118,6 +1118,14 @@ namespace AtlasCore.Physics
             return SingleCable || Planks[seg];
         }
 
+        /// <summary>How far the rail takes somebody back who leans over it, almost half of the way at a time. Only across the deck, never along it: past the end the nearest place on the deck lies behind them, and whoever walked off beside the rail was held there.</summary>
+        public (double X, double Z) RailPull(double u, double v, double x, double z)
+        {
+            SampleSurface(u, v, out var inside, out _, out _); double dx = (inside.X - x) * .45, dz = (inside.Z - z) * .45;
+            int s = System.Math.Clamp((int)(System.Math.Clamp(u, 0, 1) * N), 0, N - 1); V3 along = L[s + 1] + R[s + 1] - L[s] - R[s]; double flat = along.X * along.X + along.Z * along.Z; if (flat < 1e-9) return (dx, dz);
+            double k = (dx * along.X + dz * along.Z) / flat; return (dx - along.X * k, dz - along.Z * k);
+        }
+
         /// <summary>Ray-ribbon intersection against intact slats (for player aiming with planks, axe, or repair tools).</summary>
         public bool Nearest(V3 eye, V3 look, double reach, out int slatIndex, out double along, out double away)
         {
