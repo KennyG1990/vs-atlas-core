@@ -291,9 +291,9 @@ namespace AtlasCore.Client
         }
 
         readonly BlockPos at = new(0), beside = new(0);
-        void Solids(V3 lo, V3 hi, List<RopeWall> into)
+        void Solids(V3 lo, V3 hi, List<RopeWall> into) => Solids(capi.World.BlockAccessor, at, beside, lo, hi, into);
+        internal static void Solids(IBlockAccessor ba, BlockPos at, BlockPos beside, V3 lo, V3 hi, List<RopeWall> into)
         {
-            var ba = capi.World.BlockAccessor;
             for (int x = (int)System.Math.Floor(lo.X); x <= hi.X; x++) for (int z = (int)System.Math.Floor(lo.Z); z <= hi.Z; z++) for (int y = (int)System.Math.Floor(lo.Y); y <= hi.Y; y++)
             {
                 at.Set(x, y, z); var b = ba.GetBlock(at, BlockLayersAccess.MostSolid); if (b == null || b.Id == 0 || b.IsLiquid() || b.GetCollisionBoxes(ba, at) is not { Length: > 0 } boxes) continue; int shut = 0;
