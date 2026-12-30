@@ -14,8 +14,8 @@ namespace AtlasCore.Runtime
     /// </summary>
     static class Rights
     {
-        /// <summary>The tag with the owners of a body: their player ids, with commas between them.</summary>
-        internal const string Owners = "atlasOwners";
+        /// <summary>The tag with the owners of a body: their player ids, with commas between them. It also decides whether a body may turn into blocks on claimed land.</summary>
+        internal const string Owners = "atlasClaimOwners";
 
         internal static void Watch(ICoreAPI api) => api.Event.OnTestBlockAccess += (IPlayer player, BlockSelection sel, EnumBlockAccessFlags what, ref string claimant, EnumWorldAccessResponse so) =>
         {
