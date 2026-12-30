@@ -479,12 +479,12 @@ namespace AtlasCore.Physics
 
         /// <summary>
         /// Does this edge come along when the rope pulls? It does if the rope is tied to the very thing that has the edge, and that gives way more easily than what holds the other end. Then no pull makes the way round it any shorter.
-        /// So with a crate that is lashed to the ground, to the sled it lies on or to a ship. Not with a winch on a cart that stands on the ground and lifts more than the cart weighs: there the load comes up, and the cart stays.
+        /// So with a crate that is lashed to the ground, to the sled it lies on or to a ship. Not with a winch on a cart that stands on the ground and lifts more than the cart weighs: there the load comes up, and the cart stays. If the ground holds both or neither, the lighter one comes along.
         /// Every other edge stays behind: over a quay, or over the rail of a ship with a lighter load outside, a rope is exactly as long as it is.
         /// </summary>
         bool Follows(RopeWeight edge) => edge is { Moves: true, Give: > 0 } && (A?.On == edge && B != null && Stands(B.On, edge) || B?.On == edge && A != null && Stands(A.On, edge));
 
-        static bool Stands(RopeWeight o, RopeWeight edge) => o == edge || o is not { Moves: true, Give: > 0 } || !edge.Stands && (o.Stands || o.Give <= edge.Give);
+        static bool Stands(RopeWeight o, RopeWeight edge) => o == edge || o is not { Moves: true, Give: > 0 } || (o.Stands == edge.Stands ? o.Give <= edge.Give : o.Stands);
 
         /// <summary>A piece pulls its two ends towards each other, and presses on the edge that it runs over.</summary>
         void Haul(int i, double p) { Kick(i, da[i] * p); Kick(i + 1, db[i] * -p); bend[i]?.Push((db[i] - da[i]) * p, bendAt[i]); }
