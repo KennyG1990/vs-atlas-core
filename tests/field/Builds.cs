@@ -44,8 +44,9 @@ public sealed partial class FieldChecks
     // A ship in somebody's claimed harbour. The game is asked for a chest and for breaking a block aboard, by a stranger, by the owner of the ship and by the owner of the harbour.
     void Claimed(IAtlasPhysicsApi physics)
     {
-        int deck=Id("planks-oak-ud");var spot=P(60,20,0);ba.SetBlock(deck,spot);
-        var ship=physics.Assemble("Claimed",new[]{spot},new System.Collections.Generic.Dictionary<string,string>());ship.IsAnchored=true;
+        int deck=Id("planks-oak-ud");var spot=P(60,20,0);var doorAt=spot.UpCopy();var over=doorAt.UpCopy();ba.SetBlock(deck,spot);
+        ba.SetBlock(api.World.Blocks.First(b=>b?.Code!=null && b.Code.Path.StartsWith("door-solid-") && b.Attributes?["height"].AsInt(0) is 0 or 2).Id,doorAt);ba.SetBlock(Id("multiblock-monolithic-0-p1-0"),over);
+        var ship=physics.Assemble("Claimed",new[]{spot,doorAt,over},new System.Collections.Generic.Dictionary<string,string>());ship.IsAnchored=true;
         var block=physics.LivePos(ship.Id,0,0,0);Check(block!=null,"the block aboard has a place of its own");
         var claims=api.World.Claims;var harbour=LandClaim.CreateClaim("Harbour",1);harbour.OwnedByPlayerUid="harbour";harbour.Areas.Add(new Cuboidi(spot.AddCopy(-5,-5,-5),spot.AddCopy(5,5,5)));claims.Add(harbour);
         // What the game asks last, for a click as well as for breaking, and for a chest once more when it is opened.
@@ -57,6 +58,10 @@ public sealed partial class FieldChecks
             Log($"without an owner: use {use}, break {hack}");Check(use==all && hack==all,"a body that says nothing of its owners stays open");
             ship.SetTag("atlasClaimOwners","owner, mate");use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
             Log($"with owners: use {use}, break {hack}");Check(use=="owner mate harbour" && hack=="owner mate harbour","a claim keeps strangers from what is aboard, and nobody else");
+            // Where a claim lets everybody pass, a cabin door opens, whichever half of it one clicks on, and nothing else does.
+            BlockPos lower=physics.LivePos(ship.Id,0,1,0),upper=physics.LivePos(ship.Id,0,2,0);string Doors()=>string.Join(" ",new[]{lower,upper,block}.Select(p=>p!=null && claims.TestAccess(Person.Called("stranger"),p,EnumBlockAccessFlags.Use)==EnumWorldAccessResponse.Granted));
+            string shut=Doors();harbour.AllowTraverseEveryone=true;string pass=Doors();harbour.AllowTraverseEveryone=false;Log($"a stranger at the door below, above and the deck: {shut}, where they may pass {pass}");
+            Check(shut=="False False False" && pass=="True True False","both halves of a cabin door open where a claim lets everybody pass");
             harbour.AllowUseEveryone=true;use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
             Check(use==all && hack=="owner mate harbour","what a claim allows everybody it allows aboard too");harbour.AllowUseEveryone=false;
             ship.SetPose(ship.Position.AddCopy(0,40,0),new AtlasQuatD(0,0,0,1));Check(Who(EnumBlockAccessFlags.Use)==all,"outside the claim everybody can use it");

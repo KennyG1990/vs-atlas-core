@@ -482,7 +482,8 @@ namespace AtlasCore.Physics
                 double far = SegLen * (1 + Stretch); if (IntactL[i] && (L[i + 1] - L[i]).Length > far) openL[i] = (L[i + 1] - L[i]).Length - SegLen; if (!SingleCable && IntactR[i] && (R[i + 1] - R[i]).Length > far) openR[i] = (R[i + 1] - R[i]).Length - SegLen;
                 open |= openL[i] > 0 || openR[i] > 0;
             }
-            Hoist(.25);
+            // What is further off than a load stretches it was still being taken up when the world was saved. Only under the heaviest load has one hanger more than a quarter of what the cables bear, and then the deck gives a few hundredths for a moment.
+            Hoist(.25 * Stretch / .45);
         }
         double[] openL, openR; bool open;
 
