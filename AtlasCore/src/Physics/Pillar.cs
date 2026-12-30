@@ -93,7 +93,7 @@ namespace AtlasCore.Physics
             return (soil, rock);
         }
 
-        /// <summary>Is there air below this earth, and more of it than somebody hangs up?</summary>
+        /// <summary>Is there air below this earth, and more of it than somebody hangs up? On a steep slope a thin roof holds together by the edges of its blocks.</summary>
         static bool Hangs(Func<int, int, int, PillarBlock?> block, int x, int y, int z)
         {
             int down = y; while (down > y - Roof && block(x, down, z) is { Earth: true }) down--; if (block(x, down, z) != null) return false;
@@ -101,7 +101,7 @@ namespace AtlasCore.Physics
             while (queue.TryDequeue(out var c))
             {
                 if (block(c.X, c.Y, c.Z) is not { } b || !b.Earth && !b.Ground) continue; if (++all >= Roof) return true; if (b.Ground) continue;
-                foreach (var (dx, dz) in Beside) if (seen.Add((c.X + dx, c.Y, c.Z + dz))) queue.Enqueue((c.X + dx, c.Y, c.Z + dz)); foreach (int up in new[] { 1, -1 }) if (seen.Add((c.X, c.Y + up, c.Z))) queue.Enqueue((c.X, c.Y + up, c.Z));
+                for (int up = -1; up <= 1; up++) { if (up != 0 && seen.Add((c.X, c.Y + up, c.Z))) queue.Enqueue((c.X, c.Y + up, c.Z)); foreach (var (dx, dz) in Beside) if (seen.Add((c.X + dx, c.Y + up, c.Z + dz))) queue.Enqueue((c.X + dx, c.Y + up, c.Z + dz)); }
             }
             return false;
         }
