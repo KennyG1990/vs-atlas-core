@@ -1,6 +1,6 @@
 # Cloth that behaves like cloth
 
-Requested on 2026-12-26. A plan, nothing of it is built yet.
+A plan, nothing of it is built yet.
 
 **Goal:** a sheet of cloth hangs, billows, flaps, drapes over things and tears, and what the wind does to it pulls on whatever it is tied to. Atlas Core does the physics. Other mods decide what it is: a sail, an awning, a parachute, a balloon.
 
