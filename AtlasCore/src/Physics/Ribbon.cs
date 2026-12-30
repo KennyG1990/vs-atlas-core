@@ -121,7 +121,7 @@ namespace AtlasCore.Physics
             Planks = new bool[n];
             IntactL = new bool[n]; IntactR = new bool[n];
             LoadL = new double[n]; LoadR = new double[n]; openL = new double[n]; openR = new double[n];
-            lamL = new double[n]; lamR = new double[n]; lamCross = new double[pts]; lamDiag1 = new double[n]; lamDiag2 = new double[n];
+            lamL = new double[n]; lamR = new double[n]; lamCross = new double[pts]; lamDiag1 = new double[n]; lamDiag2 = new double[n]; across = new double[pts]; braceL = new double[n]; braceR = new double[n]; spotL = new V3[pts]; spotR = new V3[pts]; bracedSeg = -1;
             lamHangL = new double[pts]; lamHangR = new double[pts];
             hangL = new double[pts]; hangR = new double[pts];
             Array.Fill(Planks, true);
@@ -178,6 +178,49 @@ namespace AtlasCore.Physics
         /// <summary>The four tower tops as they are now, and how high each was over its end of the deck when the bridge was built.</summary>
         public readonly V3[] Tops = new V3[4]; public double[] TopsOver;
         readonly V3[] hungTops = new V3[4], hungEnds = new V3[4];
+
+        /// <summary>How far apart the two ropes are at each plank, and how long the two braces of each bay are: from left to right and from right to left.</summary>
+        double[] across, braceL, braceR; readonly V3[] bracedEnds = new V3[4]; double bracedSeg = -1;
+
+        bool Askew()
+        {
+            bool Far(V3 a, V3 b) => (a - b).Dot(a - b) > 1e-4;
+            return bracedSeg != SegLen || Far(AtAL, bracedEnds[0]) || Far(AtAR, bracedEnds[1]) || Far(AtBL, bracedEnds[2]) || Far(AtBR, bracedEnds[3]);
+        }
+
+        /// <summary>
+        /// Cuts the braces to length for the bridge as it hangs between its four ends. Only between posts that stand square to each other is a bay a rectangle. Else it is a parallelogram with a long and
+        /// a short diagonal, and braces of one length would pull against the ropes with every kilogram on the deck.
+        /// </summary>
+        void Brace()
+        {
+            bracedEnds[0] = AtAL; bracedEnds[1] = AtAR; bracedEnds[2] = AtBL; bracedEnds[3] = AtBR; bracedSeg = SegLen;
+            Hangs(AtAL, AtBL, spotL); Hangs(AtAR, AtBR, spotR);
+            for (int i = 0; i <= N; i++) across[i] = System.Math.Max(.1, (spotR[i] - spotL[i]).Length);
+            for (int i = 0; i < N; i++) { braceL[i] = System.Math.Max(.1, (spotR[i + 1] - spotL[i]).Length); braceR[i] = System.Math.Max(.1, (spotL[i + 1] - spotR[i]).Length); }
+        }
+        V3[] spotL, spotR;
+
+        /// <summary>Where the planks are on a rope that hangs between two points by its own weight: as deep as its length lets it, or flat under a main cable. Every plank is as far along the rope as the next.</summary>
+        void Hangs(V3 a, V3 b, V3[] spots)
+        {
+            V3 d = b - a; double chord = d.Length, sag = HasTowers ? System.Math.Min(.6, chord * .015) : 0, all = 0; int parts = N * 4;
+            V3 At(double s) => a + d * s - new V3(0, 4 * s * (1 - s) * sag, 0);
+            double Whole() { double sum = 0; V3 was = a; for (int k = 1; k <= parts; k++) { var now = At((double)k / parts); sum += (now - was).Length; was = now; } return sum; }
+            if (!HasTowers && Length > chord && chord > .01)
+            {
+                sag = System.Math.Sqrt(.375 * chord * (Length - chord));
+                for (int turn = 0; turn < 4; turn++) { double over = Whole() - chord; if (over < 1e-9) break; sag *= System.Math.Sqrt((Length - chord) / over); }
+            }
+            all = Whole(); double gone = 0; V3 last = a; int next = 1; spots[0] = a; spots[N] = b;
+            for (int k = 1; k <= parts && next < N; k++)
+            {
+                var now = At((double)k / parts); double step = (now - last).Length;
+                while (next < N && gone + step >= all * next / N) { spots[next] = last + (now - last) * (step < 1e-12 ? 0 : (all * next / N - gone) / step); next++; }
+                gone += step; last = now;
+            }
+            for (; next < N; next++) spots[next] = b;
+        }
 
         /// <summary>
         /// Lays the main cables from tower to tower, and gives every hanger the length it needs. When an end of the deck sinks below its place, with a ship, the hangers give so far. When it comes
@@ -491,8 +534,7 @@ namespace AtlasCore.Physics
             double firm = Breaks / Stretch;
             double cableSoft = seg / firm;
             double crossSoft = Width / (firm * 2.5);
-            double diagRest = System.Math.Sqrt(seg * seg + Width * Width);
-            double diagSoft = diagRest / (firm * 0.12);
+            double diagSoft = System.Math.Sqrt(seg * seg + Width * Width) / (firm * 0.12);
             double hangerSoft = 1.0 / (firm * 0.45);
             double gravity = Air.Gravity;
 
@@ -538,6 +580,7 @@ namespace AtlasCore.Physics
                 if (!SingleCable) wEffR[i] = (i == 0 && PinAR) || (i == N && PinBR) ? 0 : giveR[i];
             }
             bool allowShear = !SingleCable && State == 0;
+            if (allowShear && Askew()) Brace();
             bool useTowers = HasTowers && State == 0;
             if (useTowers)
             {
@@ -619,15 +662,15 @@ namespace AtlasCore.Physics
                         {
                             bool slatHere = (i < N && Planks[i]) || (i > 0 && Planks[i - 1]);
                             if (!slatHere && i != 0 && i != N) continue;
-                            SolveBilateral(ref L[i], ref R[i], wEffL[i], wEffR[i], Width, crossSoft, hh, ref lamCross[i]);
+                            SolveBilateral(ref L[i], ref R[i], wEffL[i], wEffR[i], allowShear ? across[i] : Width, crossSoft, hh, ref lamCross[i]);
                         }
                         if (allowShear)
                         {
                             for (int i = 0; i < N; i++)
                             {
                                 if (!Planks[i] || !IntactL[i] || !IntactR[i]) continue;
-                                SolveBilateral(ref L[i], ref R[i + 1], wEffL[i], wEffR[i + 1], diagRest, diagSoft, hh, ref lamDiag1[i]);
-                                SolveBilateral(ref R[i], ref L[i + 1], wEffR[i], wEffL[i + 1], diagRest, diagSoft, hh, ref lamDiag2[i]);
+                                SolveBilateral(ref L[i], ref R[i + 1], wEffL[i], wEffR[i + 1], braceL[i], diagSoft, hh, ref lamDiag1[i]);
+                                SolveBilateral(ref R[i], ref L[i + 1], wEffR[i], wEffL[i + 1], braceR[i], diagSoft, hh, ref lamDiag2[i]);
                             }
                         }
                     }

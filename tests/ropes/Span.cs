@@ -396,6 +396,30 @@ static class SpanBench
             Check("a cut bridge hangs down and does not land on its bank, " + what, stuck == 0 && high < 2 && apart < 1.1, $"{stuck} of {all} stuck, thrown up to {high:0.0} above the bank, longest link in the end {apart:0.00} of its length");
         }
 
+        // Banks seldom face each other exactly. A deck between posts that stand askew bears what the square one does, and is as stiff when somebody walks at its edge.
+        {
+            (double Bears, double Empty, double Shift) Between(double span, double aside, double back, double breaks, double up = 0)
+            {
+                double chord = Math.Sqrt(span * span + aside * aside + up * up), len = Math.Max(chord, Math.Sqrt((span + back) * (span + back) + aside * aside + up * up)) * 1.06 + .15; var r = new Ribbon(0, 2, len, .35, 25, breaks, .08 * .65); var deck = new bool[r.N];
+                r.Lay(new V3(0, 0, 0), new V3(0, 0, 2), new V3(span, up, aside), new V3(span + back, up, aside + 2), deck); void Wait(double s) { for (double t = 0; t < s; t += .025) r.Step(.025, default); }
+                Wait(4); for (int i = 0; i < (r.N + 1) / 2; i++) { deck[i] = deck[r.N - 1 - i] = true; r.SetPlanks(deck); Wait(.4); } Wait(8); double empty = r.State == 0 ? 100 * r.Tension / breaks : -1;
+                // One side of the deck runs ahead of the other, as far as it would without braces?
+                double Ahead() { var g = r.R[r.N / 4] - r.L[r.N / 4]; var t = r.L[r.N / 4 + 1] - r.L[r.N / 4]; return g.Dot(t) / t.Length; }
+                double still = Ahead(); for (int i = 0; i < 200; i++) { r.AddRiderLoad(.25, 1, Math.Min(80, breaks * .02 / 9.81 * 3)); r.Step(.025, default); } double shift = Math.Abs(Ahead() - still); Wait(8);
+                double at = Math.Round(.5 * r.N) / r.N, on = 0; while (r.State == 0 && on < 20000) { on += breaks / 9.81 / 1500; r.AddRiderLoad(at, 0, on); r.Step(.025, default); }
+                return (on, empty, shift);
+            }
+            var reed = Between(10, 0, 0, 3240); var flax = Between(20, 0, 0, 25506); var rising = Between(20, 0, 0, 25506, 3); double worst = 9, loose = 0; string all = "";
+            foreach (var (name, span, aside, back, breaks, up) in new[] { ("reed 1 aside", 10.0, 1.0, 0.0, 3240.0, 0.0), ("reed 3 aside", 10, 3, 0, 3240, 0), ("flax 1 aside", 20, 1, 0, 25506, 0), ("flax 4 aside", 20, 4, 0, 25506, 0), ("flax, one far post 1 further", 20, 0, 1, 25506, 0), ("flax 4 aside and 3 up", 20, 4, 0, 25506, 3) })
+            {
+                var b = Between(span, aside, back, breaks, up); var square = up > 0 ? rising : breaks < 9999 ? reed : flax;
+                // With one post further back one rope hangs deeper than the other and the deck is twisted. That costs a little for real.
+                worst = Math.Min(worst, b.Bears / square.Bears + (back > 0 ? .1 : 0)); loose = Math.Max(loose, b.Shift - square.Shift);
+                all += FormattableString.Invariant($"; {name} {b.Bears:0} kg, {b.Empty:0} % used empty, shifts {b.Shift:0.00}");
+            }
+            Check("between banks that stand askew a deck bears what a square one does", worst > .95 && loose < .1, $"reed square {reed.Bears:0} kg, {reed.Empty:0} %, shifts {reed.Shift:0.00}, flax square {flax.Bears:0} kg, {flax.Empty:0} %, shifts {flax.Shift:0.00}, rising by 3 {rising.Bears:0} kg{all}");
+        }
+
         // A suspension bridge to a ship. The towers stand on land, the far end of the deck goes down and up with the ship, and off to the side.
         {
             Ribbon To(double kg) { var r = new Ribbon(2, 1.4, 30 * 1.015, 2, kg, 245250, .02); r.Lay(new V3(0, 0, 0), new V3(0, 0, 1.4), new V3(30, 0, 0), new V3(30, 0, 1.4), null, new[] { new V3(0, 4, 0), new V3(0, 4, 1.4), new V3(30, 4, 0), new V3(30, 4, 1.4) }); for (int i = 0; i < 300; i++) r.Step(Dt, default); return r; }
