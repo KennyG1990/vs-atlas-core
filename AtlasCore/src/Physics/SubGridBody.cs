@@ -278,6 +278,12 @@ namespace AtlasCore.Physics
                 return true;
             }
         }
+        /// <summary>Rooms that stand open to the sea take in what runs through the hole. What is in them counts when they are closed again.</summary>
+        /// <returns>Whether more of it came in.</returns>
+        internal bool Floods(double dt)
+        {
+            bool more = false; if (Map.Open is { } holes) foreach (var hole in holes) more |= hole.Runs(Deep(hole.Low) + .5, dt); return more;
+        }
         /// <summary>How far under the sea the middle of a cell lies, as the last step found the sea. Not a number: there is none. In a dock that is pumped dry there is none either, however high it stands behind the wall.</summary>
         internal double Deep((int X, int Y, int Z) c)
         {

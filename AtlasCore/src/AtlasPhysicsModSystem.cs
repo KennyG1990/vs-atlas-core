@@ -530,7 +530,7 @@ namespace AtlasCore
                     body.AngularVelocity = new Vec3d();
                     body.AccumulatedForce.Set(0, 0, 0);
                     body.AccumulatedTorque.Set(0, 0, 0);
-                    Forces.Weather(body, sapi.World, bDt);
+                    Forces.Weather(body, sapi.World, bDt); body.Floods(bDt);          // held fast or not, a hole is a hole
                     foreach (var bag in body.Map.Bags) { (bag.Outside, bag.AboveSea, bag.Here) = (body.OutsideCelsius, body.Position.Y - sapi.World.SeaLevel, body.Here); if (double.IsNaN(bag.Celsius)) bag.Celsius = bag.Outside; else bag.Cool(bDt); }
                 }
                 foreach (var fp in forceProviders.Values)

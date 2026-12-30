@@ -858,7 +858,7 @@ namespace AtlasCore.Physics
                 {
                     double inside = old.Inside(had, deep); foreach (var b in Basins) if (held[b.Number] is > 0 and var part)
                     {
-                        b.Water = System.Math.Min(b.Volume, b.Water + System.Math.Min(most[b.Number], inside * part / all)); if (part > best[b.Number].Weight) best[b.Number] = (part, 1, had.IsTank);
+                        b.Water = System.Math.Min(b.Volume, b.Water + System.Math.Min(most[b.Number], inside * part / all)); if (part > best[b.Number].Weight) best[b.Number] = (part, 1, had.IsTank && part > b.Volume / 2);          // a small tank that was torn down makes no tank of the hold around it
                     }
                 }
                 if (all > 0) kept.Water = had.Water * (1 - shut / all); Stays(kept);
