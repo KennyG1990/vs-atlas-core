@@ -120,7 +120,7 @@ namespace AtlasCore.Physics
             R = new V3[pts]; VR = new V3[pts]; prevR = new V3[pts]; extraForceR = new V3[pts]; kgR = new double[pts]; giveR = new double[pts]; wEffR = new double[pts];
             Planks = new bool[n];
             IntactL = new bool[n]; IntactR = new bool[n];
-            LoadL = new double[n]; LoadR = new double[n];
+            LoadL = new double[n]; LoadR = new double[n]; openL = new double[n]; openR = new double[n];
             lamL = new double[n]; lamR = new double[n]; lamCross = new double[pts]; lamDiag1 = new double[n]; lamDiag2 = new double[n];
             lamHangL = new double[pts]; lamHangR = new double[pts];
             hangL = new double[pts]; hangR = new double[pts];
@@ -351,8 +351,8 @@ namespace AtlasCore.Physics
             bool aHeld = PinAL || (!SingleCable && PinAR);
             bool bHeld = PinBL || (!SingleCable && PinBR);
             if (!aHeld && !bHeld) State = 5;
-            else if (!bHeld) { State = 3; PinBL = PinBR = false; Array.Fill(IntactL, true); Array.Fill(IntactR, true); }
-            else if (!aHeld) { State = 4; PinAL = PinAR = false; Array.Fill(IntactL, true); Array.Fill(IntactR, true); }
+            else if (!bHeld) { State = 3; PinBL = PinBR = false; Rejoin(); }
+            else if (!aHeld) { State = 4; PinAL = PinAR = false; Rejoin(); }
             else if (!PinAL || !PinBL) State = 1;
             else if (!SingleCable && (!PinAR || !PinBR)) State = 2;
             Wake();
@@ -366,16 +366,33 @@ namespace AtlasCore.Physics
             {
                 State = 3;
                 PinBL = PinBR = false;
-                Array.Fill(IntactL, true); Array.Fill(IntactR, true);
+                Rejoin();
             }
             else if (PinBL || (!SingleCable && PinBR))
             {
                 State = 4;
                 PinAL = PinAR = false;
-                Array.Fill(IntactL, true); Array.Fill(IntactR, true);
+                Rejoin();
             }
             else State = 5;
         }
+
+        /// <summary>
+        /// A bridge that hangs from one bank is whole again. Where it was cut the ends can be blocks apart by now. They are drawn together at a walking pace: joined at once they would snap together
+        /// and throw the whole deck onto its own bank.
+        /// </summary>
+        void Rejoin()
+        {
+            for (int i = 0; i < N; i++)
+            {
+                if (!IntactL[i]) { IntactL[i] = true; openL[i] = System.Math.Max(0, (L[i + 1] - L[i]).Length - SegLen); }
+                if (!IntactR[i]) { IntactR[i] = true; openR[i] = SingleCable ? 0 : System.Math.Max(0, (R[i + 1] - R[i]).Length - SegLen); }
+                open |= openL[i] > 0 || openR[i] > 0;
+            }
+        }
+        double[] openL, openR; bool open;
+        /// <summary>How fast cut ends are drawn together, in blocks a second.</summary>
+        const double Draws = 1.5;
 
         static bool HasCut(bool[] intact)
         {
@@ -515,6 +532,7 @@ namespace AtlasCore.Physics
             for (int part = 0; part < Parts; part++)
             {
                 double tNext = h * (part + 1);
+                if (open) { open = false; for (int i = 0; i < N; i++) { openL[i] = System.Math.Max(0, openL[i] - Draws * h); openR[i] = System.Math.Max(0, openR[i] - Draws * h); open |= openL[i] > 0 || openR[i] > 0; } }
                 Array.Clear(lamL);
                 if (!SingleCable) { Array.Clear(lamR); Array.Clear(lamCross); }
                 if (allowShear) { Array.Clear(lamDiag1); Array.Clear(lamDiag2); }
@@ -562,9 +580,9 @@ namespace AtlasCore.Physics
                     {
                         int i = rev ? N - 1 - step : step;
                         if (IntactL[i])
-                            SolveRopeLink(ref L[i], ref L[i + 1], wEffL[i], wEffL[i + 1], seg, cableSoft, hh, ref lamL[i]);
+                            SolveRopeLink(ref L[i], ref L[i + 1], wEffL[i], wEffL[i + 1], seg + openL[i], cableSoft, hh, ref lamL[i]);
                         if (!SingleCable && IntactR[i])
-                            SolveRopeLink(ref R[i], ref R[i + 1], wEffR[i], wEffR[i + 1], seg, cableSoft, hh, ref lamR[i]);
+                            SolveRopeLink(ref R[i], ref R[i + 1], wEffR[i], wEffR[i + 1], seg + openR[i], cableSoft, hh, ref lamR[i]);
                     }
 
                     // Suspension bridge overhead vertical hangers (tension-only: hold deck up to flatter grade)
@@ -712,7 +730,7 @@ namespace AtlasCore.Physics
                 if (!SingleCable) maxV2 = System.Math.Max(maxV2, VR[i].Dot(VR[i]));
             }
             bool anchorsStill = VelAL.Dot(VelAL) + VelAR.Dot(VelAR) + VelBL.Dot(VelBL) + VelBR.Dot(VelBR) < 1e-6;
-            if (!hadRiders && anchorsStill && maxV2 < 0.0009 && windSpeed < 1.5 && Strain < 0.85)
+            if (!hadRiders && !open && anchorsStill && maxV2 < 0.0009 && windSpeed < 1.5 && Strain < 0.85)
             {
                 Rest += dt;
                 if (Rest >= 1.2)

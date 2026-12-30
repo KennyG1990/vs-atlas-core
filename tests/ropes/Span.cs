@@ -369,6 +369,33 @@ static class SpanBench
             Check("just under its limit it holds, just over it breaks", holds.State == 0 && gives.State != 0, $"limit {limit:0} N: with 6 % more rope state {holds.State}, with 6 % less state {gives.State}");
         }
 
+        // A bridge of 12 blocks, cut on one side and a while later on the other, or with a post gone after the first cut: it ends up hanging down from its own bank, whatever the wind and the moment.
+        foreach (var (what, cliff, along, post) in new[] { ("between two pillars of rock", false, .7, false), ("between two cliffs", true, .7, false), ("cut near this bank", true, .25, false), ("one side cut, then a post gone", true, .7, true) })
+        {
+            bool Rock(int x, int y, int z) => y <= -1 && (cliff ? x <= 1 || x >= 11 : y >= -3 && Math.Abs(z) <= 1 && (Math.Abs(x) <= 1 || Math.Abs(x - 12) <= 1));
+            void Banks(V3 lo, V3 hi, System.Collections.Generic.List<RopeWall> into)
+            {
+                for (int x = (int)Math.Floor(lo.X); x <= (int)Math.Floor(hi.X); x++) for (int y = (int)Math.Floor(lo.Y); y <= (int)Math.Floor(hi.Y); y++) for (int z = (int)Math.Floor(lo.Z); z <= (int)Math.Floor(hi.Z); z++)
+                {
+                    if (y == 0 && z == 0 && (x == 0 || x == 12)) { into.Add(new RopeWall { Min = new V3(x + .16, y, z + .16), Max = new V3(x + .84, y + 1, z + .84), Shut = 4 }); continue; }
+                    if (Rock(x, y, z)) into.Add(new RopeWall { Min = new V3(x, y, z), Max = new V3(x + 1, y + 1, z + 1), Shut = (Rock(x - 1, y, z) ? 1 : 0) | (Rock(x + 1, y, z) ? 2 : 0) | (Rock(x, y - 1, z) ? 4 : 0) | (Rock(x, y + 1, z) ? 8 : 0) | (Rock(x, y, z - 1) ? 16 : 0) | (Rock(x, y, z + 1) ? 32 : 0) });
+                }
+            }
+            var rnd = new Random(7); int stuck = 0; double high = -99, apart = 0; const int all = 60;
+            for (int n = 0; n < all; n++)
+            {
+                double w = n % 2 == 0 ? 1 : 1.4, len = 12.87; var r = new Ribbon(0, w, len, .35, 18, 39240, .08);
+                r.Lay(new V3(.5, .78, .5 - w / 2), new V3(.5, .78, .5 + w / 2), new V3(12.5, .78, .5 - w / 2), new V3(12.5, .78, .5 + w / 2));
+                double turn = rnd.NextDouble() * 6.283, blow = rnd.NextDouble() * 6; var wind = new V3(Math.Cos(turn) * blow, 0, Math.Sin(turn) * blow);
+                void Wait(double s, bool watch = false) { for (double t = 0; t < s; t += Dt) { r.Step(Dt, wind, 1.2, Banks); if (watch) high = Math.Max(high, Math.Max(r.L.Max(p => p.Y), r.R.Max(p => p.Y))); } }
+                Wait(5 + rnd.NextDouble() * 2); int seg = (int)(r.N * along); r.SeverCable(false, seg); Wait(1.2 + rnd.NextDouble() * .6);
+                if (post) { r.ReleaseAnchor(2); r.ReleaseAnchor(3); } else r.SeverCable(true, seg);
+                Wait(12, true); double top = .78, end = r.State == 3 ? (r.L[^1].Y + r.R[^1].Y) / 2 : (r.L[0].Y + r.R[0].Y) / 2; if (top - end < 9) stuck++;
+                for (int i = 0; i < r.N; i++) apart = Math.Max(apart, Math.Max((r.L[i + 1] - r.L[i]).Length, (r.R[i + 1] - r.R[i]).Length) / r.SegLen);
+            }
+            Check("a cut bridge hangs down and does not land on its bank, " + what, stuck == 0 && high < 2 && apart < 1.1, $"{stuck} of {all} stuck, thrown up to {high:0.0} above the bank, longest link in the end {apart:0.00} of its length");
+        }
+
         Console.WriteLine(bad == 0 ? "SPAN_BENCH ALL PASS" : $"SPAN_BENCH {bad} FAILED");
         return bad;
     }
