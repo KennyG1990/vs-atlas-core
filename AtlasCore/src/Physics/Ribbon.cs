@@ -311,24 +311,35 @@ namespace AtlasCore.Physics
             if (targetN == N) { Length = newLength; RebuildMasses(); Wake(); return; }
             var sags = MainSags;
             double[] overs = TopsOver; V3[] savedTowers = HasTowers ? new[] { OverheadL[0], OverheadR[0], OverheadL[^1], OverheadR[^1] } : null;
-            var (oldL, oldR, oldVL, oldVR, oldPlanks) = (L, R, VL, VR, Planks);
-            int oldN = N;
+            var (oldL, oldR, oldVL, oldVR, oldPlanks, wholeL, wholeR) = (L, R, VL, VR, Planks, IntactL, IntactR);
             Length = newLength;
             Allocate(targetN);
-            for (int i = 0; i <= N; i++)
-            {
-                double f = (double)i / N * oldN;
-                int k = System.Math.Min((int)f, oldN - 1);
-                double t = f - k;
-                L[i] = oldL[k] + (oldL[k + 1] - oldL[k]) * t;
-                R[i] = oldR[k] + (oldR[k + 1] - oldR[k]) * t;
-                VL[i] = oldVL[k] + (oldVL[k + 1] - oldVL[k]) * t;
-                VR[i] = oldVR[k] + (oldVR[k + 1] - oldVR[k]) * t;
-            }
+            Carry(oldL, oldVL, wholeL, L, VL, IntactL); Carry(oldR, oldVR, wholeR, R, VR, IntactR);
+            // What was still being drawn together goes on at that pace.
+            if (open) Reopen();
             if (savedTowers != null) SetupTowers(savedTowers, sags, overs);
             SetPlanks(oldPlanks);
             UpdateBounds();
             Wake();
+        }
+
+        /// <summary>The same rope with another number of bays. A cut stays where it was along the rope, and either part keeps its own shape: nothing is laid across the gap.</summary>
+        void Carry(V3[] p0, V3[] v0, bool[] whole0, V3[] p, V3[] v, bool[] whole)
+        {
+            int n0 = whole0.Length, from = 0, old = 0;
+            for (int k = 0; k <= n0; k++)
+            {
+                if (k < n0 && (whole0[k] || from >= N)) continue;
+                int to = k == n0 ? N : System.Math.Clamp((int)((k + .5) / n0 * N), from, N - 1);
+                for (int i = from; i <= to; i++)
+                {
+                    double f = to > from ? old + (double)(i - from) / (to - from) * (k - old) : k == n0 ? k : old;
+                    int a = System.Math.Clamp((int)f, old, System.Math.Max(old, k - 1)), b = System.Math.Min(a + 1, k); double t = f - a;
+                    p[i] = p0[a] + (p0[b] - p0[a]) * t; v[i] = v0[a] + (v0[b] - v0[a]) * t;
+                }
+                if (k == n0) return;
+                whole[to] = false; from = to + 1; old = k + 1;
+            }
         }
 
         public void RebuildMasses()
