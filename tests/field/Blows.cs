@@ -183,7 +183,37 @@ public sealed partial class FieldChecks
                 Log($"{l.Name}: {l.Before:F1} -> {now:F1} health, ship went {l.Deck.Position.X-o.X-4:F1}, aboard {riders.ContainsKey(l.Goat.EntityId)}, at {l.Deck.WorldToLocal(l.Goat.Pos.XYZ).X:F2}, crate {l.Deck.WorldToLocal(l.Crate.Position).X:F2}");
             }
             foreach(var l in lanes)Check(l.Goat.GetBehavior<EntityBehaviorHealth>().Health<l.Before-.5==l.Slides>0,l.Name+(l.Slides>0?" hurts the animal in its way":" leaves the animal beside it whole"));
+            Told();
             Done();
         }),33);
+    }
+
+    // The same for a player. Where they stand on the deck the server hears from their own game, but their place in the world is the one that game drew them at, a tenth of a second and more behind the ship.
+    // An animal takes the player's part, and the blows are asked for directly, so that nothing else moves it.
+    void Told()
+    {
+        var physics=api.ModLoader.GetModSystem<AtlasPhysicsModSystem>().Api;var core=typeof(ISubGridBody).Assembly;var hidden=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static;
+        var deal=core.GetType("AtlasCore.Runtime.Blows").GetMethod("Deal",hidden);var told=core.GetType("AtlasCore.Runtime.BerthPatches").GetField("ServerAboard",hidden);var reg=AtlasGridRegistry.ForSide(EnumAppSide.Server);
+        int wood=Id("planks-oak-ud");var cells=new List<BlockPos>();for(int x=0;x<8;x++)for(int w=-1;w<=1;w++){var p=P(x,70,w);ba.SetBlock(wood,p);cells.Add(p);}
+        var deck=physics.Assemble("Ship",cells,new Dictionary<string,string>());ba.SetBlock(wood,P(0,74,0));var crate=physics.Assemble("Crate",new[]{P(0,74,0)},new Dictionary<string,string>());
+        var who=api.World.ClassRegistry.CreateEntity(api.World.GetEntityType(new AssetLocation("game:wolf-eurasian-adult-male")));who.Pos.SetPos(P(4,71,0).ToVec3d().Add(.5,.001,.5));api.World.SpawnEntity(who);
+        var health=who.GetBehavior<EntityBehaviorHealth>();var drawn=who.Pos.XYZ;var stands=deck.WorldToLocal(drawn);double half=who.CollisionBox.X2,now=1e6;var was=told.GetValue(null);
+        System.Func<long,(Guid Body,Vec3d Local)?> tell=id=>id==who.EntityId?(deck.Id,stands):null;var hurt=new Dictionary<double,List<string>>{[0]=new(),[6]=new()};
+        try
+        {
+            told.SetValue(null,tell);
+            foreach(double slides in new[]{0.0,6})foreach(double ship in new[]{6.0,8})foreach(double late in new[]{0,.1,.15,.4})for(double gap=.05;gap<4;gap+=.1)
+            {
+                void Put(ISubGridBody b,Vec3d local,Vec3d at,double speed){b.SetPose(b.Position+(at-b.LocalToWorld(local)),new AtlasQuatD(0,0,0,1));b.LinearVelocity=new Vec3d(speed,0,0);b.AngularVelocity=new Vec3d();}
+                var real=drawn.AddCopy(ship*late,0,0);Put(deck,stands,real,ship);Put(crate,new Vec3d(1,0,.5),real.AddCopy(-half-gap,.05,0),ship+slides);
+                health.Health=health.MaxHealth;who.Pos.SetPos(drawn);who.Pos.Motion.Set(0,0,0);now+=5;
+                deal.Invoke(null,new object[]{reg,api,now,.025,new List<KeyValuePair<long,Guid>>()});
+                if(health.Health<health.MaxHealth-.1)hurt[slides].Add(FormattableString.Invariant($"ship at {ship}, {late} s behind, crate {gap:F2} away"));
+            }
+        }
+        finally{told.SetValue(null,was);physics.RemoveBody(crate.Id);physics.RemoveBody(deck.Id);who.Die(EnumDespawnReason.Removed);}
+        Log($"a player on a moving ship: struck {hurt[0].Count} times by a crate that rides along ({string.Join("; ",hurt[0].Take(4))}), {hurt[6].Count} times by one that slides at them ({string.Join("; ",hurt[6].Take(4))})");
+        Check(hurt[0].Count==0,"a crate that rides along leaves the player beside it whole");
+        Check(hurt[6].Count>0,"a crate that slides at a player on a moving ship strikes them");
     }
 }
