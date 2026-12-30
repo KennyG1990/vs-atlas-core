@@ -30,6 +30,7 @@ namespace AtlasCore.Physics
 
         public SpanState State => (SpanState)Sim.State;
         public double Length => Sim.Length;
+        public double MainSag => Sim.MainSag;
         public int Stations => Sim.N;
         public double Tension => Sim.Tension;
         public double Strain => Sim.Strain;
@@ -171,6 +172,7 @@ namespace AtlasCore.Physics
                 LeftRopeId = LeftRopeId == Guid.Empty ? null : LeftRopeId.ToString("N"),
                 RightRopeId = RightRopeId == Guid.Empty ? null : RightRopeId.ToString("N"),
                 Shape = Shape(),
+                MainSags = Sim.MainSags,
                 Note = note
             };
         }
@@ -213,7 +215,7 @@ namespace AtlasCore.Physics
             if (Guid.TryParse(d.RightRopeId ?? "", out var rrid)) span.RightRopeId = rrid;
             if (d.Shape != null) span.ApplyShape(d.Shape);
             span.LetGo();
-            if (towers != null) span.Sim.SetupTowers(towers);
+            if (towers != null) span.Sim.SetupTowers(towers, d.MainSags);
             span.Sim.RebuildMasses();
             return span;
         }
