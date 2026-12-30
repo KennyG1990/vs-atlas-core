@@ -323,6 +323,7 @@ namespace AtlasCore
             UpdateSeaWind(list, dt);
             Doze(reg, list, dt);
             WakeFloatingInWaves(list, dt);
+            double from = simTime;
             while (owedTime >= StepSeconds)
             {
                 owedTime -= StepSeconds;
@@ -334,7 +335,8 @@ namespace AtlasCore
             RideWavesSwimmers(reg, dt);
 
             CarryRiders(reg);
-            Blows.Deal(reg, sapi, simTime, dt, players.Select(p => KeyValuePair.Create(p.Key, p.Value.Body)).Concat(reg.EntityCarriers.Select(c => KeyValuePair.Create(c.Key, c.Value.BodyId))));
+            // Over the time they really moved. A server that hangs moves them for a quarter of a second at most, however long the tick was.
+            Blows.Deal(reg, sapi, simTime, simTime - from, players.Select(p => KeyValuePair.Create(p.Key, p.Value.Body)).Concat(reg.EntityCarriers.Select(c => KeyValuePair.Create(c.Key, c.Value.BodyId))));
             BroadcastPoses(reg);
             if ((seaSyncAge += dt) >= 0.4 && sapi.World.AllOnlinePlayers.Length > 0)
             {
