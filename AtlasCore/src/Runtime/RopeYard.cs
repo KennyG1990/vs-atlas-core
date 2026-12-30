@@ -557,6 +557,7 @@ namespace AtlasCore.Runtime
             {
                 var r = kv.Value;
                 if (r.SpanId != null) continue;
+                if (r.Lashed) continue;          // it holds something down on its body, it does not hold the body up
                 if (r.A.Tie == RopeTie.Body && r.B.Tie != RopeTie.Loose && reg.Bodies.TryGetValue(r.A.BodyId, out var bA) &&
                     (r.Line.P[1].Y > r.Line.P[0].Y + 0.01 || r.Line.P[^1].Y > r.Line.P[0].Y + 0.15) &&
                     (r.Line.Tension > 1.0 || r.B.Tie == RopeTie.Hook)) bA.Slung = true;
@@ -922,10 +923,12 @@ namespace AtlasCore.Runtime
         {
             if (r.GuideList.Count == 0 || r.A.Tie != RopeTie.Body || r.B.Tie != RopeTie.Body || r.A.BodyId != r.B.BodyId || r.Line.Drum != null || r.Climbers.Count > 0 || !reg.Bodies.TryGetValue(r.A.BodyId, out var b)) return false;
             double way = 0; var last = r.A.At; for (int i = 0; i <= r.GuideList.Count; i++) { var e = i < r.GuideList.Count ? r.GuideList[i].At : r.B; if (e.Tie != RopeTie.Body || e.BodyId != b.Id) return false; way += last.DistanceTo(e.At); last = e.At; }
-            if (r.Length > way * 1.08 + .05) return false;
+            if (r.Length > way * 1.02 + .04) return false;          // with more slack than that something can hang in it
+            // Hauled in shorter than its way it is stretched, and whoever hauls feels that.
+            r.Line.Tension = r.Length < way ? r.Spec.Breaks * (way - r.Length) / (r.Length * System.Math.Max(.005, r.Spec.Stretch)) : 0; System.Array.Fill(r.Line.Load, r.Line.Tension);
             var p = r.Line.P; bool still = r.Line.Asleep && (Rope.Of(b.LocalToWorld(r.A.At)) - p[0]).Length < .01 && (Rope.Of(b.LocalToWorld(r.B.At)) - p[^1]).Length < .01; if (still) return true;
             var knots = new V3[r.GuideList.Count + 2]; knots[0] = Rope.Of(b.LocalToWorld(r.A.At)); for (int i = 0; i < r.GuideList.Count; i++) knots[i + 1] = Rope.Of(b.LocalToWorld(r.GuideList[i].At.At)); knots[^1] = Rope.Of(b.LocalToWorld(r.B.At));
-            r.Line.P = Rope.Along(knots, r.Line.Pieces); System.Array.Clear(r.Line.V); System.Array.Clear(r.Line.Load); r.Line.Tension = 0; r.Line.Asleep = true; r.WakeIn = 0; return true;
+            r.Line.P = Rope.Along(knots, r.Line.Pieces); System.Array.Clear(r.Line.V); r.Line.Asleep = true; r.WakeIn = 0; return true;
         }
 
         bool Tugged(Rope r)
