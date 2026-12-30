@@ -51,7 +51,7 @@ If something does not fly, we do not cheat. We build a bigger balloon.
 ## Install it
 
 1. Get **Vintage Story 1.22.8** from [vintagestory.at](https://www.vintagestory.at).
-2. Download [Atlas Core 0.3.0-rc.11](https://github.com/KennyG1990/vs-atlas-core/releases/tag/v0.3.0-rc.11) (and optionally **Heavy World 0.1.0-rc.3** on the same release page for falling trees, buildings, sliding ground and water), plus any of the companion mods above. **Do not unpack them.**
+2. Download [Atlas Core 0.3.0-rc.11](https://github.com/KennyG1990/vs-atlas-core/releases/tag/v0.3.0-rc.11) (and optionally [Heavy World 0.1.0-rc.3](https://github.com/KennyG1990/vs-atlas-core/releases/tag/v0.3.0-rc.10) for falling trees, buildings, sliding ground and water), plus any of the companion mods above. **Do not unpack them.**
 3. In the game's main menu: **Mod Manager**, **Open Mods Folder**. Drop the zip files in. Start the game again.
 4. Follow the ten-minute guide of [the airships](https://github.com/KennyG1990/vs-horizons-hulls#fly-in-ten-minutes) or [the ropes](https://github.com/KennyG1990/vs-ropewerks#drop-a-drawbridge-in-ten-minutes).
 
@@ -59,7 +59,7 @@ On a server it goes into the server's `Mods` folder, and every player needs it t
 
 This is a **release candidate**: tested hard, on plain servers and in the running game, but not yet by crowds. Coming from version 0.2.0? 0.3.0 comes from another line of work. The inspector window and the hitching commands of 0.2.0 are not in it.
 
-Heavy World requires Atlas Core. Its source has moved to the separate `KennyG1990/vs-heavy-world` repository. Its file is on the release page above.
+Heavy World requires Atlas Core. Its source has moved to the separate `KennyG1990/vs-heavy-world` repository. Its file is linked in step 2 above.
 
 ## Build a mod on it
 
