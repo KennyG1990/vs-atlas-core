@@ -1197,7 +1197,7 @@ namespace AtlasCore.Runtime
 
         // ------------------------------------------------------------ the world around it
 
-        internal V3 Wind(V3 p) { var w = sapi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(p.X, p.Y, p.Z)); return new V3(w.X * Air.StiffWind, 0, w.Z * Air.StiffWind); }
+        internal V3 Wind(V3 p) { var w = sapi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(p.X, p.Y, p.Z)); return new V3(w.X * Air.StiffWind, w.Y * Air.StiffWind, w.Z * Air.StiffWind); }
 
         bool Water(V3 p)
         {

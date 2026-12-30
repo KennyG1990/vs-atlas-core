@@ -27,7 +27,7 @@ namespace AtlasCore.Physics
         public double Strain => Net.Strain;
         string note = ""; public string Note { get => note; set { note = value ?? ""; Changed = true; } }
 
-        public bool Changed = true, Awake, HadShrouds; public double CheckIn, WindIn; public V3 Wind; public V3[] Were; public V3? AnchorMid;
+        public bool Changed = true, Awake, HadShrouds; public double CheckIn, WindIn; public V3 Wind; public AirHere Here; public V3[] Were; public V3? AnchorMid;
         readonly List<(int, V3, V3)> holdBuf = new(4);
         /// <summary>What it pulls at each corner right now, in newtons. Nothing while it sleeps.</summary>
         public V3[] Pulls = new V3[4];

@@ -528,7 +528,7 @@ namespace AtlasCore
                     body.AccumulatedForce.Set(0, 0, 0);
                     body.AccumulatedTorque.Set(0, 0, 0);
                     Forces.Weather(body, sapi.World, bDt);
-                    foreach (var bag in body.Map.Bags) { (bag.Outside, bag.AboveSea) = (body.OutsideCelsius, body.Position.Y - sapi.World.SeaLevel); if (double.IsNaN(bag.Celsius)) bag.Celsius = bag.Outside; else bag.Cool(bDt); }
+                    foreach (var bag in body.Map.Bags) { (bag.Outside, bag.AboveSea, bag.Here) = (body.OutsideCelsius, body.Position.Y - sapi.World.SeaLevel, body.Here); if (double.IsNaN(bag.Celsius)) bag.Celsius = bag.Outside; else bag.Cool(bDt); }
                 }
                 foreach (var fp in forceProviders.Values)
                 {

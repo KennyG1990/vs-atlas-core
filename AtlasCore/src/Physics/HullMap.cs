@@ -138,16 +138,18 @@ namespace AtlasCore.Physics
         public double Celsius { get; internal set; } = double.NaN;
         public double Outside { get; internal set; } = 15;
         public double AboveSea { get; internal set; }
+        /// <summary>Pressure and vapour around it. It is open below, so the air inside has the same.</summary>
+        internal AirHere Here;
         public double MaxCelsius => 120;
-        public double LiftKg => double.IsNaN(Celsius) ? 0 : Volume * Air.LiftPerCube(Celsius, Outside, AboveSea);
-        public double MostLiftKg => Volume * Air.LiftPerCube(MaxCelsius, Outside, AboveSea);
+        public double LiftKg => double.IsNaN(Celsius) ? 0 : Volume * Air.LiftPerCube(Celsius, Outside, AboveSea, Here);
+        public double MostLiftKg => Volume * Air.LiftPerCube(MaxCelsius, Outside, AboveSea, Here);
         /// <summary>How its space is spread around its middle (xx yy zz xy xz yz, a block each), for the air that moves along.</summary>
         internal readonly double[] Spread = new double[6];
-        public double LiftPerDegreeKg { get { double c = double.IsNaN(Celsius) ? Outside : Celsius; return Volume * Air.Density(c, AboveSea) / (c + 273.15); } }
+        public double LiftPerDegreeKg { get { double c = double.IsNaN(Celsius) ? Outside : Celsius; return Volume * Air.Density(c, AboveSea, Here) / (c + 273.15); } }
 
         (int X, int Y, int Z)[] space;
         public IReadOnlyCollection<(int X, int Y, int Z)> Space { get { if (space == null) { var l = new List<(int, int, int)>(Cells); l.AddRange(Cloth); space = l.ToArray(); } return space; } }
-        public double JoulesPerDegree => Air.HeatPerDegree(Volume, double.IsNaN(Celsius) ? 15 : Celsius, AboveSea);
+        public double JoulesPerDegree => Air.HeatPerDegree(Volume, double.IsNaN(Celsius) ? 15 : Celsius, AboveSea, Here);
         public double LossPerDegree => 9.0 * Skin / Steps;
         public double LossWatts => double.IsNaN(Celsius) ? 0 : LossPerDegree * (Celsius - Outside);
         /// <summary>Counted in the faces of blocks a round balloon has half as much cloth again as it really has.</summary>
@@ -156,7 +158,7 @@ namespace AtlasCore.Physics
         public void AddHeat(double joules)
         {
             if (Volume <= 0 || double.IsNaN(Celsius) || !double.IsFinite(joules)) return;
-            Celsius = System.Math.Clamp(Celsius + joules / Air.HeatPerDegree(Volume, Celsius, AboveSea), Outside, System.Math.Max(MaxCelsius, Outside));
+            Celsius = System.Math.Clamp(Celsius + joules / Air.HeatPerDegree(Volume, Celsius, AboveSea, Here), Outside, System.Math.Max(MaxCelsius, Outside));
         }
 
         /// <summary>Lets this share of the hot air out at the top; as much cold air comes in from below.</summary>
@@ -650,7 +652,7 @@ namespace AtlasCore.Physics
         internal void Inherit(HullMap old)
         {
             if (old == null) return;
-            var full = old.Bags.FindAll(b => b.Volume > 0); foreach (var b in Bags) if (b.Volume > 0 && Nearest(full, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea) = (was.Celsius, was.Outside, was.AboveSea);
+            var full = old.Bags.FindAll(b => b.Volume > 0); foreach (var b in Bags) if (b.Volume > 0 && Nearest(full, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea, b.Here) = (was.Celsius, was.Outside, was.AboveSea, was.Here);
             if (Basins.Count == 0 || old.Basins.Count == 0) return;
 
             // 1. Match each old basin to new basins by CellSet overlap so bulkhead splits preserve total floodwater without wiping or duplicating it.

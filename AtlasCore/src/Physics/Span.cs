@@ -10,6 +10,7 @@ namespace AtlasCore.Physics
     /// <summary>A walkable cable-and-slat span as mods, savegames, and clients know it. Physics lives in <see cref="Ribbon"/>.</summary>
     internal sealed class Span : ISpan
     {
+        internal AirHere Here; internal double AirIn;
         public Guid Id { get; init; } = Guid.NewGuid();
         public SpanSpec Spec { get; }
         public Ribbon Sim { get; }

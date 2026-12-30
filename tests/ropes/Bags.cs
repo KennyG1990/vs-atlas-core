@@ -8,7 +8,7 @@ static class BagBench
 {
     static int bad;
     static void Check(string what, bool good, FormattableString how) { if (!good) bad++; Console.WriteLine($"{(good ? "PASS" : "FAIL")} {what}: {FormattableString.Invariant(how)}"); }
-    static HullMap Of(HashSet<(int X, int Y, int Z)> cloth) => HullMap.Build(cloth.Select(c => new HullMap.Cell(c.X, c.Y, c.Z, true, true, true, 1, 1)).ToArray());
+    internal static HullMap Of(HashSet<(int X, int Y, int Z)> cloth) => HullMap.Build(cloth.Select(c => new HullMap.Cell(c.X, c.Y, c.Z, true, true, true, 1, 1)).ToArray());
 
     /// <summary>A bag 45 long. Below its straight walls the belly steps in a block with every row, so its rows touch each other only at an edge. One mouth at the bottom. With a second one, in the side at a height of four, its ends are open below the walls too.</summary>
     static HashSet<(int, int, int)> Long(bool second)

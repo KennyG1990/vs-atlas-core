@@ -35,8 +35,8 @@ namespace AtlasCore.Physics
             body.Reshape((x, y, z) => shapes.TryGetValue((x, y, z), out var s) ? s : null, null, (x, y, z) => weights.TryGetValue((x, y, z), out var w) ? w : null);
             body.Position = new Vec3d(o.X + body.LocalCenterOfMass.X, o.Y + body.LocalCenterOfMass.Y, o.Z + body.LocalCenterOfMass.Z); body.PrevPosition = body.Position.Clone(); _ = body.Map; body.TakeAir();
             // The game says how warm it is at a height, and a balloon reaches far above the hull. In between it is in between.
-            double climate = low + (high - low) * (body.Position.Y - o.Y) / Up, over = body.Position.Y - world.SeaLevel; (body.OutsideCelsius, body.AirDensity) = (Air.Outside(climate, body.Position.Y, world.BlockAccessor.MapSizeY), Air.Density(climate, over));
-            foreach (var bag in body.Map.Bags) (bag.Outside, bag.AboveSea, bag.Celsius) = (body.OutsideCelsius, over, body.OutsideCelsius);
+            double climate = low + (high - low) * (body.Position.Y - o.Y) / Up, over = body.Position.Y - world.SeaLevel; body.Here = body.HereNext = AtlasCore.Api.AtlasAir.At(world, body.Position); (body.OutsideCelsius, body.AirDensity) = (Air.Outside(climate, body.Position.Y, world.BlockAccessor.MapSizeY), Air.Density(climate, over, body.Here));
+            foreach (var bag in body.Map.Bags) (bag.Outside, bag.AboveSea, bag.Celsius, bag.Here) = (body.OutsideCelsius, over, body.OutsideCelsius, body.Here);
             return body;
         }
     }

@@ -21,11 +21,21 @@ public readonly record struct Vector(double X, double Y, double Z)
 
 public readonly record struct Atmosphere(Vector Wind, double Celsius, double SeaLevel)
 {
+#if FIELD_STANDALONE
+    internal double Density(double y) => Air.Density(Celsius, y - SeaLevel);
+#else
+    internal AirHere Here { get; init; }
+    internal double Density(double y) => Air.Density(Celsius, y - SeaLevel, Here);
+#endif
     public static Atmosphere Sample(IWorldAccessor world, BlockPos at)
     {
         var w = world.BlockAccessor.GetWindSpeedAt(new Vec3d(at.X+.5,at.Y+.5,at.Z+.5));
         double t = world.BlockAccessor.GetClimateAt(at, EnumGetClimateMode.NowValues)?.Temperature ?? 15;
-        return new(new(w.X*Air.StiffWind,0,w.Z*Air.StiffWind),t,world.SeaLevel);
+        return new(new(w.X*Air.StiffWind,w.Y*Air.StiffWind,w.Z*Air.StiffWind),t,world.SeaLevel)
+#if !FIELD_STANDALONE
+            { Here = AtlasCore.Api.AtlasAir.At(world, new Vec3d(at.X+.5,at.Y+.5,at.Z+.5)) }
+#endif
+            ;
     }
 }
 
@@ -41,7 +51,7 @@ public readonly record struct Projectile(double Mass, double Radius, double Cd)
     Vector Acc(Vector p, Vector v, Atmosphere air)
     {
         Vector relative = v - air.Wind;
-        double rho = Air.Density(air.Celsius, p.Y - air.SeaLevel);
+        double rho = air.Density(p.Y);
         return relative * (-.5*rho*Cd*M.PI*Radius*Radius*relative.Length/Mass) + new Vector(0,-Air.Gravity,0);
     }
 

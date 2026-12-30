@@ -65,6 +65,8 @@ Heavy World requires Atlas Core. Its source has moved to the separate `KennyG199
 
 Add `atlasphysics` to your dependencies and ask for `IAtlasPhysicsApi`. It makes bodies out of blocks, joins them with axles, hangs them on ropes, builds walkable cable-deck spans (`ISpan`), drives winches and tells you every force on them. The whole interface with comments: [IAtlasPhysicsApi.cs](https://github.com/KennyG1990/vs-atlas-core/blob/v0.3.0-rc.12/AtlasCore/src/Api/IAtlasPhysicsApi.cs). [Where it is going](https://github.com/KennyG1990/vs-atlas-core/blob/v0.3.0-rc.12/docs/NORTH-STAR.md).
 
+A mod that knows the weather can tell it the pressure and the humidity of the air at every place, through [AtlasAir](AtlasCore/src/Api/AtlasAir.cs). Balloons, sails and shots then feel them. It takes rising and sinking air from the wind of the game.
+
 You may build on it freely, also for mods of your own. That is what it is for.
 
 ## Sounds

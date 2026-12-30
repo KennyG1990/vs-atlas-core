@@ -401,17 +401,19 @@ namespace AtlasCore.Physics
             {
                 body.FeltCelsius += (body.ClimateCelsius - body.FeltCelsius) * System.Math.Min(1, dt / 4);
                 body.OutsideCelsius = Air.Outside(body.FeltCelsius, body.Position.Y, world.BlockAccessor.MapSizeY);
+                body.Here = body.Here.Towards(body.HereNext, dt);
             }
             if ((body.WeatherAge += dt) < 1.0) return;
             body.WeatherAge = 0;
             var at = new BlockPos((int)body.Position.X, (int)System.Math.Clamp(body.Position.Y, 1, world.BlockAccessor.MapSizeY - 1), (int)body.Position.Z, 0);
             double climate = 15;
             try { climate = world.BlockAccessor.GetClimateAt(at, EnumGetClimateMode.NowValues)?.Temperature ?? 15; } catch { }
-            if (double.IsNaN(body.ClimateCelsius)) body.OutsideCelsius = Air.Outside(body.FeltCelsius = climate, body.Position.Y, world.BlockAccessor.MapSizeY);
+            body.HereNext = AtlasCore.Api.AtlasAir.At(world, body.Position);
+            if (double.IsNaN(body.ClimateCelsius)) { body.OutsideCelsius = Air.Outside(body.FeltCelsius = climate, body.Position.Y, world.BlockAccessor.MapSizeY); body.Here = body.HereNext; }
             body.ClimateCelsius = climate;
-            body.AirDensity = Air.Density(climate, body.Position.Y - world.SeaLevel);
+            body.AirDensity = Air.Density(climate, body.Position.Y - world.SeaLevel, body.Here);
             var w = world.BlockAccessor.GetWindSpeedAt(body.Position);
-            body.Wind = new Vec3d(w.X * Air.StiffWind, 0, w.Z * Air.StiffWind);
+            body.Wind = new Vec3d(w.X * Air.StiffWind, w.Y * Air.StiffWind, w.Z * Air.StiffWind);          // in the game itself the air neither rises nor sinks, a weather mod lets it
         }
 
         public static void Apply(SubGridBody body, IWorldAccessor world, Land land, IEnumerable<IBuoyancyField> fields, in WaveFrame waveFrame, double dt)
@@ -421,7 +423,7 @@ namespace AtlasCore.Physics
             foreach (var bag in body.Map.Bags)
             {
                 // Every tick: a block set down aboard makes a new bag, and that one must not take the air outside for colder than it is.
-                (bag.Outside, bag.AboveSea) = (body.OutsideCelsius, body.Position.Y - world.SeaLevel);
+                (bag.Outside, bag.AboveSea, bag.Here) = (body.OutsideCelsius, body.Position.Y - world.SeaLevel, body.Here);
                 if (double.IsNaN(bag.Celsius)) bag.Celsius = bag.Outside;
                 bag.Cool(dt);
                 if (bag.LiftKg > 0) body.AddAmbientForce(new Vec3d(0, bag.LiftKg * G, 0), body.LocalToWorld(bag.LocalCentre));
@@ -872,7 +874,7 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>The same sums for something that is all in the air, several panels at once.</summary>
-        static void Airflow(HullMap map, V3 flow, V3 w, V3 com, double rho, ref V3 force, ref V3 torque)
+        internal static void Airflow(HullMap map, V3 flow, V3 w, V3 com, double rho, ref V3 force, ref V3 torque)
         {
             Vector<double> vx = new(flow.X), vy = new(flow.Y), vz = new(flow.Z), wx = new(w.X), wy = new(w.Y), wz = new(w.Z), cx = new(com.X), cy = new(com.Y), cz = new(com.Z), half = new(.5), tiny = new(1e-12);
             Vector<double> fx = default, fy = default, fz = default, tx = default, ty = default, tz = default; int wide = Vector<double>.Count;

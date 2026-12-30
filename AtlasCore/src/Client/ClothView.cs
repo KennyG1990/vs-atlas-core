@@ -15,7 +15,7 @@ namespace AtlasCore.Client
     internal sealed class ClothView : IRenderer
     {
         const double Step = .025, Far = 160;
-        sealed class Track { public double Owed; public V3[] Were; public readonly Dictionary<Guid, V3> PrevAnchors = new(); public MeshRef Mesh; public int Room, RoomI; public V3 From; public Vec4f Light = new(1, 1, 1, 1); public double Lit = -9; public bool Fresh, Drawn; public void Drop() { Mesh?.Dispose(); Mesh = null; } }
+        sealed class Track { public AirHere Here; public double AirAt = -9; public double Owed; public V3[] Were; public readonly Dictionary<Guid, V3> PrevAnchors = new(); public MeshRef Mesh; public int Room, RoomI; public V3 From; public Vec4f Light = new(1, 1, 1, 1); public double Lit = -9; public bool Fresh, Drawn; public void Drop() { Mesh?.Dispose(); Mesh = null; } }
 
         readonly ICoreClientAPI capi; readonly Dictionary<Guid, Track> tracks = new(); readonly float[] model = Mat4f.Create(), mvp = Mat4f.Create(); readonly MeshData mesh = new(1024, 1536, false, true, true, true); readonly Dictionary<string, TextureAtlasPosition> skins = new();
         readonly List<RopeHull> nearHulls = new(2);
@@ -223,9 +223,10 @@ namespace AtlasCore.Client
             bool wasFresh = t.Fresh;
             int steps = (int)(t.Owed / Step); t.Owed -= steps * Step; t.Fresh = false; var mid = c.Seen.P[c.Seen.At(c.Seen.U / 2, c.Seen.V / 2)]; var w = capi.World.BlockAccessor.GetWindSpeedAt(new Vec3d(mid.X, mid.Y, mid.Z)); double clock = capi.ElapsedMilliseconds / 1000.0;
             // What the game calls wind is even. Real wind comes in puffs, and those are what cloth shows.
-            double puff = 1 + .18 * System.Math.Sin(clock * 2.1 + mid.X * .3) + .1 * System.Math.Sin(clock * 5.3 + mid.Z * .5), turn = .12 * System.Math.Sin(clock * 1.3 + mid.X * .2); var wind = new V3((w.X - w.Z * turn) * Air.StiffWind * puff, 0, (w.Z + w.X * turn) * Air.StiffWind * puff);
+            double puff = 1 + .18 * System.Math.Sin(clock * 2.1 + mid.X * .3) + .1 * System.Math.Sin(clock * 5.3 + mid.Z * .5), turn = .12 * System.Math.Sin(clock * 1.3 + mid.X * .2); var wind = new V3((w.X - w.Z * turn) * Air.StiffWind * puff, w.Y * Air.StiffWind, (w.Z + w.X * turn) * Air.StiffWind * puff);
             if (!moved && c.Seen.Rest > 2 && wind.Length < 1) { t.Owed = 0; return; }
-            double density = Air.Density(15, mid.Y - capi.World.SeaLevel); V3 At(int k, int i) => now[k] is { } p ? t.Were[k] + (p - t.Were[k]) * ((double)i / steps) : c.Seen.P[Cloth.Corner(c.Seen, k)];
+            if (clock - t.AirAt > 1) (t.Here, t.AirAt) = (AtlasCore.Api.AtlasAir.At(capi.World, new Vec3d(mid.X, mid.Y, mid.Z)), clock);
+            double density = Air.Density(15, mid.Y - capi.World.SeaLevel, t.Here); V3 At(int k, int i) => now[k] is { } p ? t.Were[k] + (p - t.Were[k]) * ((double)i / steps) : c.Seen.P[Cloth.Corner(c.Seen, k)];
             var tList = hasShrouds ? new List<Sheet.Tether>(shrouds.Count) : null;
             V3 lo = c.Seen.P[0], hi = c.Seen.P[0];
             for (int pi = 1; pi < c.Seen.P.Length; pi++)

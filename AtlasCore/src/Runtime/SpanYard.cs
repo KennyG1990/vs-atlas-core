@@ -327,7 +327,8 @@ namespace AtlasCore.Runtime
 
                 var mid = span.Sim.L[span.Sim.N / 2];
                 var wind = ropes.Wind(mid);
-                double density = Air.Density(15, mid.Y - sapi.World.SeaLevel);
+                if ((span.AirIn -= dt) <= 0) (span.Here, span.AirIn) = (AtlasCore.Api.AtlasAir.At(sapi.World, new Vec3d(mid.X, mid.Y, mid.Z)), 1);
+                double density = Air.Density(15, mid.Y - sapi.World.SeaLevel, span.Here);
 
                 int wasState = span.Sim.State;
                 bool snapped = span.Sim.Step(dt, wind, density, ropes.Solids);

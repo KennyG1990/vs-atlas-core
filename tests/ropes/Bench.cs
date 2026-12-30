@@ -206,6 +206,7 @@ static class Bench
         if (only.Length > 0 && only[0] == "cloth") { System.Environment.ExitCode = ClothBench.All(); return; }
         if (only.Length > 0 && only[0] == "pillar") { System.Environment.ExitCode = PillarBench.All(); return; }
         if (only.Length > 0 && only[0] == "bags") { System.Environment.ExitCode = BagBench.All(); return; }
+        if (only.Length > 0 && only[0] == "airs") { System.Environment.ExitCode = AirBench.All(); return; }
         if (only.Length > 0 && only[0] == "span") { System.Environment.ExitCode = SpanBench.All(); return; }
         if (only.Length > 0 && only[0] == "down") { LetDown(); return; }
         if (only.Length > 0 && only[0] == "wound") { Wound(); return; }

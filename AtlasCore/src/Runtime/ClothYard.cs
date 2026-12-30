@@ -217,8 +217,8 @@ namespace AtlasCore.Runtime
                         if (nearHulls.Count > 0) shipHulls = nearHulls;
                     }
                 }
-                if ((c.WindIn -= dt) <= 0) { c.Wind = ropes.Wind(mid); c.WindIn = .5; }
-                c.Net.Step(dt, c.Wind, Air.Density(15, mid.Y - sapi.World.SeaLevel), groundSolids, shipHulls);
+                if ((c.WindIn -= dt) <= 0) { c.Wind = ropes.Wind(mid); c.WindIn = .5; c.Here = AtlasCore.Api.AtlasAir.At(sapi.World, new Vec3d(mid.X, mid.Y, mid.Z)); }
+                c.Net.Step(dt, c.Wind, Air.Density(15, mid.Y - sapi.World.SeaLevel, c.Here), groundSolids, shipHulls);
                 bool allSound = true; { var pts = c.Net.P; for (int pi = 0; pi < pts.Length; pi++) if (!pts[pi].Sound) { allSound = false; break; } }
                 if (!allSound) { c.Were = null; continue; }
                 if (c.Net.Torn)

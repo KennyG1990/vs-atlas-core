@@ -326,6 +326,7 @@ namespace AtlasCore.Physics
         public IReadOnlyList<IHullCavity> Cavities => Map.Basins;
         public double AirDensity { get; internal set; } = Air.Density(15, 0);
         public double OutsideCelsius { get; internal set; } = 15;
+        internal AirHere Here, HereNext;                               // pressure and vapour as the body feels them, and as they were told last
         internal double ClimateCelsius = double.NaN, FeltCelsius;    // what the game says it is outside, and what the body feels of it
         public Vec3d Wind { get; internal set; } = new();
         public Vec3d Drag { get; internal set; } = new();
