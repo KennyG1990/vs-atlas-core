@@ -378,6 +378,13 @@ namespace AtlasCore.Api
         IReadOnlyDictionary<string, string> Tags { get; }
 
         void SetTag(string key, string value);
+        /// <summary>
+        /// What only the server knows about this body. Saved with it like the tags, and never sent to anybody: for places and settings that are nobody else's business. Always empty on a player's side.
+        /// A key here has nothing to do with a tag of the same name.
+        /// </summary>
+        IReadOnlyDictionary<string, string> ServerTags { get; }
+        /// <summary>Server only. Nothing as value takes it away.</summary>
+        void SetServerTag(string key, string value);
         /// <summary>Local positions of all blocks of this body.</summary>
         IReadOnlyList<BlockPos> GetBlockPositions();
         string GetBlockCode(int lx, int ly, int lz);

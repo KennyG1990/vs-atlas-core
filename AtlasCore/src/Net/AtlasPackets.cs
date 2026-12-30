@@ -61,6 +61,8 @@ namespace AtlasCore.Net
         [ProtoMember(28)] public bool Supported;
         /// <summary>Packed dynamic orifice leaks across hull basins: repeating 5-tuples [basinIndex, localX, localY, localZ, areaSqM].</summary>
         [ProtoMember(29)] public double[] BasinLeaks;
+        /// <summary>Only ever in the save, never in a packet.</summary>
+        [ProtoMember(30)] public List<AtlasTagDto> ServerTags;
 
         /// <summary>Puts plain blocks away. A place is told by its distance from the one before.</summary>
         public void Pack(IEnumerable<(int X, int Y, int Z, string Code)> blocks)
