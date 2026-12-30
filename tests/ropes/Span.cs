@@ -516,12 +516,12 @@ static class SpanBench
             Check("one torn cable is put back, " + what, before == (right ? 2 : 1) && !not && did && torn.State == 0 && !torn.Mend(right) && level < .25 && apart < .05 && fast < 8 && most < .5 && Math.Abs(torn.Strain - good.Strain) < .02, $"after 4 s one side {level:0.00} lower at most, in the end {apart:0.000} from a whole one, fastest {fast:0.0} blocks a second, pull {most:P0} at most, then {torn.Strain:P1} and {good.Strain:P1}");
         }
 
-        // Torn on one side and off its post on the other: there is nothing whole to mend it by.
-        foreach (bool cutFirst in new[] { true, false }) foreach (bool right in new[] { false, true })
+        // Torn on one side and off its post on the other: there is nothing whole to mend it by, and nothing that holds it across the gap. It hangs down from the bank that holds more of it.
+        foreach (double along in new[] { .2, .5, .8 }) foreach (int far in new[] { 0, 2 }) foreach (bool cutFirst in new[] { true, false }) foreach (bool right in new[] { false, true })
         {
             var r = new Ribbon(0, 1.4, 12.87, .35, 18, 39240, .08); r.Lay(new V3(.5, .78, 0), new V3(.5, .78, 1.4), new V3(12.5, .78, 0), new V3(12.5, .78, 1.4)); void Run(double s) { for (double t = 0; t < s; t += Dt) r.Step(Dt, default); }
-            Run(4); if (cutFirst) r.SeverCable(right, r.N / 2); else r.ReleaseAnchor(right ? 0 : 1); Run(2); if (cutFirst) r.ReleaseAnchor(right ? 0 : 1); else r.SeverCable(right, r.N / 2); Run(2); int was = r.State; bool did = r.Mend(false) | r.Mend(true);
-            Check($"a bridge torn on both sides is not called whole, the {(right ? "right" : "left")} cable cut {(cutFirst ? "before" : "after")} the other post is gone", !did && r.State != 0, $"state {was}, then {r.State}, mended {did}");
+            int cut = (int)(r.N * along), post = (right ? 0 : 1) + far; Run(4); if (cutFirst) r.SeverCable(right, cut); else r.ReleaseAnchor(post); Run(2); bool across = r.State is 1 or 2; if (cutFirst) r.ReleaseAnchor(post); else r.SeverCable(right, cut); Run(25); int was = r.State; bool did = r.Mend(false) | r.Mend(true); double end = Math.Max(r.L[was == 3 ? r.N : 0].Y, r.R[was == 3 ? r.N : 0].Y);
+            Check($"a bridge torn on both sides hangs down, the {(right ? "right" : "left")} cable cut at {along:0.0} {(cutFirst ? "before" : "after")} the other post at {(far == 0 ? "this" : "the far")} bank is gone", across && !did && was == (far == 0 ? 4 : 3) && end < -9, $"state {was}, its loose end {-end:0.0} below the bank, mended {did}");
         }
 
         // The same under a main cable. Torn, the deck hangs blocks too low from its own ropes, and the hangers have to take it up again without throwing it.

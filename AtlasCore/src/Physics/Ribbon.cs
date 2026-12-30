@@ -402,10 +402,8 @@ namespace AtlasCore.Physics
             {
                 TransitionToHanging(seg);
             }
-            else
-            {
-                State = anyLeftCut ? 1 : 2;
-            }
+            else if (TornSide(!rightSide)) HangLonger();
+            else State = anyLeftCut ? 1 : 2;
             Torn = 0.35;
             Over = 0;
             Wake();
@@ -427,11 +425,24 @@ namespace AtlasCore.Physics
             if (!aHeld && !bHeld) State = 5;
             else if (!bHeld) { State = 3; PinBL = PinBR = false; Rejoin(); }
             else if (!aHeld) { State = 4; PinAL = PinAR = false; Rejoin(); }
+            else if (!SingleCable && TornSide(false) && TornSide(true)) HangLonger();
             else if (!PinAL || !PinBL) State = 1;
             else if (!SingleCable && (!PinAR || !PinBR)) State = 2;
             // As after a cut: the jolt while the deck comes down on that side does not count.
             if (State is 1 or 2) { Torn = 0.35; Over = 0; }
             Wake();
+        }
+
+        /// <summary>This side holds nothing across the gap any more: its cable is cut, or it has lost a post.</summary>
+        bool TornSide(bool right) => right ? !PinAR || !PinBR || HasCut(IntactR) : !PinAL || !PinBL || HasCut(IntactL);
+
+        /// <summary>Torn on both sides, one of them by a lost post. The deck stays with the bank that still holds more of its two cables, and hangs down from there.</summary>
+        void HangLonger()
+        {
+            int Until(bool[] whole, bool fromA) { int n = 0; while (n < N && whole[fromA ? n : N - 1 - n]) n++; return n; }
+            int a = (PinAL ? Until(IntactL, true) : 0) + (PinAR ? Until(IntactR, true) : 0), b = (PinBL ? Until(IntactL, false) : 0) + (PinBR ? Until(IntactR, false) : 0);
+            if (a >= b) { State = 3; PinBL = PinBR = false; } else { State = 4; PinAL = PinAR = false; }
+            Rejoin(); Torn = 0.35; Over = 0;
         }
 
         void TransitionToHanging(int cutSeg)
