@@ -469,12 +469,15 @@ namespace AtlasCore.Physics
         /// </summary>
         public bool Mend(bool rightSide)
         {
-            if (SingleCable || State != (rightSide ? 2 : 1)) return false;
+            if (!CanMend(rightSide)) return false;
             var (p, v, whole, gaps) = rightSide ? (R, VR, IntactR, openR) : (L, VL, IntactL, openL);
             if (rightSide) (PinAR, PinBR, p[0], p[N], v[0], v[N]) = (true, true, AtAR, AtBR, VelAR, VelBR); else (PinAL, PinBL, p[0], p[N], v[0], v[N]) = (true, true, AtAL, AtBL, VelAL, VelBL);
             for (int i = 0; i < N; i++) { whole[i] = true; gaps[i] = System.Math.Max(0, (p[i + 1] - p[i]).Length - SegLen); open |= gaps[i] > 0; }
             State = 0; Hoist(0); Torn = 0.35; Over = 0; UpdateBounds(); Wake(); return true;
         }
+
+        /// <summary>Only this side is torn. The state names one side, also when the other one is cut or off its post as well.</summary>
+        public bool CanMend(bool rightSide) => !SingleCable && State == (rightSide ? 2 : 1) && (rightSide ? PinAL && PinBL && !HasCut(IntactL) : PinAR && PinBR && !HasCut(IntactR));
 
         /// <summary>The same for a bridge that was saved while its ends were still being drawn together.</summary>
         public void Reopen()

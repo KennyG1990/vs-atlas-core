@@ -43,8 +43,10 @@ public sealed partial class FieldChecks
             return (named?physics.AddSpan(spec,ends[0],ends[1],ends[2],ends[3],20.3,planks,tops):physics.AddSpan(spec,ends[0],ends[1],ends[2],ends[3],20.3,planks,tops.Select(t=>t.At).ToList())) ?? throw new Exception("no bridge");
         }
         var shared=new[]{Shared(18,oak,true),Shared(23,hay,true),Shared(28,oak,false),Shared(33,hay,false),Shared(38,oak,false,3),Shared(43,oak,false,0,1)};
-        var names=new[]{"oak","hay","hay with stays","cobble","cobble two thick","oak, a top taken away","oak, a block out of the middle"};
-        var all=new[]{Bridge(-36,oak,100),Bridge(-28,hay,100),Bridge(-20,hay,100,stays:true),Bridge(-12,brick,400),Bridge(-4,brick,400,2),Bridge(4,oak,100),Bridge(12,oak,100)};
+        var names=new[]{"oak","hay","hay with stays","cobble","cobble two thick","oak, a top taken away","oak, a block out of the middle","oak, hay and snow beside it"};
+        var all=new[]{Bridge(-36,oak,100),Bridge(-28,hay,100),Bridge(-20,hay,100,stays:true),Bridge(-12,brick,400),Bridge(-4,brick,400,2),Bridge(4,oak,100),Bridge(12,oak,100),Bridge(49,oak,100)};
+        // A bale beside each foot, and snow against the post.
+        int snow=Id("snowblock");foreach(int x in new[]{-1,21})foreach(int z in new[]{49,51}){ba.SetBlock(rock,P(x,19,z));ba.SetBlock(hay,P(x,20,z));ba.SetBlock(snow,P(x,21,z));}
         // A bridge to a ship: at the far end the towers and the ends of the deck stand on a raft of 3 by 5.
         for(int x=20;x<23;x++)for(int z=-45;z<-40;z++)ba.SetBlock(oak,P(x,19,z));
         var afloat=Bridge(-44,oak,100);
@@ -82,6 +84,7 @@ public sealed partial class FieldChecks
             Check(Holds(all[2])=="1111","towers of hay with a stay to the ground do");
             Check(!(all[3].TowerHolds(0) && all[3].TowerHolds(2)) && Holds(all[4])=="1111" && use[4]>0,"under eight tons one block of cobble is too thin, two hold");
             Check(!all[5].TowerHolds(0) && all[5].TowerHolds(1) && Middle(all[5])<before-.05,"a cable whose top is taken away lets go, and the deck comes down on that side");
+            Check(Holds(all[7])=="1111" && Math.Abs(use[7]-use[0])<.05,"a hay bale and snow beside a tower take nothing away from it");
             Check(!all[6].TowerHolds(2) && all[6].TowerHolds(3),"a tower with a gap in it holds nothing");
             Done();
         }),33);
