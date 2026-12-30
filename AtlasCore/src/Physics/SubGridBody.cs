@@ -78,6 +78,18 @@ namespace AtlasCore.Physics
         bool SetData(int x, int y, int z, byte[] nbt);
     }
 
+    /// <summary>What a body puts on the deck of a bridge: up to four places along and across it, in kilograms.</summary>
+    internal sealed class DeckLoad
+    {
+        public Span On; public readonly double[] U = new double[4], Side = new double[4], Kg = new double[4];
+        /// <summary>From where to where its underside lies along and across the deck, and where its weight is between that.</summary>
+        public double U0, U1, V0, V1, Um, Vm; public int Near;
+        /// <summary>How much of what holds it up is this deck, how much of its weight needs holding up at all, and how long it has not touched.</summary>
+        public double Part, Rests = 1, Off;
+        /// <summary>How much of what it presses with is itself, and has to be moved along with the deck.</summary>
+        public double Own = 1;
+    }
+
     public sealed class SubGridBody : ISubGridBody
     {
         readonly object gate = new();
@@ -152,6 +164,8 @@ namespace AtlasCore.Physics
         internal bool Grounded { get; set; }
         /// <summary>It rested specifically on world terrain (not only on another moving body) at the end of the last step.</summary>
         internal bool GroundedOnWorld { get; set; }
+        /// <summary>The bridges it stands on, and where it presses on them. Nothing for nearly every body.</summary>
+        internal List<DeckLoad> Decks;
         /// <summary>True when at least one WheelSuspension joint contacted static world terrain in the current step.</summary>
         internal bool WheelOnWorld { get; set; }
         /// <summary>True when this body was last seen supported by water or world terrain; holds it safely if its chunks unload.</summary>

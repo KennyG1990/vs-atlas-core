@@ -284,6 +284,15 @@ namespace AtlasCore.Runtime
 
         const double Sight = 160;
 
+        readonly List<Span> decks = new();
+        /// <summary>The bridges whose deck a body can touch. Nothing for all that are away from one, after comparing two boxes.</summary>
+        internal List<Span> Near(SubGridBody b)
+        {
+            if (reg.Spans.IsEmpty) return null; decks.Clear(); double far = b.BoundingRadius + 1; var p = b.Position;
+            foreach (var s in reg.Spans.Values) { var (lo, hi) = (s.Sim.Min, s.Sim.Max); if (s.Sim.State < 3 && p.X > lo.X - far && p.X < hi.X + far && p.Y > lo.Y - far && p.Y < hi.Y + far && p.Z > lo.Z - far && p.Z < hi.Z + far) decks.Add(s); }
+            return decks.Count == 0 ? null : decks;
+        }
+
         public void Step(double dt)
         {
             if (reg.Spans.IsEmpty) return;
@@ -299,6 +308,7 @@ namespace AtlasCore.Runtime
                 }
                 sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, WithRiders(e));
             }
+            foreach (var b in reg.Bodies.Values) if (!b.IsAnchored && b.Decks is { } on) foreach (var l in on) for (int k = 0; k < 4; k++) if (l.Kg[k] > 0) l.On.Sim.AddBodyLoad(l.U[k], l.Side[k], l.Kg[k], l.Kg[k] * l.Own);
 
             foreach (var span in reg.Spans.Values)
             {

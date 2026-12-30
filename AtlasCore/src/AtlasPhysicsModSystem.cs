@@ -577,7 +577,7 @@ namespace AtlasCore
                 }
                 var near = Near(body, list);
                 bool heldWorld = false;
-                bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld);
+                bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld, spans?.Near(body));
 
                 ClampSpeeds(body, reg.Config);
 
@@ -604,7 +604,7 @@ namespace AtlasCore
                 bool hanging = !body.Grounded && body.SubmergedBlocks <= 0;    // in the air nothing ever lies still by itself
                 // What lies on its side rests on a dozen corners at once, and the sums never quite settle between them. A tree lies in its own twigs, and they take the rocking out of it.
                 bool settled = false; if ((body.Brushes || body.Simple) && body.Grounded) { settled = body.Stays(bDt); if (body.LinearVelocity.Length() + body.AngularVelocity.Length() * body.BoundingRadius < 1) { double less = System.Math.Pow(.1, bDt / .5); body.LinearVelocity *= less; body.AngularVelocity *= less; } }
-                if ((settled || body.LinearVelocity.Length() < reg.Config.SleepLinearThreshold && body.AngularVelocity.Length() < reg.Config.SleepAngularThreshold) && body.CarrierBodyId == null && !hanging && !jointedBuf.Contains(body.Id))
+                if (body.Decks == null && (settled || body.LinearVelocity.Length() < reg.Config.SleepLinearThreshold && body.AngularVelocity.Length() < reg.Config.SleepAngularThreshold) && body.CarrierBodyId == null && !hanging && !jointedBuf.Contains(body.Id))
                 {
                     body.LowMotionTimer += bDt;
                     if (settled || body.LowMotionTimer >= reg.Config.SleepDelaySec)

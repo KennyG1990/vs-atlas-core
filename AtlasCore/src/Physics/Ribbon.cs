@@ -57,7 +57,7 @@ namespace AtlasCore.Physics
         public bool HasTowers => OverheadL != null && OverheadL.Length == N + 1;
 
         // Rider point loads queued for the next step (cleared after Step)
-        struct RiderLoad { public int Seg; public double T, V, Kg; public V3 Impulse; }
+        struct RiderLoad { public int Seg; public double T, V, Kg, Moves; public V3 Impulse; }
         readonly List<RiderLoad> loads = new();
 
         // Anchor pins for the current step (0=ALeft, 1=ARight, 2=BLeft, 3=BRight)
@@ -82,7 +82,7 @@ namespace AtlasCore.Physics
         public V3 Min, Max;
 
         // Scratch arrays (zero per-step allocations)
-        double[] giveL, giveR, kgL, kgR, wEffL, wEffR;
+        double[] giveL, giveR, kgL, kgR, wEffL, wEffR, moreL, moreR;
         V3[] prevL, prevR, extraForceL, extraForceR;
         double[] lamL, lamR, lamCross, lamDiag1, lamDiag2, lamHangL, lamHangR, hangL, hangR;
 
@@ -116,7 +116,7 @@ namespace AtlasCore.Physics
         {
             N = n;
             int pts = n + 1;
-            L = new V3[pts]; VL = new V3[pts]; prevL = new V3[pts]; extraForceL = new V3[pts]; kgL = new double[pts]; giveL = new double[pts]; wEffL = new double[pts];
+            moreL = new double[pts]; moreR = new double[pts]; L = new V3[pts]; VL = new V3[pts]; prevL = new V3[pts]; extraForceL = new V3[pts]; kgL = new double[pts]; giveL = new double[pts]; wEffL = new double[pts];
             R = new V3[pts]; VR = new V3[pts]; prevR = new V3[pts]; extraForceR = new V3[pts]; kgR = new double[pts]; giveR = new double[pts]; wEffR = new double[pts];
             Planks = new bool[n];
             IntactL = new bool[n]; IntactR = new bool[n];
@@ -367,12 +367,15 @@ namespace AtlasCore.Physics
         public void Wake() { Asleep = false; Rest = 0; }
 
         /// <summary>Adds an entity's weight and optional step impulse at normalized span position u in [0,1] and lateral v in [-1,1].</summary>
-        public void AddRiderLoad(double u, double v, double kg, V3 impulse = default)
+        public void AddRiderLoad(double u, double v, double kg, V3 impulse = default) => AddLoad(u, v, kg, 0, impulse);
+        /// <summary>A sled, a load, a cart: it weighs many times what the deck below it does, so the deck does not move without it.</summary>
+        internal void AddBodyLoad(double u, double v, double kg, double moves) => AddLoad(u, v, kg, moves, default);
+        void AddLoad(double u, double v, double kg, double moves, V3 impulse)
         {
             if (kg <= 0 || State is 3 or 4 or 5) return;
             double f = System.Math.Clamp(u, 0, 1) * N;
             int seg = System.Math.Clamp((int)f, 0, N - 1);
-            loads.Add(new RiderLoad { Seg = seg, T = f - seg, V = System.Math.Clamp(v, -1, 1), Kg = kg, Impulse = impulse });
+            loads.Add(new RiderLoad { Seg = seg, T = f - seg, V = System.Math.Clamp(v, -1, 1), Kg = kg, Moves = moves, Impulse = impulse });
             Wake();
         }
 
@@ -601,12 +604,14 @@ namespace AtlasCore.Physics
             // Distribute queued rider weights & impulses per node (zero heap allocations)
             Array.Clear(extraForceL);
             if (!SingleCable) Array.Clear(extraForceR);
+            bool heavy = false;
             for (int m = 0; m < loads.Count; m++)
             {
-                var ld = loads[m];
+                var ld = loads[m]; if (ld.Moves > 0 && !heavy) { heavy = true; Array.Clear(moreL); Array.Clear(moreR); }
                 int i = ld.Seg;
                 double w1 = 1 - ld.T, w2 = ld.T;
                 V3 f = new V3(0, -ld.Kg * gravity, 0) + ld.Impulse * (1.0 / dt);
+                if (ld.Moves > 0) { double right = SingleCable ? 0 : (ld.V + 1) * .5; moreL[i] += ld.Moves * w1 * (1 - right); moreL[i + 1] += ld.Moves * w2 * (1 - right); moreR[i] += ld.Moves * w1 * right; moreR[i + 1] += ld.Moves * w2 * right; }
                 if (SingleCable)
                 {
                     extraForceL[i] += f * w1;
@@ -634,6 +639,7 @@ namespace AtlasCore.Physics
             {
                 wEffL[i] = (i == 0 && PinAL) || (i == N && PinBL) ? 0 : giveL[i];
                 if (!SingleCable) wEffR[i] = (i == 0 && PinAR) || (i == N && PinBR) ? 0 : giveR[i];
+                if (heavy) { if (wEffL[i] > 0) wEffL[i] = 1 / (1 / wEffL[i] + moreL[i]); if (!SingleCable && wEffR[i] > 0) wEffR[i] = 1 / (1 / wEffR[i] + moreR[i]); }
             }
             // While a new cable is hauled in, the deck still hangs askew. Held square at once it would snap up.
             bool allowShear = !SingleCable && State == 0 && !open;

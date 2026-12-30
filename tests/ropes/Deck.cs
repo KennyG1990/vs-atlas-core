@@ -1,0 +1,79 @@
+// Sleds and other bodies on the deck of a bridge (no game required): run with -- deck
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using AtlasCore.Api;
+using AtlasCore.Physics;
+using AtlasCore.Runtime;
+using Vintagestory.API.Common;
+using Vintagestory.API.Datastructures;
+using Vintagestory.API.MathTools;
+
+static class DeckBench
+{
+    static int bad; const double Dt = .025;
+    static void Check(string what, bool good, FormattableString how) { if (!good) bad++; Console.WriteLine($"{(good ? "PASS" : "FAIL")} {what}: {FormattableString.Invariant(how)}"); }
+
+    /// <summary>A ravine of 16 blocks between two banks, a bridge over it, and a sled four long and two wide.</summary>
+    sealed class Scene
+    {
+        public readonly SubGridBody Sled; public readonly Span Bridge; readonly IWorldAccessor world; readonly Land land; readonly List<Span> decks; public double Work, Aboard; public int Steps;
+        public Scene(double kg, double breaks, double stretch, double x, double y, double wide = 2.4, bool runners = false)
+        {
+            HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear(); HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>(); world = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>();
+            var rock = HungBench.Make(1, "rock", 0, EnumBlockMaterial.Stone, false); var wood = HungBench.Make(2, "planks", 0, EnumBlockMaterial.Wood, false); wood.Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse(FormattableString.Invariant($"{{\"atlasMass\":{kg / 8}}}")));
+            land = HungBench.Ground(world, rock, (px, py, pz) => py == 9 && (px < 8 || px >= 24)); double l = 10 - wide / 2, r = 10 + wide / 2;
+            var ends = new[] { new Vec3d(7.8, 10, l), new Vec3d(7.8, 10, r), new Vec3d(24.2, 10, l), new Vec3d(24.2, 10, r) }.Select(v => RopeEnd.ToWorld(v, v.AsBlockPos)).ToArray();
+            Bridge = new Span(new SpanSpec { Width = wide, SlatKgPerBlock = 18, Cable = new RopeSpec { KgPerBlock = 2.4, Breaks = breaks, Stretch = stretch } }, ends[0], ends[1], ends[2], ends[3], 16.4 * 1.02, null, null);
+            Bridge.Sim.Lay(new V3(7.8, 10, l), new V3(7.8, 10, r), new V3(24.2, 10, l), new V3(24.2, 10, r)); for (int i = 0; i < 400; i++) Bridge.Sim.Step(Dt, default); decks = new() { Bridge };
+            Sled = new SubGridBody(Guid.NewGuid(), "sled", new Vec3d(), world); for (int i = 0; i < 4; i++) for (int z = 0; z < 2; z++) Sled.SetBlock(i, 0, z, "game:planks"); _ = Sled.Map; Sled.SetPose(Sled.Position + (new Vec3d(x, y, 9) - Sled.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1));
+        }
+        /// <summary>One step in the order of the server: first the bridge with what stands on it, then the body.</summary>
+        public void Step(double pull)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew(); if (Sled.Decks is { } on) foreach (var l in on) for (int k = 0; k < 4; k++) if (l.Kg[k] > 0) l.On.Sim.AddBodyLoad(l.U[k], l.Side[k], l.Kg[k], l.Kg[k] * l.Own); Bridge.Sim.Step(Dt, default);
+            Sled.LinearVelocity.Y -= Air.Gravity * Dt * (1 + Aboard / Sled.Mass); if (pull > 0 && Sled.LinearVelocity.X < pull) Sled.LinearVelocity.X = Math.Min(pull, Sled.LinearVelocity.X + 14 * Dt); GroundContacts.Solve(Sled, world, land, null, Dt, out _, Bridge.Sim.State < 3 ? decks : null); Work += clock.Elapsed.TotalMilliseconds; Steps++;
+            var (from, was) = (Sled.Position, Sled.RotationQuat); HungBench.Move(Sled, Dt); BodyContacts.Resolve(Sled, from, was, world, land, null);
+        }
+        public double Kg => Sled.Decks?.Sum(l => l.Kg.Sum()) ?? 0;
+        public Vec3d Low(double x) => Sled.LocalToWorld(new Vec3d(x, 0, 1));
+        /// <summary>How far its underside is from the deck, in the middle and at both ends.</summary>
+        public double Off() { double most = 0; foreach (double x in new[] { .1, 2, 3.9 }) { var p = Low(x); if (Bridge.Sim.QueryFoot(p.X, p.Y, p.Z, .02, out _, out _, out _, out var top, out _, out _, out _) && Math.Abs(p.Y - top.Y) > Math.Abs(most)) most = p.Y - top.Y; } return most; }
+        public double Lean => Math.Asin(Math.Clamp(Sled.DirectionToWorld(new Vec3d(1, 0, 0)).Y, -1, 1)) * 180 / Math.PI;
+    }
+
+    public static int All()
+    {
+        bad = 0;
+        foreach (var (kg, breaks, stretch, what) in new[] { (300.0, 98100.0, .02, "chain"), (1200, 98100, .02, "chain"), (300, 39240, .08, "flax") })
+        {
+            var s = new Scene(kg, breaks, stretch, 2, 10.02); double most = 0, off = 0, deep = 0, lean = 0, strain = 0; for (int k = 0; k < 14 / Dt; k++) { s.Step(2); if (s.Low(0).X > 8.5 && s.Low(4).X < 23.5) { most = Math.Max(most, s.Kg); off = Math.Abs(s.Off()) > Math.Abs(off) ? s.Off() : off; deep = Math.Max(deep, 10 - s.Low(2).Y); lean = Math.Max(lean, Math.Abs(s.Lean)); } strain = Math.Max(strain, s.Bridge.Sim.Strain); }
+            Check($"a sled of {kg:0} kg is pulled over a bridge of {what}", s.Low(0).X > 24 && Math.Abs(s.Low(2).Y - 10) < .1 && s.Bridge.Sim.State == 0 && most > kg * .8 && most < kg * 1.5 && Math.Abs(off) < .3, $"now at {s.Low(0).X:0.0}, {s.Low(2).Y - 10:0.00} above the bank, it pressed with {most:0} kg at most, went {deep:0.00} down in the middle, {off:0.00} off the deck at most, leaned by {lean:0} degrees, the bridge bore {strain * 100:0} %");
+        }
+        {
+            foreach (var (kg, x, wide) in new[] { (300.0, 14.0, 2.4), (600, 14, 2.4), (1200, 14, 2.4), (600, 9, 3) })
+            {
+                var t = new Scene(kg, 98100, .02, x, 10, wide); for (int k = 0; k < 8 / Dt; k++) t.Step(0); double low = 9e9, high = -9e9, l = 9e9, r = -9e9, lean = 0; for (int k = 0; k < 60 / Dt; k++) { t.Step(0); var p = t.Low(2); (low, high, l, r) = (Math.Min(low, p.Y), Math.Max(high, p.Y), Math.Min(l, p.X), Math.Max(r, p.X)); lean = Math.Max(lean, Math.Abs(t.Lean)); }
+                Check($"{kg:0} kg stand on a bridge for a minute, {x:0} blocks along", high - low < .05 && r - l < .15 && t.Kg > 0, $"up and down by {high - low:0.000}, along by {r - l:0.000}");
+            }
+            var full = new Scene(600, 98100, .02, 14, 10) { Aboard = 300 }; for (int k = 0; k < 15 / Dt; k++) full.Step(0); Check("whoever rides on it weighs on the bridge too", Math.Abs(full.Kg - 900) < 60, $"{full.Kg:0} kg of 900");
+            var s = new Scene(600, 98100, .02, 14, 10); for (int k = 0; k < 8 / Dt; k++) s.Step(0); double lo = 9e9, hi = -9e9, a = 9e9, b = 0; for (int k = 0; k < 8 / Dt; k++) { s.Step(0); double y = s.Low(2).Y; (lo, hi) = (Math.Min(lo, y), Math.Max(hi, y)); (a, b) = (Math.Min(a, s.Kg), Math.Max(b, s.Kg)); }
+            Check("a sled that stands on a bridge stands still", hi - lo < .02 && Math.Abs((a + b) / 2 - 600) < 30 && b - a < 60, $"moves by {hi - lo:0.000} in eight seconds, presses with {a:0} to {b:0} kg of 600");
+            Check("and costs little", s.Work / s.Steps < .1, $"{s.Work / s.Steps * 1000:0} millionths of a second for each step, bridge and sled together");
+        }
+        {
+            // By hand: a load P in the middle of 16.4 blocks that hang 1.8 down pulls each of the two ropes with P * 16.4 / (8 * 1.8). That is 22 kN for 2 t and 89 kN for 8 t, and flax bears 39.
+            var two = new Scene(2000, 39240, .08, 2, 10.02); double when = 0, bore = 0; for (int k = 0; k < 14 / Dt; k++) { two.Step(2); bore = Math.Max(bore, two.Bridge.Sim.Strain); if (when == 0 && two.Bridge.Sim.State != 0) when = two.Low(2).X; } Check("a sled of two tons gets over a bridge of flax", two.Bridge.Sim.State == 0 && two.Low(0).X > 24 && Math.Abs(two.Low(2).Y - 10) < .1, $"now at {two.Low(0).X:0.0}, state {two.Bridge.Sim.State}, broke with the sled at {when:0.0}, bore {bore * 100:0} %");
+            var s = new Scene(8000, 39240, .08, 2, 10.02); double at = 0; for (int k = 0; k < 12 / Dt; k++) { s.Step(2); if (at == 0 && s.Bridge.Sim.State != 0) at = s.Low(2).X; } Check("a sled of eight tons breaks it and falls", s.Bridge.Sim.State != 0 && s.Low(2).Y < 0, $"the bridge gave way with the sled at {at:0.0}, state {s.Bridge.Sim.State}, it bears {s.Bridge.Sim.Strain * 100:0} %, the sled at {s.Low(2).X:0.0} is {10 - s.Low(2).Y:0} blocks down, {s.Off():0.00} off the deck, presses with {s.Kg:0} of {s.Sled.Mass:0} kg");
+        }
+        {
+            var s = new Scene(300, 98100, .02, 2, 10.02); for (int i = 0; i < s.Bridge.Sim.N; i++) if (i * s.Bridge.Sim.SegLen is > 5 and < 11) s.Bridge.Sim.Planks[i] = false; for (int k = 0; k < 12 / Dt; k++) s.Step(2); Check("through a hole longer than itself it falls", s.Low(2).Y < 5, $"{10 - s.Low(2).Y:0} blocks down");
+        }
+        {
+            var s = new Scene(300, 98100, .02, 14, 13); double low = 99; for (int k = 0; k < 10 / Dt; k++) { s.Step(0); low = Math.Min(low, s.Low(2).Y); } Check("let fall from three blocks it is caught", Math.Abs(s.Off()) < .1 && s.Low(2).Y > 8 && s.Bridge.Sim.State == 0, $"{10 - low:0.00} down at the lowest, {10 - s.Low(2).Y:0.00} in the end, {s.Off():0.00} off the deck");
+            var u = new Scene(300, 98100, .02, 14, 5); u.Sled.LinearVelocity = new Vec3d(0, 6, 0); double high = 0; bool caught = false; for (int k = 0; k < 60; k++) { u.Sled.LinearVelocity.Y = 3 + Air.Gravity * Dt; u.Step(0); high = Math.Max(high, u.Low(2).Y); caught |= u.Kg > 0; } Check("what is lifted from below does not hang on the deck", !caught && high > 9, $"went up to {high:0.0}");
+        }
+        Console.WriteLine(bad == 0 ? "DECK_BENCH ALL PASS" : $"DECK_BENCH {bad} FAILED"); return bad;
+    }
+}

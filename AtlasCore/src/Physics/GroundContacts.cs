@@ -19,7 +19,10 @@ namespace AtlasCore.Physics
         /// <summary>A tree digs its twigs into the ground, and stays on a slope where a smooth hull would slide.</summary>
         const double Twigs = 0.65;
         internal static System.Action<string> Trace;
-        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; public int SurfaceId; public byte RollAxis; public byte SurfaceKind; public double SurfaceMu; }
+        struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; public int SurfaceId; public byte RollAxis; public byte SurfaceKind; public double SurfaceMu; public V3 Goes; public Span Deck; public double U, Side; }
+
+        /// <summary>Is it no more than a step up from here to the top of this block?</summary>
+        internal static bool Sill(Cuboidf[] boxes, double y) { double top = 0; foreach (var b in boxes) if (b != null) top = System.Math.Max(top, b.Y2); return top - y < .35; }
 
         const byte SurfGround = 0, SurfRoad = 1, SurfSnow = 2, SurfIce = 3;
 
@@ -59,7 +62,7 @@ namespace AtlasCore.Physics
 
         public static bool Solve(SubGridBody body, IWorldAccessor world, Land land, List<SubGridBody> near, double dt) => Solve(body, world, land, near, dt, out _);
 
-        public static bool Solve(SubGridBody body, IWorldAccessor world, Land land, List<SubGridBody> near, double dt, out bool onWorld)
+        public static bool Solve(SubGridBody body, IWorldAccessor world, Land land, List<SubGridBody> near, double dt, out bool onWorld, List<Span> decks = null)
         {
             onWorld = false;
             // Whatever has fallen over lies on its sides: there every corner can stand on something, and what was its underside is one side among others.
@@ -103,7 +106,7 @@ namespace AtlasCore.Physics
                 cell = (x, y, z);
             }
             // High in the air one look at the room around the whole of it is enough.
-            if (near == null) { var mid = turn.Out(map.Mid - com); var room = turn.Room(map.Half); double far = lin.Length * dt + ang.Length * (mid.Length + 2 * map.Half.Length) * dt + .15; if (!land.Any(at + mid - room - new V3(far, far + 1.1, far), at + mid + room + new V3(far, far + 1.1, far))) return false; }
+            if (near == null && decks == null) { var mid = turn.Out(map.Mid - com); var room = turn.Room(map.Half); double far = lin.Length * dt + ang.Length * (mid.Length + 2 * map.Half.Length) * dt + .15; if (!land.Any(at + mid - room - new V3(far, far + 1.1, far), at + mid + room + new V3(far, far + 1.1, far))) return false; }
             foreach (var chunk in map.Chunks)
             {
                 // What has neither land nor another ship near it is done with here. In the air that is all of it.
@@ -205,6 +208,8 @@ namespace AtlasCore.Physics
                     var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
                     if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                     {
+                        // From a deck that hangs down onto the bank: a sill that low is a step up for its runners, not a wall.
+                        if (body.Decks != null && !over && Sill(boxes, q.Y - by1) && !land.Solid(bx, by1 + 1, bz)) goto beside;
                         if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d))
                         {
                             double rimMu = 1.0; byte rimKind = SurfGround;
@@ -215,6 +220,7 @@ namespace AtlasCore.Physics
                         }
                     }
                 }
+                beside:
                 if (by == null) return;
                 foreach (var o in by)
                 {
@@ -247,7 +253,8 @@ namespace AtlasCore.Physics
                 ClassifySurface(on, ba, snowProbe, wx, onY, wz, out double mu, out byte kind); (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, SurfaceId = on.Id, SurfaceKind = kind, SurfaceMu = mu });
                 double falls = -(lin + ang.Cross(r)).Y; if (falls >= .5) RecordLand(p, own, new V3(0, 1, 0), falls, on.BlockMaterial, true);
             }
-            if (hits == null) return false;
+            if (decks != null) foreach (var s in decks) Deck(s);
+            if (hits == null) { if (body.Decks != null) Bear(null); return false; }
             if (hasLandStrike)
             {
                 // Map the struck grid corner to the outermost solid cell facing the terrain along -nLocal (never bypassing outer armor/sheathing to an inner backing cell).
@@ -282,6 +289,41 @@ namespace AtlasCore.Physics
                         }
                 if (foundCell)
                     body.RecordTerrainStrike(new Api.TerrainStrike(hitCell, Rope.Of(landPos), landSpeed, body.Mass, landMat));
+            }
+
+            // The deck of a bridge is ground that moves. What lies on its side stands on it with its corners.
+            void Deck(Span s)
+            {
+                var corners = over ? map.Rim : map.Feet; int skip = System.Math.Max(1, corners.Length / 40); var l = body.Decks?.Find(d => d.On == s); bool known = l != null, stands = false; double u0 = 1, u1 = 0, v0 = 1, v1 = -1, low = 0; int near = 0;
+                for (int i = 0; i < corners.Length; i += skip)
+                {
+                    var f = corners[i]; var r = turn.Out(f.X - com.X, f.Y - com.Y, f.Z - com.Z); var p = at + r; if (!s.Sim.QueryFoot(p.X, p.Y, p.Z, .02, out _, out double u, out double v, out var top, out var n, out var goes, out _)) continue;
+                    double deep = (top.Y - p.Y) * n.Y, closing = (goes - lin - ang.Cross(r)).Dot(n);
+                    // Whoever comes from above or from the bank stands on it. What comes up from far below does not get lifted onto it.
+                    if (deep > .6 || deep > .35 && !known && deep - closing * dt > .1) continue;
+                    if (deep > -.2) { near++; low += p.Y; (u0, u1, v0, v1) = (System.Math.Min(u0, u), System.Math.Max(u1, u), System.Math.Min(v0, v), System.Math.Max(v1, v)); }
+                    if (deep < -.02 - System.Math.Max(0, closing) * dt) continue;
+                    stands = true; (hits ??= new()).Add(new Contact { R = r, N = n, Depth = deep, RollAxis = map.FootRoll != null && !over ? map.FootRoll[i] : (byte)0, SurfaceMu = 1, Goes = goes, Deck = s, U = u, Side = v });
+                }
+                if (!stands) return; if (l == null) (body.Decks ??= new()).Add(l = new DeckLoad { On = s });
+                (l.U0, l.U1, l.V0, l.V1, l.Near) = (u0, u1, v0, v1, near); if (s.Sim.QueryFoot(at.X, low / System.Math.Max(1, near), at.Z, .5, out _, out double um, out double vm, out _, out _, out _, out bool hole) || hole) (l.Um, l.Vm) = (um, vm); else (l.Um, l.Vm) = (System.Math.Clamp(l.Um, u0, u1), System.Math.Clamp(l.Vm, v0, v1));
+            }
+            // What stands on a bridge presses on it with its weight, spread over the ends of its underside as a lever spreads it. Not with what the contacts push at the moment: the deck is light and gives way, the push would
+            // follow it and the deck the push, each a little too late, and in half a minute a sled that stands still would rock itself off the bridge.
+            void Bear(Contact[] c)
+            {
+                double all = 0; if (c != null) foreach (var h in c) if (h.N.Y > .3) all += h.Push * h.N.Y; bool touches = all > 0;
+                foreach (var l in body.Decks)
+                {
+                    double mine = 0; if (touches) foreach (var h in c) if (h.Deck == l.On) mine += h.Push * h.N.Y;
+                    if (mine > 0) { l.Off = 0; l.Part += (mine / all - l.Part) * System.Math.Min(1, dt / .2); l.Rests += (all / dt / Air.Gravity / body.Mass - l.Rests) * dt; l.Rests = System.Math.Clamp(l.Rests, 0, 4); }
+                    else if ((l.Off += dt) > .15 || touches) l.Part -= l.Part * System.Math.Min(1, dt / .1);
+                    // On a rope or in the water it needs less, with somebody aboard or after a fall more. Whatever is close to its own weight is that.
+                    double rests = l.Rests < .8 ? l.Rests / .8 : l.Rests < 1.03 ? 1 : l.Rests; l.Own = System.Math.Min(1, 1 / System.Math.Max(rests, 1e-6));
+                    double kg = body.Mass * l.Part * rests, front = l.U1 - l.U0 > 1e-6 ? System.Math.Clamp((l.Um - l.U0) / (l.U1 - l.U0), 0, 1) : .5, right = l.V1 - l.V0 > 1e-6 ? System.Math.Clamp((l.Vm - l.V0) / (l.V1 - l.V0), 0, 1) : .5;
+                    for (int k = 0; k < 4; k++) (l.U[k], l.Side[k], l.Kg[k]) = ((k & 1) == 0 ? l.U0 : l.U1, k < 2 ? l.V0 : l.V1, kg * ((k & 1) == 0 ? 1 - front : front) * (k < 2 ? 1 - right : right));
+                }
+                body.Decks.RemoveAll(l => l.Part < .01 && l.Off > .15); if (body.Decks.Count == 0) body.Decks = null;
             }
 
             int maxHits = body.Simple ? 24 : 128;
@@ -325,12 +367,12 @@ namespace AtlasCore.Physics
                 {
                     ref var h = ref c[i]; var o = others[i];
                     double want = h.Depth > .004 ? System.Math.Min(2.0, (h.Depth - .004) * .2 / dt) : h.Depth < 0 ? h.Depth / dt : 0;
-                    var slip = me.At(h.R); if (o != null) slip -= o.At(h.Ro);
+                    var slip = me.At(h.R) - h.Goes; if (o != null) slip -= o.At(h.Ro);
                     double push = System.Math.Max(0, h.Push + (want - slip.Dot(h.N)) / h.Kn);
                     if (push == 0 && h.Push == 0) continue;
                     var j = h.N * (push - h.Push); me.Kick(h.R, j); if (o is { Fixed: false }) o.Kick(h.Ro, j * -1);
                     h.Push = push;
-                    slip = me.At(h.R); if (o != null) slip -= o.At(h.Ro); var t = slip - h.N * slip.Dot(h.N);
+                    slip = me.At(h.R) - h.Goes; if (o != null) slip -= o.At(h.Ro); var t = slip - h.N * slip.Dot(h.N);
                     var rub = h.Rub - t * (1 / h.Kt);
                     double surfMu = h.SurfaceMu > 0 ? h.SurfaceMu : 1.0;
                     if (hasRoll && h.RollAxis != 0 && body.Grip <= 0)
@@ -399,7 +441,18 @@ namespace AtlasCore.Physics
                     h.Rub = rub;
                 }
             if (Trace != null) foreach (var h in c) if (h.Push > 0) Trace($"at {h.R.X:0.00} {h.R.Y:0.00} {h.R.Z:0.00} n {h.N.X:0.0} {h.N.Y:0.0} {h.N.Z:0.0} depth {h.Depth:0.000} push {h.Push:0} rub {h.Rub.Length:0}");
-            me.Tell(); bool held = false;
+            if (body.Decks != null)
+            {
+                // Planks on ropes swallow rocking. On firm ground a body goes to sleep instead, here it cannot. Gliding and turning are left alone.
+                double all = 0; bool rolls = false, firm = true; V3 up = default, goes = default; foreach (var h in c) if (h.Push > 0) { firm &= h.Deck != null; rolls |= h.RollAxis is > 0 and < 4; if (h.Deck != null) { all += h.Push; up += h.N * h.Push; goes += h.Goes * h.Push; } }
+                if (all > 0)
+                {
+                    up *= 1 / up.Length; goes *= 1 / all; me.W -= (me.W - up * me.W.Dot(up)) * System.Math.Min(1, 4 * dt);
+                    // What stands holds on by its own weight and goes where the deck goes, until something pulls harder. Else it would creep along by hairs, blocks in an hour.
+                    if (firm && !rolls && (me.V - goes).Length < .03 && me.W.Length < .05) (me.V, me.W) = (goes, default);
+                }
+            }
+            me.Tell(); if (body.Decks != null) Bear(c); bool held = false;
             for (int i = 0; i < c.Length; i++)
             {
                 bool support = c[i].Push > 0 && c[i].N.Y > .5;
@@ -415,7 +468,7 @@ namespace AtlasCore.Physics
                 V3 point = default;
                 foreach (var h in c)
                 {
-                    if (h.On != null || h.N.Y <= .5 || h.Push <= 0) continue;
+                    if (h.On != null || h.Deck != null || h.N.Y <= .5 || h.Push <= 0) continue;
                     double closing = -(lin + ang.Cross(h.R)).Dot(h.N);
                     double work = .5 * h.Push * closing;
                     if (closing <= 1 || work <= best) continue;
