@@ -506,6 +506,20 @@ static class SpanBench
             Check($"a torn cable is put back under a main cable, {span:0} blocks, towers {tall:0}, {what}, {kg:0} kg on it", before == 2 && did && torn.State == 0 && apart < .1 && fast < 10 && most < .7 && Math.Abs(torn.Strain - good.Strain) < .03, $"it hung {low:0.00} too low, in the end {apart:0.000} from a whole one, fastest {fast:0.0} blocks a second, pull {most:P0} at most, then {torn.Strain:P1} and {good.Strain:P1}, state {before} then {torn.State}");
         }
 
+        // The world is saved while the hangers still take the deck up: afterwards they go on as slowly as before.
+        foreach (double span in new[] { 12.0, 30 }) foreach (var (what, breaks, stretch) in new[] { ("flax", 39240.0, .08), ("chain", 98100, .02) })
+        {
+            double fast = 0, most = 0, apart = 0; int hung = 0; void Go(Span s, double sec, bool watch = false) { for (double t = 0; t < sec; t += Dt) { s.Sim.Step(Dt, default); if (watch) { fast = Math.Max(fast, Math.Max(s.Sim.VL.Max(p => p.Length), s.Sim.VR.Max(p => p.Length))); most = Math.Max(most, s.Sim.Strain); } } }
+            foreach (double after in new[] { .5, 1, 1.6, 2.3, 3 })
+            {
+                var ends = new[] { new Vec3d(0, 0, 0), new Vec3d(0, 0, 1.4), new Vec3d(span, 0, 0), new Vec3d(span, 0, 1.4) }; var tops = ends.Select(e => new V3(e.X, 4, e.Z)).ToArray(); var knots = ends.Select(v => RopeEnd.ToWorld(v, v.AsBlockPos)).ToArray();
+                var was = new Span(new SpanSpec { Style = (SpanStyle)2, Width = 1.4, SlatKgPerBlock = 18, Cable = new RopeSpec { KgPerBlock = 2.4, Breaks = breaks, Stretch = stretch } }, knots[0], knots[1], knots[2], knots[3], span * 1.015, null, tops);
+                was.Sim.Lay(Rope.Of(ends[0]), Rope.Of(ends[1]), Rope.Of(ends[2]), Rope.Of(ends[3]), null, tops); Go(was, 6); was.Sim.SeverCable(true, was.Sim.N / 2); Go(was, 6); was.Sim.Mend(true); Go(was, after); if (Enumerable.Range(0, was.Sim.N + 1).Any(i => (was.Sim.OverheadR[i] - was.Sim.R[i]).Length > was.Sim.HangerRestR[i] + .05)) hung++;
+                using var disk = new System.IO.MemoryStream(); ProtoBuf.Serializer.Serialize(disk, was.Pack()); disk.Position = 0; var now = Span.Unpack(ProtoBuf.Serializer.Deserialize<AtlasCore.Net.AtlasSpanDto>(disk)); now.Sim.Wake(); Go(now, 20, true); Go(was, 20); apart = Math.Max(apart, Enumerable.Range(0, now.Sim.N + 1).Max(i => (now.Sim.R[i] - was.Sim.R[i]).Length));
+            }
+            Check($"a bridge saved while its deck is taken up again goes on calmly, {span:0} blocks, {what}", hung > 1 && fast < 5 && most < .6 && apart < .15, $"5 moments, {hung} of them with hangers still slack, fastest afterwards {fast:0.0} blocks a second, load {most * 100:0} %, in the end {apart:0.000} from one that was not saved");
+        }
+
         // Nobody near the end of a bridge is held up by it, and everybody who has a foot on it is. Also where the last edge does not lie square to the bridge.
         {
             var wrong = new List<string>(); int asked = 0;
