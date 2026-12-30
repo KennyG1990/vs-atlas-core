@@ -1,0 +1,98 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using AtlasCore.Physics;
+using AtlasCore.Runtime;
+using HarmonyLib;
+using Vintagestory.API.Common;
+using Vintagestory.API.Common.Entities;
+using Vintagestory.API.MathTools;
+using Vintagestory.GameContent;
+
+/// <summary>Somebody walks over a bridge and up the bank behind it. The walking is the game's own code, sixty times a second, with the bridges of Atlas Core hung into it as in the game.</summary>
+static class StepsBench
+{
+    static int bad; const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    static void Check(string what, bool good, FormattableString how) { if (!good) bad++; Console.WriteLine($"{(good ? "PASS" : "FAIL")} {what}: {FormattableString.Invariant(how)}"); }
+
+    sealed class Walker
+    {
+        public readonly EntityAgent Who = new(); public readonly EntityPos At; readonly EntityBehaviorControlledPhysics legs; readonly EntityControls keys = new(); readonly CollisionTester ground; static readonly FieldInfo fell = AccessTools.Field(typeof(EntityBehaviorControlledPhysics), "prevYMotion"); double fast; readonly int way, beat;
+        public Walker(bool animal, double x, double y, double speed, int way, bool sprint = false, bool sneak = false, int beat = 60)
+        {
+            this.way = way; this.beat = beat; fast = speed; Who.EntityId = 7; Who.World = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>(); Who.Api = DispatchProxy.Create<ICoreAPI, HungBench.Yard>(); AccessTools.Field(typeof(EntityAgent), "controls").SetValue(Who, keys);
+            AccessTools.Property(typeof(Entity), "Properties").SetValue(Who, new EntityProperties { Habitat = EnumHabitat.Land, Server = new EntityServerProperties(Array.Empty<Vintagestory.API.Datastructures.JsonObject>(), new Dictionary<string, Vintagestory.API.Datastructures.JsonObject>()) }); Who.CollisionBox = new Cuboidf(-.3f, 0, -.3f, .3f, animal ? 1.2f : 1.85f, .3f); Who.OriginCollisionBox = Who.CollisionBox.Clone(); Who.SelectionBox = Who.CollisionBox.Clone(); Who.OnGround = Who.CollidedVertically = true;
+            legs = animal ? new EntityBehaviorControlledPhysics(Who) : new EntityBehaviorPlayerPhysics(Who); legs.StepHeight = .6f; At = new EntityPos(x, y, 10); (keys.Forward, keys.Sprint, keys.Sneak) = (true, sprint, sneak);
+            var f = AccessTools.Field(legs.GetType(), "collisionTester"); if (f.GetValue(null) == null) f.SetValue(null, Activator.CreateInstance(f.FieldType)); ground = (CollisionTester)f.GetValue(null); AccessTools.Method(f.FieldType, "AssignToEntity").Invoke(ground, new object[] { legs, 0 });
+        }
+        public bool Rises => keys.IsStepping;
+        public void Stop() { fast = 0; keys.Forward = false; }
+        public void Tick()
+        {
+            HungBench.Yard.Clock += 1000 / beat; At.Motion.X = way * fast; At.Motion.Z = 0; At.Motion.Y -= .37 / beat; keys.WalkVector.Set(way * fast, 0, 0); fell.SetValue(legs, At.Motion.Y); AccessTools.Method(ground.GetType(), "NewTick")?.Invoke(ground, new object[] { At }); legs.ApplyTests(At, keys, 1f / beat, false);
+        }
+    }
+
+    /// <summary>Land from there on to both sides, up to a height that need not be a whole one.</summary>
+    static void Land(double top, System.Func<int, bool> where)
+    {
+        int cell = (int)Math.Floor(top - 1e-6); HungBench.Yard.At.Clear(); var part = new Block { BlockId = 1, Code = new AssetLocation("game:rock"), CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, (float)(top - cell), 1) } }; var full = new Block { BlockId = 2, Code = new AssetLocation("game:rock2"), CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, 1, 1) } };
+        for (int x = 0; x < 32; x++) for (int z = 4; z < 16; z++) if (where(x)) { HungBench.Yard.At[(x, cell, z)] = part; HungBench.Yard.At[(x, cell - 1, z)] = full; }
+    }
+    static readonly (string Who, bool Animal, double Speed, bool Sprint, bool Sneak, int Beat)[] people = { ("a player who walks", false, .06, false, false, 60), ("a player who sprints", false, .1, true, false, 60), ("a player who sneaks", false, .025, false, true, 60), ("an animal", true, .05, false, false, 60), ("an animal on a server", true, .05, false, false, 30) };
+
+    public static int All()
+    {
+        bad = 0; var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server); var game = new Harmony("steps"); game.Patch(AccessTools.Method(typeof(CollisionTester), "ApplyTerrainCollision"), postfix: new HarmonyMethod(typeof(CollisionPatches).GetMethod("AfterApplyTerrainCollision", all)));
+        DeckBench.Scene s = null; double Deck(double x) => s.Bridge.Sim.QueryFoot(x, 10, 10, .3, out _, out _, out _, out var top, out _, out _, out _) ? top.Y : double.NaN;
+        void Bridge() { s = new DeckBench.Scene(300, 98100, .02, 2, 10); reg.Bodies.Clear(); reg.EntityCarriers.Clear(); reg.Spans.Clear(); reg.SpanCarriers.Clear(); reg.Spans[s.Bridge.Id] = s.Bridge; }
+        // From a deck up the bank behind it. The bank is as much higher as the deck is low where somebody stands who touches the bank.
+        foreach (var (who, animal, speed, sprint, sneak, beat) in people) foreach (int way in new[] { 1, -1 })
+        {
+            string told = ""; bool ok = true;
+            foreach (double higher in new[] { -.3, -.1, 0, .02, .05, .1, .15, .21, .3, .4, .45, .52, .58 })
+            {
+                Bridge(); double edge = way > 0 ? 24 : 8, start = way > 0 ? 20 : 12, bank = Deck(edge - way * .3) + higher; Land(bank, x => x < 8 || x >= 24);
+                var w = new Walker(animal, start, Deck(start), speed, way, sprint, sneak, beat); int k = 0; double low = 9, hop = 0, last = w.At.Y; for (; k < 400 && (w.At.X - edge) * way < 1.5; k++) { w.Tick(); hop = Math.Max(hop, w.At.Y - last); last = w.At.Y; if ((w.At.X - edge) * way < -.35) low = Math.Min(low, w.At.Y - Deck(w.At.X)); }
+                int took = k; w.Stop(); for (int i = 0; i < 40; i++) w.Tick(); bool over = (w.At.X - edge) * way >= 1.4 && Math.Abs(w.At.Y - bank) < .02; ok &= over && low > -.13 && hop < .15; if (!over || low <= -.13 || hop >= .15) told += FormattableString.Invariant($" {higher}: {(over ? $"over in {(double)took / beat:0.0} s" : $"HELD {(w.At.X - edge) * way:0.00} from the edge, {w.At.Y - bank:0.00} to the bank")}, lowest {low:0.00}, at most {hop:0.00} at once;"); else if (higher is .21 or .58) told += FormattableString.Invariant($" {higher}: {(double)took / beat:0.0} s;");
+            }
+            Check($"{who} gets from a deck onto the bank, {(way > 0 ? "at the far end" : "at the near end")}", ok, $"{told}");
+        }
+        // The other way: from the bank onto a deck that begins higher or lower.
+        foreach (var (who, animal, speed, sprint, sneak, beat) in people)
+        {
+            string told = ""; bool ok = true;
+            foreach (double higher in new[] { -.5, -.35, -.2, -.1, -.05, 0, .05, .1, .3, .5 })
+            {
+                Bridge(); double bank = Deck(8.3) + higher; Land(bank, x => x < 8 || x >= 24); var w = new Walker(animal, 7, bank + .01, speed, 1, sprint, sneak, beat); int k = 0; double low = 9, hop = 0, last = bank; for (; k < 400 && w.At.X < 11; k++) { w.Tick(); hop = Math.Max(hop, w.At.Y - last); last = w.At.Y; if (w.At.X > 8.7) low = Math.Min(low, w.At.Y - Deck(w.At.X)); }
+                bool on = w.At.X >= 11 && Math.Abs(w.At.Y - Deck(w.At.X)) < .06; bool fine = on && low > -.13 && hop < (beat == 60 ? .13 : .25); ok &= fine; if (!fine) told += FormattableString.Invariant($" bank {higher}: {(on ? "on it" : $"NOT ON IT at {w.At.X:0.00}, {w.At.Y - Deck(w.At.X):0.00} off")}, lowest {low:0.00}, at most {hop:0.00} at once;");
+            }
+            Check($"{who} gets from the bank onto the deck, 0.5 lower to 0.5 higher", ok, $"{told}");
+        }
+        {
+            // The key is let go half way up: back onto the deck, and there they stand still.
+            string told = ""; bool ok = true; foreach (int after in new[] { 1, 3, 5, 7 })
+            {
+                Bridge(); double bank = Deck(23.7) + .5; Land(bank, x => x < 8 || x >= 24); var w = new Walker(false, 23.2, Deck(23.2), .06, 1); double from = w.At.Y; int k = 0; while (k < 60 && !w.Rises) { w.Tick(); k++; } for (k = 0; k < after; k++) w.Tick(); double up = w.At.Y - Deck(w.At.X); w.Stop(); for (k = 0; k < 60; k++) w.Tick(); double off = w.At.Y - Deck(w.At.X); ok &= up > .02 && Math.Abs(off) < .02 && w.Who.OnGround; told += FormattableString.Invariant($" {up:0.00} up, then {off:0.00};");
+            }
+            Check("whoever stops half way up a step comes back down onto the deck", ok, $"{told}");
+        }
+        {
+            // Standing on a deck that goes down and up under them, nobody is left in the air or under it.
+            Bridge(); Land(30, x => false); var w = new Walker(false, 16, Deck(16), 0, 1); w.Stop(); double most = 0; for (int k = 0; k < 600; k++) { if (k % 3 == 0) { if (k % 120 < 60) s.Bridge.Sim.AddRiderLoad(.5, 0, 300); s.Bridge.Sim.Step(.025, default); } w.Tick(); most = Math.Max(most, Math.Abs(w.At.Y - Deck(w.At.X))); }
+            Check("whoever stands on a deck that sways stays on it", most < .15, $"at most {most:0.00} off");
+        }
+        {
+            // The same step from the deck of a ship onto a quay.
+            string told = ""; bool ok = true;
+            foreach (var (who, animal, speed, sprint, sneak, beat) in people) foreach (double higher in new[] { .05, .1, .21, .4, .55 })
+            {
+                Bridge(); reg.Spans.Clear(); var ship = s.Sled; ship.SetPose(ship.Position.AddCopy(0, 0, 0), ship.Rotation); reg.Bodies[ship.Id] = ship; double top = ship.LocalToWorld(new Vec3d(0, 1, 0)).Y, end = ship.LocalToWorld(new Vec3d(4, 1, 0)).X; Land(top + higher, x => x >= (int)Math.Round(end)); double edge = Math.Round(end);
+                var w = new Walker(animal, end - 1.5, top, speed, 1, sprint, sneak, beat); int k = 0; for (; k < 400 && w.At.X < edge + 1; k++) w.Tick(); bool over = w.At.X >= edge + 1 && Math.Abs(w.At.Y - top - higher) < .08; ok &= over; if (!over) told += FormattableString.Invariant($" {who}, {higher}: {w.At.X - edge:0.00} from the edge, {w.At.Y - top:0.00} above the deck;");
+            }
+            Check("everybody gets from the deck of a ship onto a higher quay", ok, $"{told}");
+        }
+        game.UnpatchAll("steps"); reg.Bodies.Clear(); reg.EntityCarriers.Clear(); reg.Spans.Clear(); reg.SpanCarriers.Clear(); return bad;
+    }
+}

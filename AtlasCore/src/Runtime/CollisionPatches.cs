@@ -225,6 +225,7 @@ namespace AtlasCore.Runtime
             {
                 // Up a step takes a moment, as on land, or the eye would jump.
                 newPosition.Y = aboard && stood.BodyId == bestBody.Id ? System.Math.Min(bestTop, System.Math.Max(endW.Y, startW.Y + .085 * System.Math.Max(.2, dtFactor))) : bestTop;
+                if (Climbs(entity, stepHeight)) newPosition.Y = System.Math.Max(newPosition.Y, endW.Y);
                 if (entityPos.Motion.Y < 0.0) entityPos.Motion.Y = 0.0;
                 entity.OnGround = true;
                 // Beside a ladder the game counts them as climbing and presses nobody down. If they had landed all the same, every moment anew, it would neither let them walk nor climb.
@@ -244,6 +245,9 @@ namespace AtlasCore.Runtime
             if (!reg.Spans.IsEmpty)
                 ApplySpanCollision(reg, entity, entityPos, dtFactor, ref newPosition, stepHeight, hw, hd, bestBody != null ? newPosition.Y : land);
         }
+
+        /// <summary>The game lifts whoever climbs a step by a little at a time, and after each lift it asks once more, with a step height of 1. Taken back down onto the deck in between, they would never get up.</summary>
+        static bool Climbs(Entity e, float stepHeight) => e is EntityAgent { Controls: { } c } && (c.IsStepping || stepHeight >= 1 && c.TriesToMove);
 
         static void ApplySpanCollision(SideRegistry reg, Entity entity, EntityPos entityPos, float dtFactor, ref Vec3d newPosition, float stepHeight, double hw, double hd, double floorAlready)
         {
@@ -273,12 +277,16 @@ namespace AtlasCore.Runtime
                 }
             }
 
+            // Between the feet and the deck there is land: the bank at its end. It holds them, and on the deck they would stand inside it.
+            double feet = newPosition.Y;
+            if (bestSpan != null && feet > bestY + 1e-3 && Highest(entity.World.BlockAccessor, newPosition.X, bestY, feet + .01, newPosition.Z, hw, hd) > bestY + 1e-3) bestSpan = null;
             if (bestSpan != null && bestY >= floorAlready - 1e-3)
             {
                 // Smooth step-up so walking onto a sagging bridge feels grounded without snapping the camera
                 // From the ground onto its end as well. Whoever comes down on it is held at once.
                 bool climbs = wasOnSpan && prevSpan.SpanId == bestSpan.Id || entity.OnGround && entityPos.Motion.Y > -.1;
                 newPosition.Y = climbs ? System.Math.Min(bestY, System.Math.Max(newPosition.Y, entityPos.Y + 0.12 * System.Math.Max(0.25, dtFactor))) : bestY;
+                if (Climbs(entity, stepHeight)) newPosition.Y = System.Math.Max(newPosition.Y, feet);
 
                 // Soft handrail lateral guard when intact handrails exist (can still jump over)
                 if (bestSpan.Spec.HasHandrails && bestSpan.Sim.State == 0 && !bestSpan.Sim.SingleCable && System.Math.Abs(bestV) > 0.88 && entityPos.Y < bestY + 0.55)

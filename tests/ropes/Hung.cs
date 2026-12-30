@@ -18,12 +18,15 @@ static class HungBench
     /// <summary>A world of a few blocks that answers which one is where.</summary>
     public class Yard : DispatchProxy
     {
-        public static readonly Dictionary<string, Block> Known = new(); public static readonly Dictionary<(int, int, int), Block> At = new(); public static readonly Block None = new() { BlockId = 0, Code = new AssetLocation("game:air") }; public static IBlockAccessor Blocks;
+        public static readonly Dictionary<string, Block> Known = new(); public static readonly Dictionary<(int, int, int), Block> At = new(); public static readonly Block None = new() { BlockId = 0, Code = new AssetLocation("game:air"), CollisionBoxes = null }; public static IBlockAccessor Blocks;
         /// <summary>Where there is water. Nowhere, if nothing is told.</summary>
         public static System.Func<int, int, int, bool> Wet; static readonly Block sea = new() { BlockId = 99, Code = new AssetLocation("game:water-still-7"), BlockMaterial = EnumBlockMaterial.Water, MatterState = EnumMatterState.Liquid, LiquidCode = "water", LiquidLevel = 7 };
+        public static long Clock;
+        static object Walk(BlockPos from, BlockPos to, Action<Block, int, int, int> each) { for (int x = from.X; x <= to.X; x++) for (int y = from.Y; y <= to.Y; y++) for (int z = from.Z; z <= to.Z; z++) each(At.GetValueOrDefault((x, y, z), None), x, y, z); return null; }
         protected override object Invoke(MethodInfo asked, object[] with) => asked.Name switch
         {
             "get_BlockAccessor" => Blocks, "get_Api" => HandsBench.Any.Of(typeof(ICoreAPI)), "GetWindSpeedAt" => new Vec3d(), "GetChunkAtBlockPos" => HandsBench.Any.Of(typeof(IWorldChunk)), "get_MapSizeY" => 256, "get_Side" => EnumAppSide.Server, "get_Blocks" => Known.Values.ToList(),
+            "GetBlockRaw" => None, "get_ElapsedMilliseconds" => Clock, "WalkBlocks" => Walk((BlockPos)with[0], (BlockPos)with[1], (Action<Block, int, int, int>)with[2]), "GetMostSolidBlock" when with[0] is BlockPos s => At.GetValueOrDefault((s.X, s.Y, s.Z), None), "GetMostSolidBlock" => At.GetValueOrDefault(((int)with[0], (int)with[1], (int)with[2]), None),
             "GetBlock" when with.Length > 1 && with[1] is BlockLayersAccess.Fluid => with[0] is BlockPos w && Wet?.Invoke(w.X, w.Y, w.Z) == true ? sea : None,
             "GetBlock" => with[0] switch { AssetLocation code => Known.GetValueOrDefault(code.ToString(), None), int id => Known.Values.FirstOrDefault(b => b.BlockId == id) ?? None, BlockPos p => At.GetValueOrDefault((p.X, p.Y, p.Z), None), _ => None },
             _ => asked.ReturnType.IsValueType && asked.ReturnType != typeof(void) ? Activator.CreateInstance(asked.ReturnType) : null

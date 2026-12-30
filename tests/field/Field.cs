@@ -39,9 +39,11 @@ public sealed partial class FieldChecks : ModSystem
             });
     }
     void Log(string text)=>api.Logger.Notification("[field] {0}",text);
+    readonly System.Collections.Generic.HashSet<string> missed=new();
     void Check(bool pass,string name)
     {
-        if(!pass) throw new Exception(name);
+        // What does not hold is told, once, and the scene goes on: one run is to say everything it can.
+        if(!pass){if(missed.Add(name))Log("FAIL "+name);return;}
         checks++; Log("PASS "+name);
     }
     void Guard(Action action) {try{action();}catch(Exception e){Log("FAIL "+e);Done();}}

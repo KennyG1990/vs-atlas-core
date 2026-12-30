@@ -16,7 +16,7 @@ static class DeckBench
     static void Check(string what, bool good, FormattableString how) { if (!good) bad++; Console.WriteLine($"{(good ? "PASS" : "FAIL")} {what}: {FormattableString.Invariant(how)}"); }
 
     /// <summary>A ravine of 16 blocks between two banks, a bridge over it, and a sled four long and two wide.</summary>
-    sealed class Scene
+    internal sealed class Scene
     {
         public readonly SubGridBody Sled; public readonly Span Bridge; readonly IWorldAccessor world; readonly Land land; readonly List<Span> decks; public double Work, Aboard; public int Steps;
         public Scene(double kg, double breaks, double stretch, double x, double y, double wide = 2.4, bool runners = false)
@@ -67,7 +67,7 @@ static class DeckBench
     /// <summary>Somebody walks from the ground onto a deck that begins a bit higher, and somebody comes down on it from above. The part of the game that holds feet on a bridge is asked itself, sixty times a second.</summary>
     static void Feet()
     {
-        const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public; var ask = typeof(CollisionPatches).GetMethod("ApplySpanCollision", all); var s = new Scene(300, 98100, .02, 2, 10.02); var reg = new SideRegistry(EnumAppSide.Server); reg.Spans[s.Bridge.Id] = s.Bridge;
+        const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public; var ask = typeof(CollisionPatches).GetMethod("ApplySpanCollision", all); var s = new Scene(300, 98100, .02, 2, 10.02); HungBench.Yard.At.Clear(); /* the ground is told as a height below */ var reg = new SideRegistry(EnumAppSide.Server); reg.Spans[s.Bridge.Id] = s.Bridge;
         Vintagestory.API.Common.Entities.EntityPos Pos(double x, double y) => new(x, y, 10);
         Vintagestory.API.Common.EntityAgent Who(long id) { var e = (Vintagestory.API.Common.EntityAgent)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Vintagestory.API.Common.EntityPlayer)); e.EntityId = id; e.World = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>(); return e; }
         // How high the deck is at its beginning is the height the ground lies lower.

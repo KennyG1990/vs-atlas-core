@@ -26,7 +26,8 @@ public sealed partial class FieldChecks
         ISubGridBody Sled(string name,double x,double z,double y=-1)=>Put(name,"planks-birch-ud",4,1,2,x,y<0?floor+.01:y,z);
         ISubGridBody Stone(string name,double x,double z)=>Put(name,"rock-basalt",2,1,2,x,floor+1.02,z);
         double Foot(ISubGridBody b)=>b.LocalToWorld(new Vec3d()).Y-floor;
-        void Drive(ISubGridBody b,double fast){b.Wake();var v=b.LinearVelocity;b.LinearVelocity=new Vec3d(v.X+Math.Clamp(fast-v.X,0,.33),v.Y,v.Z);}
+        // Pushed with once its weight at the most. The end of a bridge that sags is a ramp of twenty degrees and more: up there it takes twice that.
+        void Drive(ISubGridBody b,double fast,double most=.33){b.Wake();var v=b.LinearVelocity;b.LinearVelocity=new Vec3d(v.X+Math.Clamp(fast-v.X,0,most),v.Y,v.Z);}
 
         // A stone that is far heavier than the sled below it: standing, the sled driven off under it, the sled taken away.
         Slab(-20,20,-36,-22);
@@ -56,7 +57,7 @@ public sealed partial class FieldChecks
         api.World.GetBlock(Id("log-placed-birch-ud")).Attributes=new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasMass\":60,\"atlasRoll\":true,\"atlasRollAxis\":\"x\"}"));
         ISubGridBody Cart(double x,double z){var b=Put("cart","planks-birch-ud",4,1,3,x,floor+1.01,z);foreach(var (i,k) in new[]{(0,0),(3,0),(0,2),(3,2)})b.SetBlock(i,-1,k,"game:log-placed-birch-ud");b.SetPose(b.Position+(new Vec3d(o.X+x,floor+1.01,o.Z+z)-b.LocalToWorld(new Vec3d())),new AtlasQuatD(0,0,0,1));return b;}
         double Tread(ISubGridBody b)=>Foot(b)-1;var half=edges[2].Block;double step=edges[2].High;var carts=new List<ISubGridBody>();
-        foreach(int stairs in new[]{1,2}){Slab(-20,14,lane-1,lane+4);for(int x=0;x<=14;x++)for(int z=lane-1;z<=lane+4;z++)if(stairs==2 && x>0){ba.SetBlock(rock,P(x,20,z));}else ba.SetBlock(half.Id,P(x,20,z));carts.Add(Cart(-7,lane));lane+=8;}
+        foreach(int stairs in new[]{1,2}){Slab(-20,40,lane-1,lane+4);for(int x=0;x<=40;x++)for(int z=lane-1;z<=lane+4;z++)if(stairs==2 && x>0){ba.SetBlock(rock,P(x,20,z));}else ba.SetBlock(half.Id,P(x,20,z));carts.Add(Cart(-7,lane));lane+=8;}
         // A hull on the bottom of a basin with a hole beside its floor: a floor of stone, the rest of planks, a hold of 42 cubic metres. The hole is closed after some seconds.
         int sea=Id("water-still-7");for(int x=28;x<=42;x++)for(int z=-36;z<=-18;z++)for(int y=19;y<=33;y++){if(y==19 || x is 28 or 42 || z is -36 or -18)ba.SetBlock(rock,P(x,y,z));else if(y<33)ba.SetBlock(sea,P(x,y,z),BlockLayersAccess.Fluid);}
         var hulk=sim.CreateBody("loads hulk",new Vec3d(o.X+33,floor+.02,o.Z-31));for(int x=0;x<5;x++)for(int y=0;y<4;y++)for(int z=0;z<9;z++)if((y is 0 or 3 || x is 0 or 4 || z is 0 or 8) && !(x==0 && y==1 && z==4))hulk.SetBlock(x,y,z,y==0?"game:rock-granite":"game:planks-oak-ud");
@@ -68,7 +69,7 @@ public sealed partial class FieldChecks
         id=api.Event.RegisterGameTickListener(dt=>Guard(()=>{
             time+=Math.Min(.05,dt);
             if(act==0 && time>4){act=1;empty=first.Tension;stands=Sled("stands",6,-16,Middle(first)+.05);falls=Sled("falls",6,-8,Middle(second)+3);}
-            if(time>1 && time<9.5){Drive(over,3);double x=over.LocalToWorld(new Vec3d(2,0,1)).X-o.X;if(x is >2 and <14){double a=Above(third,over);overLow=Math.Min(overLow,a);overTop=Math.Max(overTop,a);}}
+            if(time>1 && time<9.5){Drive(over,3,.66);double x=over.LocalToWorld(new Vec3d(2,0,1)).X-o.X;if(x is >2 and <14){double a=Above(third,over);overLow=Math.Min(overLow,a);overTop=Math.Max(overTop,a);}}
             if(time>1 && time<4)foreach(var e in edges)Drive(e.Body,3);
             if(time>1 && time<5)foreach(var c in carts)Drive(c,3);
             if(rooms<0 && time>9){rooms=hulk.Cavities.Count;lay=Foot(hulk);hulk.SetBlock(0,1,4,"game:planks-oak-ud");}

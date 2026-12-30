@@ -332,6 +332,7 @@ static class Bench
         if (only.Length > 0 && only[0] == "cloth") { System.Environment.ExitCode = ClothBench.All(); return; }
         if (only.Length > 0 && only[0] == "pillar") { System.Environment.ExitCode = PillarBench.All(); return; }
         if (only.Length > 0 && only[0] == "bags") { System.Environment.ExitCode = BagBench.All(); return; }
+        if (only.Length > 0 && only[0] == "steps") { System.Environment.ExitCode = StepsBench.All(); return; }
         if (only.Length > 0 && only[0] == "deck") { System.Environment.ExitCode = DeckBench.All(); return; }
         if (only.Length > 0 && only[0] == "load") { System.Environment.ExitCode = LoadBench.All(); return; }
         if (only.Length > 0 && only[0] == "hands") { System.Environment.ExitCode = HandsBench.All(); return; }
