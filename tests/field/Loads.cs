@@ -47,11 +47,11 @@ public sealed partial class FieldChecks
         double Above(ISpan s,ISubGridBody b){double least=9;for(int i=0;i<=4;i+=4)for(int k=0;k<=2;k+=2){var p=b.LocalToWorld(new Vec3d(i,0,k));double u=Math.Clamp((p.X-o.X+.2)/16.4,0,1);if(s.SampleSurface(u,k==0?-.8:.8,out var at,out _,out _))least=Math.Min(least,p.Y-at.Y);}return least;}
         // Something low in the way of a sled that is drawn along, on ground one block thick.
         Block Low(double from,double to)=>api.World.Blocks.First(b=>b.Code!=null && b.Id>0 && b.EntityClass==null && b.BlockMaterial is EnumBlockMaterial.Stone or EnumBlockMaterial.Wood or EnumBlockMaterial.Ceramic or EnumBlockMaterial.Snow && b.CollisionBoxes is {Length:1} c && c[0].X1<.01 && c[0].Z1<.01 && c[0].X2>.99 && c[0].Z2>.99 && c[0].Y1<.01 && c[0].Y2>=from && c[0].Y2<=to);
-        var edges=new List<(double High,Block Block,ISubGridBody Body)>();int lane=8;
+        var edges=new List<(double High,Block Block,ISubGridBody Body,int Lane)>();int lane=8;
         foreach(var (from,to) in new[]{(.1,.15),(.2,.26),(.45,.55)})
         {
             Slab(-20,10,lane-1,lane+3);var low=Low(from,to);for(int x=0;x<=10;x++)for(int z=lane-1;z<=lane+3;z++)ba.SetBlock(low.Id,P(x,20,z));
-            edges.Add((low.CollisionBoxes[0].Y2,low,Sled("edge",-7,lane)));lane+=7;
+            edges.Add((low.CollisionBoxes[0].Y2,low,Sled("edge",-7,lane),lane));lane+=7;
         }
         // The same half block for a cart on four wheels, and a flight of two.
         api.World.GetBlock(Id("log-placed-birch-ud")).Attributes=new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasMass\":60,\"atlasRoll\":true,\"atlasRollAxis\":\"x\"}"));
@@ -92,7 +92,9 @@ public sealed partial class FieldChecks
             Log($"the sled that was driven off is at {g.X-o.X:F1}, its stone at {r.X-o.X:F1} and {Foot(rides):F2} high; the stone whose sled was taken away is {Foot(stays):F2} high");
             Log($"dug from {dugFrom:F2} to {Foot(dug):F2}, the other one woke: {wokeStill}");
             Log($"on a bridge: a sled of {stands.Mass:F0} kg, the pull went from {empty:F0} to {first.Tension:F0} N, never deeper than {deepest:F2} in the deck; drawn over {overLow:F2} to {overTop:F2} above it, came to {over.LocalToWorld(new Vec3d()).X-o.X:F1} and {Foot(over):F2} high; bridges {first.State} {second.State} {third.State}");
-            foreach(var e in edges)Log($"an edge of {e.High:F3} ({e.Block.Code}): the sled got to {e.Body.LocalToWorld(new Vec3d(4,0,1)).X-o.X:F1}, {Foot(e.Body):F2} high");
+            // The side of the lane is one block beside the sled: whoever is pushed aside by the edge falls off there.
+            double Aside(ISubGridBody b,int z)=>b.LocalToWorld(new Vec3d(2,0,1)).Z-o.Z-z-1;
+            foreach(var e in edges)Log($"an edge of {e.High:F3} ({e.Block.Code}): the sled got to {e.Body.LocalToWorld(new Vec3d(4,0,1)).X-o.X:F1}, {Foot(e.Body):F2} high, {Aside(e.Body,e.Lane):F2} aside");
             foreach(var c in carts)Log($"a cart on four wheels and an edge of {step:F3}: got to {c.LocalToWorld(new Vec3d(4,0,1)).X-o.X:F1}, {Tread(c):F2} high");
             Log($"a hull of {hulk.Mass:F0} kg on the bottom at {lay:F2}: {rooms} rooms while it was open, {holds:F1} cubic metres of water in it after it was closed, rose by {rose:F2}");
             Log($"a joint to nobody: {joined}, {whyNot}");
@@ -110,7 +112,8 @@ public sealed partial class FieldChecks
             Check(carts[0].LocalToWorld(new Vec3d(4,0,1)).X-o.X>3 && Math.Abs(Tread(carts[0])-step)<.1,"a cart on wheels gets over half a block");
             Check(carts[1].LocalToWorld(new Vec3d(4,0,1)).X-o.X>3 && Math.Abs(Tread(carts[1])-1)<.1,"and up two of them one after the other");
             Check(rooms==0 && holds>40 && rose<.3,"a hold that is closed on the bottom is full, and the hull stays down");
-            Check(edges.All(e=>Foot(e.Body)>-.05),"nothing is pulled through ground that is one block thick");
+            Check(edges.All(e=>Math.Abs(Aside(e.Body,e.Lane))<.5),"an edge pushes nobody aside");
+            Check(edges.All(e=>Foot(e.Body)>-.05),"nothing is pulled through ground that is one block thick, or off it");
             Check(!joined && whyNot!=null,"a joint to a body that is not there is refused");
             Done();
         }),33);

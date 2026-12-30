@@ -22,6 +22,14 @@ namespace AtlasCore.Physics
         internal static System.Action<string> Trace;
         struct Contact { public V3 R, Ro, N; public double Depth, Push, Kn, Kt; public V3 Rub; public SubGridBody On; public int SurfaceId; public byte RollAxis; public byte SurfaceKind; public double SurfaceMu; public V3 Goes; public Span Deck; public double U, Side; }
 
+        /// <summary>Is this place inside a block that is filled up to its top, and not far below that? Then what stands on it matters as well.</summary>
+        static bool Covered(Cuboidf[] boxes, double x, double y, double z)
+        {
+            if (y > .7) foreach (var b in boxes) if (b != null && b.Y2 > .99 && x >= b.X1 && x <= b.X2 && y >= b.Y1 && z >= b.Z1 && z <= b.Z2) return true;
+            return false;
+        }
+        /// <summary>Is the way out of what stands on the ground shorter than that out of the ground itself? Sideways it only counts from the top of the ground on, so what lies below that comes on top. Else a thin wall on a block would lead a corner on through itself, into the block.</summary>
+        static bool Shorter(V3 n, double d, double under, double than) => d + (n.Y > .5 ? 0 : under) < than - 1e-6;
         /// <summary>Is it no more than a step up from here to the top of this block?</summary>
         internal static bool Sill(Cuboidf[] boxes, double y, double most) { double top = 0; foreach (var b in boxes) if (b != null) top = System.Math.Max(top, b.Y2); return top - y < most; }
 
@@ -214,7 +222,7 @@ namespace AtlasCore.Physics
                             int low = 0, high = 0; if (kind == 3) { for (int k = 0; k < 4; k++) if (Hard(x - (k & 1), y, z - (k >> 1))) high++; if (high != 1) return; } else for (int k = 0; k < 4; k++) { if (kind == 0 && k > 1 || kind == 1 && (k & 1) != 0) continue; if (Hard(x - (k & 1), y - 1, z - (k >> 1))) low++; if (Hard(x - (k & 1), y, z - (k >> 1))) high++; }
                             if (kind != 3 && (low == 0 || (kind == 2 ? high == 4 || low == 4 && high == 0 : low != 1 || high > 0))) return;
                         }
-                        if (!WayOut(own, l.X - c0.X, l.Y - c0.Y, l.Z - c0.Z, new Beside(body, c0.X, c0.Y, c0.Z), true, out var n, out double d)) return;
+                        if (!WayOut(own, l.X - c0.X, l.Y - c0.Y, l.Z - c0.Z, new Beside(body, c0.X, c0.Y, c0.Z, l), true, out var n, out double d)) return;
                         n = turn.Out(n) * -1; (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + pv.Dot(n) * dt });
                     }
                 }
@@ -303,7 +311,22 @@ namespace AtlasCore.Physics
                     {
                         // A layer of snow or a sill of a quarter block is a step up for what slides along on the ground, not a wall. From a deck that hangs down onto the bank a little more.
                         if (!over && (body.Decks != null || !hangs && f.Y == body.LocalMin.Y && body.Footing.Level == 0) && Sill(boxes, q.Y - by1, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 1, bz)) goto beside;
-                        if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d, v.Y > .5))
+                        bool met = WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d, v.Y > .5);
+                        // What slides along lies a hair deep in its ground. Where something stands on that, the ground has no way up, and its nearest side may be a whole block off. So what stands there is asked as well, and the shorter way counts.
+                        if (Covered(boxes, q.X - bx, q.Y - by1, q.Z - bz) && land.Solid(bx, by1 + 1, bz))
+                        {
+                            bp.Set(bx, by1 + 1, bz); var next = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
+                            if (next != null && next.Id != 0 && !next.IsLiquid() && !(brushes && next.BlockMaterial == EnumBlockMaterial.Leaves) && next.GetCollisionBoxes(ba, bp) is { } above)
+                            {
+                                double under = by1 + 1 - q.Y; bool also = WayOut(above, q.X - bx, .001, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1 + 1, bz, new V3(q.X, by1 + 1.001, q.Z)), over && !hangs, out var n2, out double d2, false, under);
+                                if (Shorter(n2, d2, under, d))
+                                {
+                                    if (!over && (body.Decks != null || !hangs && f.Y == body.LocalMin.Y && body.Footing.Level == 0) && Sill(above, -under, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 2, bz)) goto beside;
+                                    (met, n, d, b, by1) = (also, n2, d2, next, by1 + 1);
+                                }
+                            }
+                        }
+                        if (met)
                         {
                             // Ahead and behind a wheel does not run against a low edge, it goes up on it. At its side it does.
                             if (roll != 0 && n.Y < .5 && System.Math.Abs(n.Dot(turn.Out(roll == 1 ? 1 : 0, 0, roll == 1 ? 0 : 1))) > .7 && Upto(bx, by1, bz, q.X, q.Z) - (body.Decks != null ? q.Y : Floor(p.X + n.X * .1, p.Y, p.Z + n.Z * .1)) < Kerb) goto beside;
@@ -325,7 +348,9 @@ namespace AtlasCore.Physics
                     int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z);
                     if (!o.Map.HasHard(cx, cy, cz)) continue;
                     var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
-                    if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz), hangs || over || o.Turn.Out(0, 1, 0).Y < .85, out var n, out double d, v.Y - o.LinearVelocity.Y > .5)) continue;
+                    bool tips = hangs || over || o.Turn.Out(0, 1, 0).Y < .85, met = WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz, l), tips, out var n, out double d, v.Y - o.LinearVelocity.Y > .5);
+                    if (Covered(boxes, l.X - cx, l.Y - cy, l.Z - cz) && o.Map.HasHard(cx, cy + 1, cz) && WayOut(o.Boxes(cx, cy + 1, cz), l.X - cx, .001, l.Z - cz, new Beside(o, cx, cy + 1, cz, new V3(l.X, cy + 1.001, l.Z)), tips, out var n2, out double d2, false, cy + 1 - l.Y) is var also && Shorter(n2, d2, cy + 1 - l.Y, d)) (met, n, d, cy) = (also, n2, d2, cy + 1);
+                    if (!met) continue;
                     n = o.Turn.Out(n);
                     MovingContact(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o }, cx, cy, cz);
                 }
@@ -644,8 +669,9 @@ namespace AtlasCore.Physics
         interface IRoom { bool Open(int dx, int dy, int dz); }
         readonly struct Beside : IRoom
         {
-            readonly HullMap map; readonly int x, y, z; public Beside(SubGridBody body, int x, int y, int z) => (map, this.x, this.y, this.z) = (body.Map, x, y, z);
-            public bool Open(int dx, int dy, int dz) => !map.HasHard(x + dx, y + dy, z + dz);
+            readonly SubGridBody body; readonly int x, y, z; readonly V3 l; public Beside(SubGridBody body, int x, int y, int z, V3 l) => (this.body, this.x, this.y, this.z, this.l) = (body, x, y, z, l);
+            // A post in the middle of the next block closes nothing for a corner that goes by beside it.
+            public bool Open(int dx, int dy, int dz) => !body.Map.HasHard(x + dx, y + dy, z + dz) || !Fills(body.Boxes(x + dx, y + dy, z + dz), l.X - x, l.Y - y, l.Z - z, dx, dy, dz);
         }
         readonly struct Around : IRoom
         {
@@ -657,28 +683,34 @@ namespace AtlasCore.Physics
                 bp.Set(bx + dx, by + dy, bz + dz);
                 var next = ba.GetBlock(bp, BlockLayersAccess.MostSolid);
                 if (next == null || next.Id == 0 || next.IsLiquid() || brushes && next.BlockMaterial == EnumBlockMaterial.Leaves || next.GetCollisionBoxes(ba, bp) is not { } there) return true;
-                double nx = dx < 0 ? .999 : dx > 0 ? .001 : q.X - bx, ny = dy < 0 ? .999 : dy > 0 ? .001 : q.Y - by, nz = dz < 0 ? .999 : dz > 0 ? .001 : q.Z - bz;
-                foreach (var t in there) if (t != null && nx >= t.X1 && nx <= t.X2 && ny >= t.Y1 && ny <= t.Y2 && nz >= t.Z1 && nz <= t.Z2) return false;
-                return true;
+                return !Fills(there, q.X - bx, q.Y - by, q.Z - bz, dx, dy, dz);
             }
+        }
+        /// <summary>Is the next block solid right behind the side that a point at this place of the block before it would leave through?</summary>
+        static bool Fills(Cuboidf[] there, double x, double y, double z, int dx, int dy, int dz)
+        {
+            double nx = dx < 0 ? .999 : dx > 0 ? .001 : x, ny = dy < 0 ? .999 : dy > 0 ? .001 : y, nz = dz < 0 ? .999 : dz > 0 ? .001 : z;
+            foreach (var t in there) if (t != null && nx >= t.X1 && nx <= t.X2 && ny >= t.Y1 && ny <= t.Y2 && nz >= t.Z1 && nz <= t.Z2) return true;
+            return false;
         }
 
         /// <summary>
         /// The shortest way out of a solid block for a point inside it, sideways or down, through a side with nothing behind it.
         /// False when the point is outside, or when up is shorter: then it stands on the block, which is the feet's business. Unless it lies on its side and has none.
+        /// With <paramref name="under"/> the point stands for one that far below the block, in the ground it stands on. For that one there is no way down, and the way up is so much longer.
         /// </summary>
-        static bool WayOut<T>(Cuboidf[] boxes, double x, double y, double z, T room, bool up, out V3 normal, out double depth, bool rises = false) where T : struct, IRoom
+        static bool WayOut<T>(Cuboidf[] boxes, double x, double y, double z, T room, bool up, out V3 normal, out double depth, bool rises = false, double under = 0) where T : struct, IRoom
         {
             normal = default; depth = double.MaxValue;
             foreach (var b in boxes)
             {
                 if (b == null || x < b.X1 || x > b.X2 || y < b.Y1 || y > b.Y2 || z < b.Z1 || z > b.Z2) continue;
                 void Try(double d, bool edge, int dx, int dy, int dz, ref V3 n, ref double best) { if (d < best && (!edge || room.Open(dx, dy, dz))) { best = d; n = new V3(dx, dy, dz); } }
-                Try(b.Y2 - y, b.Y2 > .99, 0, 1, 0, ref normal, ref depth);
+                Try(b.Y2 - y + under, b.Y2 > .99, 0, 1, 0, ref normal, ref depth);
                 Try(x - b.X1, b.X1 < .01, -1, 0, 0, ref normal, ref depth); Try(b.X2 - x, b.X2 > .99, 1, 0, 0, ref normal, ref depth);
                 Try(z - b.Z1, b.Z1 < .01, 0, 0, -1, ref normal, ref depth); Try(b.Z2 - z, b.Z2 > .99, 0, 0, 1, ref normal, ref depth);
                 // Down only for what has come in from below or is on its way up. A corner a hair under the top of a jetty, with a slab on top of it, would be pulled through the planks.
-                if (up || rises || y - b.Y1 <= b.Y2 - y) Try(y - b.Y1, b.Y1 < .01, 0, -1, 0, ref normal, ref depth);
+                if (under == 0 && (up || rises || y - b.Y1 <= b.Y2 - y)) Try(y - b.Y1, b.Y1 < .01, 0, -1, 0, ref normal, ref depth);
             }
             return depth < double.MaxValue && (up || normal.Y < .5);
         }

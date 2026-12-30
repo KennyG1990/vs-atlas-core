@@ -181,6 +181,44 @@ static class StackBench
             }
             Check($"an edge of {high.ToString(System.Globalization.CultureInfo.InvariantCulture)} at 12 " + (passes ? "lets a sled pass" : "stops a sled") + (thick ? ", on solid ground" : ", on a jetty"), ok, $"{told}");
         }
+        // The same with the side of the jetty one block beside the sled, left or right. It is drawn straight ahead, so it stays on its line, and against what stops it as well.
+        foreach (bool deck in new[] { false, true }) foreach (float high in new[] { .125f, .25f, .5f, 1f }) foreach (bool port in new[] { true, false })
+        {
+            string told = ""; bool ok = true;
+            foreach (double fast in new[] { 1.0, 3, 5 })
+            {
+                Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, z) => (port ? z >= 9 : z < 14) && !deck && (y == 9 || y == 10 && x >= 12)); var layer = HungBench.Make(7, "layer", 0, EnumBlockMaterial.Ceramic, false); layer.CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, high, 1) }; foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 10).ToList()) HungBench.Yard.At[at] = layer;
+                if (deck) { layer.Attributes = HungBench.Make(8, "deck", 0, EnumBlockMaterial.Wood, false).Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasMass\":4000}")); var raft = new SubGridBody(Guid.NewGuid(), "deck", new Vec3d(), world); for (int x = 0; x < 20; x++) for (int z = port ? 9 : 4; z < (port ? 20 : 14); z++) { raft.SetBlock(x, 0, z, "game:deck"); if (x >= 12) raft.SetBlock(x, 1, z, "game:layer"); } _ = raft.Map; raft.TakeAir(); raft.SetPose(raft.Position + (new Vec3d(0, 9, 0) - raft.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1)); raft.IsAnchored = true; all.Add(raft); }
+                sled = Put("sled", 8, 10, 10, 4, 3); Run(.3); double aside = 0, turned = 0, low = 0; for (int k = 0; k < 3 / Dt; k++) { sled.LinearVelocity.X += Math.Clamp(fast - sled.LinearVelocity.X, 0, 10 * Dt); Run(Dt); if (sled.LocalToWorld(new Vec3d(4, 0, 0)).X > 19) break; aside = Math.Max(aside, Math.Abs(sled.LocalToWorld(new Vec3d(2, 0, 1.5)).Z - 11.5)); turned = Math.Max(turned, Math.Abs(sled.DirectionToWorld(new Vec3d(1, 0, 0)).Z) * 57.3); low = Math.Min(low, sled.LocalToWorld(new Vec3d(4, 0, 1.5)).Y - 10); }
+                double got = sled.LocalToWorld(new Vec3d(4, 0, 1.5)).X; ok &= aside < .1 && turned < 5 && low > -.05 && (high > .3 ? got < 12.2 : deck || got > 13); told += FormattableString.Invariant($"{(told == "" ? "" : ", ")}at {fast:0.0} it got to {got:0.0}, {aside:0.00} aside, turned by {turned:0}, {-low:0.00} deep");
+            }
+            Check(FormattableString.Invariant($"an edge of {high} on a narrow ") + (deck ? "deck" : "jetty") + (port ? ", its side on the left" : ", its side on the right"), ok, $"{told}");
+        }
+        // Along a row of posts at the side of a jetty and of a deck: they stand in the middle of their blocks and touch nothing.
+        foreach (bool deck in new[] { false, true })
+        {
+            Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, z) => !deck && z >= 9 && (y == 9 || y == 10 && z == 9)); var post = HungBench.Make(7, "layer", 0, EnumBlockMaterial.Wood, false); post.CollisionBoxes = new[] { new Cuboidf(.4f, 0, .4f, .6f, 1, .6f) }; foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 10).ToList()) HungBench.Yard.At[at] = post;
+            if (deck) { HungBench.Make(8, "deck", 0, EnumBlockMaterial.Wood, false).Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasMass\":4000}")); var raft = new SubGridBody(Guid.NewGuid(), "deck", new Vec3d(), world); for (int x = 0; x < 20; x++) for (int z = 9; z < 20; z++) { raft.SetBlock(x, 0, z, "game:deck"); if (z == 9) raft.SetBlock(x, 1, z, "game:layer"); } _ = raft.Map; raft.TakeAir(); raft.SetPose(raft.Position + (new Vec3d(0, 9, 0) - raft.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1)); raft.IsAnchored = true; all.Add(raft); }
+            sled = Put("sled", 5, 10, 9.95, 4, 3); Run(.3); double aside = 0, turned = 0; for (int k = 0; k < 3 / Dt; k++) { sled.LinearVelocity.X += Math.Clamp(2 - sled.LinearVelocity.X, 0, 10 * Dt); Run(Dt); aside = Math.Max(aside, Math.Abs(sled.LocalToWorld(new Vec3d(2, 0, 1.5)).Z - 11.45)); turned = Math.Max(turned, Math.Abs(sled.DirectionToWorld(new Vec3d(1, 0, 0)).Z) * 57.3); }
+            Check("a sled goes along beside posts on a " + (deck ? "deck" : "jetty"), aside < .1 && turned < 5 && sled.LocalToWorld(new Vec3d(4, 0, 0)).X > 13, $"it got to {sled.LocalToWorld(new Vec3d(4, 0, 0)).X:0.0}, {aside:0.00} aside, turned by {turned:0}");
+        }
+        // The ground here is three quarters of a block high, and what stands before the sled begins a quarter higher or less, with something on it. All of it together is a wall, however thin the parts are. At a thin panel it may hop a little: a corner that is past its middle in one step comes out behind it.
+        foreach (var (base0, on, thin) in new[] { (1f, .125f, 1f), (1f, .25f, 1f), (.875f, 1f, 1f), (1f, 1f, 1f), (1f, 1f, .125f) })
+        {
+            string told = ""; bool ok = true; double far0 = 0, up0 = 0;
+            foreach (double fast in new[] { 2.0, 4, 6, 10, 14 }) for (double from = 3; from < 3.1; from += .013)
+            {
+                Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, _) => y == 9 || y == 10 && x >= 20); Block Of(int id, string code, float to) { var b = HungBench.Make(id, code, 0, EnumBlockMaterial.Stone, false); b.CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, to, 1) }; return b; } Block floor = Of(7, "floor", .75f), low = Of(8, "low", base0), top0 = Of(9, "top0", on); top0.CollisionBoxes[0].X2 = thin; foreach (var at in HungBench.Yard.At.Keys.ToList()) HungBench.Yard.At[at] = at.Item2 == 10 ? top0 : at.Item1 >= 20 ? low : floor;
+                sled = Put("sled", from, 9.75, 10, 4, 3); Run(.3); double rose = 0; for (int k = 0; k < Math.Max(2, 16 / fast) / Dt; k++) { sled.LinearVelocity.X += Math.Clamp(fast - sled.LinearVelocity.X, 0, 10 * Dt); if (k == 0) sled.LinearVelocity.X = fast; Run(Dt); rose = Math.Max(rose, sled.LocalToWorld(new Vec3d(4, 0, 1.5)).Y - 9.75); }
+                double got = sled.LocalToWorld(new Vec3d(4, 0, 1.5)).X; ok &= got is > 19.7 and < 20.05 && rose < (thin < 1 ? .2 : .1); far0 = Math.Max(far0, got); up0 = Math.Max(up0, rose); if (got is > 19.7 and < 20.05 && rose < (thin < 1 ? .2 : .1)) continue; told += FormattableString.Invariant($", at {fast:0.0} from {from:0.000} to {got:0.00} and up {rose:0.00}");
+            }
+            Check(FormattableString.Invariant($"{base0} with {on} on it{(thin < 1 ? ", a thin panel," : "")} is a wall for what stands at .75"), ok, $"it got to {far0:0.00} at the most and rose by {up0:0.00}{told}");
+        }
+        // Under a ceiling, with something thin beside it in the same block: it rises until it touches.
+        {
+            Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, _) => y is 9 or 12 || y == 11 && x is 10 or 11); Block Bar(int id, string code, float from, float to) { var b = HungBench.Make(id, code, 0, EnumBlockMaterial.Wood, false); b.CollisionBoxes = new[] { new Cuboidf(from, 0, 0, to, 1, 1) }; return b; } Block bar0 = Bar(7, "one", 0, .1f), bar1 = Bar(8, "other", .9f, 1); foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 11).ToList()) HungBench.Yard.At[at] = at.Item1 == 10 ? bar0 : bar1;
+            var lifted = Put("crate", 10.5, 10.2, 10.3); pulls[lifted] = lifted.Mass * 1.05 * Air.Gravity; Run(4); double top = lifted.LocalToWorld(new Vec3d(0, 1, 0)).Y; Check("a crate that rises slowly gets up to the ceiling", top is > 11.95 and < 12.02, $"its top is at {top - 12:0.00} from it, {lifted.LocalToWorld(new Vec3d()).X - 10.5:0.00} aside");
+        }
         // A sled on a bridge never sleeps, the stone on it does. When their land is not loaded for five minutes the sled is left alone, and the stone may not go on pressing.
         Start(); sled = Put("sled", 10, 10, 10, 3, 3); stone = Put("stone", 11, 11, 11); Run(1); Sleep(stone); paused.Add(sled.Id); Run(300); paused.Clear(); double jolt = 0; for (int k = 0; k < 40; k++) { Run(Dt); jolt = Math.Max(jolt, sled.LinearVelocity.Length() + sled.AngularVelocity.Length() + stone.LinearVelocity.Length()); } Check("what sleeps on a body that is left alone does not pile up weight on it", jolt < .1 && Near(Ground(sled), 2800), $"after five minutes it moves with {jolt:0.00} at most, {Ground(sled):0} kg on the ground");
         // Aboard a ship that floats: a stone on a sled, and one that sleeps on the deck.
