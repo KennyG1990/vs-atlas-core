@@ -47,9 +47,13 @@ public sealed partial class FieldChecks
         Check(Math.Abs(back.X-where.X)<.01 && Math.Abs(back.Z-where.Z)<.01 && Math.Abs(back.Y-o.Y-21)<.05,"when the ship is gone they stand on the ground below");
 
         // The ship lands and is blocks again.
-        var boat=Deck("away lands",new Vec3d(o.X+10,o.Y+24,o.Z+40));var mate=Somebody("mate",boat.LocalToWorld(stood),boat);Leave(mate.Who);
+        var boat=Deck("away lands",new Vec3d(o.X+10,o.Y+24,o.Z+26));var mate=Somebody("mate",boat.LocalToWorld(stood),boat);Leave(mate.Who);
         boat.SetPose(boat.Position.AddCopy(3,0,2),new AtlasQuatD(0,0,0,1));bool landed=physics.Settle(boat.Id);back=game.GetJoinPosition(mate.Client).XYZ;var under=ba.GetBlock(new BlockPos((int)Math.Floor(back.X),(int)Math.Floor(back.Y-.2),(int)Math.Floor(back.Z),0));
         Log($"landed {landed}, under their feet is {under.Code}");Check(landed && under.Code.Path.StartsWith("planks") && back.Y-Math.Floor(back.Y)<.1,"when the ship has landed they stand on its blocks");
+
+        // Whoever flies through everything keeps the deck they stood on last. They left somewhere else.
+        var high=Deck("away high",new Vec3d(o.X+4,o.Y+60,o.Z+8));var ghost=Somebody("ghost",high.LocalToWorld(stood),high);ghost.Who.Entity.Pos.SetPos(o.X+4,o.Y+100,o.Z+8);Leave(ghost.Who);
+        Check(ReferenceEquals(game.GetJoinPosition(ghost.Client),ghost.Who.Entity.Pos),"who flew off a ship comes back where they left, not on its deck");
 
         // On land nothing changes.
         var farmer=Somebody("farmer",P(2,21,2).ToVec3d(),null);Leave(farmer.Who);Check(ReferenceEquals(game.GetJoinPosition(farmer.Client),farmer.Who.Entity.Pos),"who left on land comes back as before");

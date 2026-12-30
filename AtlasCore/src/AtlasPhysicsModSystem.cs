@@ -1316,8 +1316,9 @@ namespace AtlasCore
             (Guid, Vec3d)? On()
             {
                 if (!e.Alive) return null;
-                if (players.TryGetValue(e.EntityId, out var r)) return (r.Body, r.Local);
-                if (reg.EntityCarriers.TryGetValue(e.EntityId, out var c)) return (c.BodyId, c.LastLocalPos);
+                bool Still(Guid on, Vec3d at) => reg.Bodies.TryGetValue(on, out var b) && Away.Still(b, at, e.Pos);
+                if (players.TryGetValue(e.EntityId, out var r) && Still(r.Body, r.Local)) return (r.Body, r.Local);
+                if (reg.EntityCarriers.TryGetValue(e.EntityId, out var c) && Still(c.BodyId, c.LastLocalPos)) return (c.BodyId, c.LastLocalPos);
                 // Whoever sits has no deck under their feet, but the seat is on one.
                 if (e.MountedOn != null) foreach (var b in reg.Bodies.Values)
                     if (b.BlockCount > 0 && b.WorldToLocal(e.Pos.XYZ) is var l && l.X > b.LocalMin.X - .5 && l.X < b.LocalMax.X + .5 && l.Z > b.LocalMin.Z - .5 && l.Z < b.LocalMax.Z + .5 && l.Y > b.LocalMin.Y - .2 && l.Y < b.LocalMax.Y + 2.5) return (b.Id, l);

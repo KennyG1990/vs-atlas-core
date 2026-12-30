@@ -863,6 +863,7 @@ namespace AtlasCore.Client
             Tube(t, bit, skin, w, 5, new V3());
         }
 
+        readonly List<(int I, double F)> rungs = new();
         void Ladder(Rope r, Track t, TextureAtlasPosition skin, double w, int sides)
         {
             var across = Across(r); var left = new V3[way.Count]; var right = new V3[way.Count];
@@ -875,9 +876,9 @@ namespace AtlasCore.Client
             Upload(ref t.Mesh, ref t.Room, ref t.RoomI); mesh.Clear();
             var wood = Skin(Wood); double each = .32, len = r.Length;
             if (t.Fine == 1) each = .64;
-            for (double s = each * .7; s < len; s += each)
+            RopeWay.Even(way, len, each * .7, each, rungs);
+            foreach (var (i, f) in rungs)
             {
-                double q = s / len * (way.Count - 1); int i = System.Math.Min(way.Count - 2, (int)q); double f = q - i;
                 var c = way[i].At + (way[i + 1].At - way[i].At) * f; var l = left[i] + (left[i + 1] - left[i]) * f; double at = way[i].W + (way[i + 1].W - way[i].W) * f;
                 bit.Clear(); bit.Add((c + l * 1.18, at)); bit.Add((c - l * 1.18, at));
                 Tube(t, bit, wood, .024, t.Fine == 1 ? 3 : 4, new V3());
