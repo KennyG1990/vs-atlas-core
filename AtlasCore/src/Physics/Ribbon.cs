@@ -123,7 +123,7 @@ namespace AtlasCore.Physics
             LoadL = new double[n]; LoadR = new double[n]; openL = new double[n]; openR = new double[n];
             lamL = new double[n]; lamR = new double[n]; lamCross = new double[pts]; lamDiag1 = new double[n]; lamDiag2 = new double[n]; across = new double[pts]; braceL = new double[n]; braceR = new double[n]; spotL = new V3[pts]; spotR = new V3[pts]; bracedSeg = -1;
             lamHangL = new double[pts]; lamHangR = new double[pts];
-            hangL = new double[pts]; hangR = new double[pts];
+            hangL = new double[pts]; hangR = new double[pts]; lateL = new double[pts]; lateR = new double[pts];
             Array.Fill(Planks, true);
             Array.Fill(IntactL, true);
             Array.Fill(IntactR, true);
@@ -315,9 +315,9 @@ namespace AtlasCore.Physics
             Length = newLength;
             Allocate(targetN);
             Carry(oldL, oldVL, wholeL, L, VL, IntactL); Carry(oldR, oldVR, wholeR, R, VR, IntactR);
+            if (savedTowers != null) SetupTowers(savedTowers, sags, overs);
             // What was still being drawn together goes on at that pace.
             if (open) Reopen();
-            if (savedTowers != null) SetupTowers(savedTowers, sags, overs);
             SetPlanks(oldPlanks);
             UpdateBounds();
             Wake();
@@ -471,7 +471,7 @@ namespace AtlasCore.Physics
             var (p, v, whole, gaps) = rightSide ? (R, VR, IntactR, openR) : (L, VL, IntactL, openL);
             if (rightSide) (PinAR, PinBR, p[0], p[N], v[0], v[N]) = (true, true, AtAR, AtBR, VelAR, VelBR); else (PinAL, PinBL, p[0], p[N], v[0], v[N]) = (true, true, AtAL, AtBL, VelAL, VelBL);
             for (int i = 0; i < N; i++) { whole[i] = true; gaps[i] = System.Math.Max(0, (p[i + 1] - p[i]).Length - SegLen); open |= gaps[i] > 0; }
-            State = 0; Torn = 0.35; Over = 0; UpdateBounds(); Wake(); return true;
+            State = 0; Hoist(0); Torn = 0.35; Over = 0; UpdateBounds(); Wake(); return true;
         }
 
         /// <summary>The same for a bridge that was saved while its ends were still being drawn together.</summary>
@@ -482,10 +482,28 @@ namespace AtlasCore.Physics
                 double far = SegLen * (1 + Stretch); if (IntactL[i] && (L[i + 1] - L[i]).Length > far) openL[i] = (L[i + 1] - L[i]).Length - SegLen; if (!SingleCable && IntactR[i] && (R[i + 1] - R[i]).Length > far) openR[i] = (R[i + 1] - R[i]).Length - SegLen;
                 open |= openL[i] > 0 || openR[i] > 0;
             }
+            Hoist(.25);
         }
         double[] openL, openR; bool open;
+
+        /// <summary>
+        /// Under a main cable the deck of a torn bridge hangs from nothing but its own ropes, blocks too low. The hangers take it up again at the pace at which the cable is hauled in. All at once they would throw it into the air.
+        /// </summary>
+        void Hoist(double spare)
+        {
+            if (!HasTowers || State != 0) return;
+            for (int i = 0; i <= N; i++)
+            {
+                double l = (OverheadL[i] - L[i]).Length - HangerRestL[i], r = (OverheadR[i] - R[i]).Length - HangerRestR[i];
+                lateL[i] = l > spare ? l : 0; lateR[i] = r > spare ? r : 0; open |= lateL[i] > 0 || lateR[i] > 0;
+            }
+        }
+        /// <summary>By how much each hanger is still too long.</summary>
+        double[] lateL, lateR;
         /// <summary>How fast cut ends are drawn together, in blocks a second.</summary>
         const double Draws = 1.5;
+        /// <summary>For how long that has been going on, in seconds.</summary>
+        double drawn;
 
         static bool HasCut(bool[] intact)
         {
@@ -619,7 +637,7 @@ namespace AtlasCore.Physics
             // While a new cable is hauled in, the deck still hangs askew. Held square at once it would snap up.
             bool allowShear = !SingleCable && State == 0 && !open;
             if (allowShear && Askew()) Brace();
-            bool useTowers = HasTowers && State == 0 && !open;
+            bool useTowers = HasTowers && State == 0;
             if (useTowers)
             {
                 Array.Clear(hangL);
@@ -629,7 +647,14 @@ namespace AtlasCore.Physics
             for (int part = 0; part < Parts; part++)
             {
                 double tNext = h * (part + 1);
-                if (open) { open = false; for (int i = 0; i < N; i++) { openL[i] = System.Math.Max(0, openL[i] - Draws * h); openR[i] = System.Math.Max(0, openR[i] - Draws * h); open |= openL[i] > 0 || openR[i] > 0; } }
+                if (open)
+                {
+                    // It starts gently. From nothing to a walking pace in one step is a jerk that can break a long rope.
+                    drawn += h; double by = Draws * System.Math.Min(1, drawn * 2) * h; open = false;
+                    for (int i = 0; i < N; i++) { openL[i] = System.Math.Max(0, openL[i] - by); openR[i] = System.Math.Max(0, openR[i] - by); open |= openL[i] > 0 || openR[i] > 0; }
+                    for (int i = 0; i <= N; i++) { lateL[i] = System.Math.Max(0, lateL[i] - by); lateR[i] = System.Math.Max(0, lateR[i] - by); open |= lateL[i] > 0 || lateR[i] > 0; }
+                }
+                else drawn = 0;
                 Array.Clear(lamL);
                 if (!SingleCable) { Array.Clear(lamR); Array.Clear(lamCross); }
                 if (allowShear) { Array.Clear(lamDiag1); Array.Clear(lamDiag2); }
@@ -687,9 +712,9 @@ namespace AtlasCore.Physics
                     {
                         for (int i = 1; i < N; i++)
                         {
-                            SolveFixedTension(ref L[i], OverheadL[i], wEffL[i], HangerRestL[i], hangerSoft, hh, ref lamHangL[i]);
+                            SolveFixedTension(ref L[i], OverheadL[i], wEffL[i], HangerRestL[i] + lateL[i], hangerSoft, hh, ref lamHangL[i]);
                             if (!SingleCable)
-                                SolveFixedTension(ref R[i], OverheadR[i], wEffR[i], HangerRestR[i], hangerSoft, hh, ref lamHangR[i]);
+                                SolveFixedTension(ref R[i], OverheadR[i], wEffR[i], HangerRestR[i] + lateR[i], hangerSoft, hh, ref lamHangR[i]);
                         }
                     }
 
