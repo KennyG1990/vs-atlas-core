@@ -385,6 +385,13 @@ namespace AtlasCore.Physics
         public Vec3d AccumulatedForce { get; } = new();
         public Vec3d AccumulatedTorque { get; } = new();
         public IReadOnlyDictionary<string, string> Tags => tags;
+        readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> serverTags = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlyDictionary<string, string> ServerTags => serverTags;
+        public void SetServerTag(string key, string value)
+        {
+            if (string.IsNullOrWhiteSpace(key) || world?.Side == EnumAppSide.Client) return;
+            if (value == null) serverTags.TryRemove(key, out _); else serverTags[key] = value;
+        }
         /// <summary>The leaves of trees do not hold it up: it goes through them.</summary>
         internal bool Brushes { get; private set; }
         /// <summary>Rubble / collapsing building piece: skips boat-basin hull flood-fills and settles quickly at rest.</summary>

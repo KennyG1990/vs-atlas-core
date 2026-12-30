@@ -178,6 +178,20 @@ namespace AtlasCore.Runtime
             HandleStateChange(span, wasState, rightSide, fromOverload: false);
         }
 
+        /// <summary>A new cable on the torn side of a bridge, as long as the other one.</summary>
+        public bool MendCable(Guid id, bool rightSide, RopeEnd a, RopeEnd b)
+        {
+            if (!reg.Spans.TryGetValue(id, out var span) || span.Sim.SingleCable || span.Sim.State != (rightSide ? 2 : 1)) return false;
+            if (a is not { Tie: RopeTie.World or RopeTie.Body } || b is not { Tie: RopeTie.World or RopeTie.Body } || ropes.Knot(a) is not { Sound: true } pA || ropes.Knot(b) is not { Sound: true } pB || !ropes.There(a) || !ropes.There(b)) return false;
+            if ((pB - pA).Length > span.Length) return false;
+            int side = rightSide ? 1 : 0; (span.Ends[side], span.Ends[side + 2]) = (a, b);
+            if (rightSide) (span.Sim.AtAR, span.Sim.AtBR, span.Sim.VelAR, span.Sim.VelBR) = (pA, pB, default, default); else (span.Sim.AtAL, span.Sim.AtBL, span.Sim.VelAL, span.Sim.VelBL) = (pA, pB, default, default);
+            if (!span.Sim.Mend(rightSide)) return false;
+            var old = rightSide ? span.RightRopeId : span.LeftRopeId; if (old != Guid.Empty) { UnlinkRope(old); ropes.Remove(old); }
+            if (rightSide) span.RightRopeId = Guid.Empty; else span.LeftRopeId = Guid.Empty;
+            AttachBackingRopes(span); SyncBackingRopes(span); span.Changed = true; return true;
+        }
+
         /// <summary>Called by RopeYard when a player cuts a span's backing IRope with a RopeWerks knife or chisel+hammer.</summary>
         internal bool OnBackingRopeCut(Guid spanId, Guid ropeId, double along)
         {
@@ -283,8 +297,7 @@ namespace AtlasCore.Runtime
                     reg.SpanCarriers.TryRemove(kv.Key, out _);
                     continue;
                 }
-                double kg = e is EntityHumanoid ? 80.0 : System.Math.Max(5.0, e.Properties?.Weight ?? 25.0);
-                sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, kg);
+                sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, WithRiders(e));
             }
 
             foreach (var span in reg.Spans.Values)
@@ -327,6 +340,14 @@ namespace AtlasCore.Runtime
 
                 if (snapped) HandleStateChange(span, wasState, span.Sim.WorstRight, fromOverload: true);
             }
+        }
+
+        /// <summary>What somebody presses on the deck with, and everybody who sits on them.</summary>
+        internal static double WithRiders(Entity e)
+        {
+            double kg = Own(e); if (e.GetInterface<IMountable>()?.Seats is { } seats) foreach (var s in seats) if (s?.Passenger is { } p && p != e) kg += Own(p);
+            return kg;
+            static double Own(Entity e) => e is EntityHumanoid ? 80.0 : System.Math.Max(5.0, e.Properties?.Weight ?? 25.0);
         }
 
         void CheckAnchors(Span span)

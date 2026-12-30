@@ -450,13 +450,25 @@ namespace AtlasCore.Physics
                 open |= openL[i] > 0 || openR[i] > 0;
             }
         }
+        /// <summary>
+        /// A whole cable in the place of the torn one, between the two knots of that side. It comes up as loose as the torn one hung, and is hauled in at a walking pace until the deck is level: nobody on it is thrown off.
+        /// Only for a bridge with one side torn or off its post.
+        /// </summary>
+        public bool Mend(bool rightSide)
+        {
+            if (SingleCable || State != (rightSide ? 2 : 1)) return false;
+            var (p, v, whole, gaps) = rightSide ? (R, VR, IntactR, openR) : (L, VL, IntactL, openL);
+            if (rightSide) (PinAR, PinBR, p[0], p[N], v[0], v[N]) = (true, true, AtAR, AtBR, VelAR, VelBR); else (PinAL, PinBL, p[0], p[N], v[0], v[N]) = (true, true, AtAL, AtBL, VelAL, VelBL);
+            for (int i = 0; i < N; i++) { whole[i] = true; gaps[i] = System.Math.Max(0, (p[i + 1] - p[i]).Length - SegLen); open |= gaps[i] > 0; }
+            State = 0; Torn = 0.35; Over = 0; UpdateBounds(); Wake(); return true;
+        }
+
         /// <summary>The same for a bridge that was saved while its ends were still being drawn together.</summary>
         public void Reopen()
         {
-            if (State is not (3 or 4)) return;
             for (int i = 0; i < N; i++)
             {
-                double far = SegLen * (1 + Stretch); if ((L[i + 1] - L[i]).Length > far) openL[i] = (L[i + 1] - L[i]).Length - SegLen; if (!SingleCable && (R[i + 1] - R[i]).Length > far) openR[i] = (R[i + 1] - R[i]).Length - SegLen;
+                double far = SegLen * (1 + Stretch); if (IntactL[i] && (L[i + 1] - L[i]).Length > far) openL[i] = (L[i + 1] - L[i]).Length - SegLen; if (!SingleCable && IntactR[i] && (R[i + 1] - R[i]).Length > far) openR[i] = (R[i + 1] - R[i]).Length - SegLen;
                 open |= openL[i] > 0 || openR[i] > 0;
             }
         }
@@ -541,7 +553,7 @@ namespace AtlasCore.Physics
             if (Asleep && loads.Count == 0) return false;
             if (HasTowers && State == 0 && Moved()) Hang();
             // From the first cut on: what hangs loose lies on the bank or against the rock. If it sank into it, it would hold the whole deck there after the second cut.
-            if (solids != null && State != 0) RefreshWalls(solids, dt);
+            if (solids != null && (State != 0 || open)) RefreshWalls(solids, dt);
 
             double h = dt / Parts, hh = h * h;
             double seg = SegLen;
@@ -593,9 +605,10 @@ namespace AtlasCore.Physics
                 wEffL[i] = (i == 0 && PinAL) || (i == N && PinBL) ? 0 : giveL[i];
                 if (!SingleCable) wEffR[i] = (i == 0 && PinAR) || (i == N && PinBR) ? 0 : giveR[i];
             }
-            bool allowShear = !SingleCable && State == 0;
+            // While a new cable is hauled in, the deck still hangs askew. Held square at once it would snap up.
+            bool allowShear = !SingleCable && State == 0 && !open;
             if (allowShear && Askew()) Brace();
-            bool useTowers = HasTowers && State == 0;
+            bool useTowers = HasTowers && State == 0 && !open;
             if (useTowers)
             {
                 Array.Clear(hangL);
@@ -691,7 +704,7 @@ namespace AtlasCore.Physics
                 }
 
                 // 3. Cliff / ground solid contact when dangling
-                if (nx > 0 && State != 0)
+                if (nx > 0 && (State != 0 || open))
                 {
                     for (int i = 0; i <= N; i++)
                     {
