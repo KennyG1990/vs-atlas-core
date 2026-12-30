@@ -49,6 +49,38 @@ static class LoadBench
     static double Pushed(SubGridBody b) { b.LinearVelocity = new Vec3d(); b.AngularVelocity = new Vec3d(); for (int k = 0; k < 40; k++) b.KickAt(b.Position, new Vec3d(5000 * .025, 0, 0)); return b.LinearVelocity.X; }
     static readonly (int X, int Z)[] tanks = { (1, 1), (2, 1), (3, 1), (1, 7), (2, 7), (3, 7), (2, 3), (2, 5) };
 
+    /// <summary>What stands in a hold lies in the dry: it weighs and lifts nothing. And a hold that is closed under water has the water in it that stood there.</summary>
+    static void Holds(IWorldAccessor world)
+    {
+        HungBench.Make(6, "cask", 0, EnumBlockMaterial.Wood, false).CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, .5f, 1) };
+        double Pushes(SubGridBody b) => b.Map.Wets.Sum(w => w.Fill); double Holds(SubGridBody b) => b.Map.Basins.Sum(c => c.Volume);
+        SubGridBody Made(bool deck, bool bare = false, params (int X, int Y, int Z)[] casks)
+        {
+            var all = new List<(int, int, int, string, byte[])>(); for (int x = 0; x < 5; x++) for (int y = 0; y < (deck ? 4 : 3); y++) for (int z = 0; z < 9; z++) if ((y is 0 or 3 || x is 0 or 4 || z is 0 or 8) && !(bare && x == 2 && y == 0 && z is 4 or 5)) all.Add((x, y, z, "game:planks", null)); foreach (var c in casks) all.Add((c.X, c.Y, c.Z, "game:cask", null));
+            var b = new SubGridBody(Guid.NewGuid(), "hull", new Vec3d(), world); b.SetBlocks(all); _ = b.Map; b.SetPose(new Vec3d(100, 60, 100), new AtlasQuatD(0, 0, 0, 1)); b.TakeAir(); return b;
+        }
+        foreach (bool deck in new[] { true, false })
+        {
+            var empty = Made(deck); var laden = Made(deck, false, (1, 1, 1), (2, 1, 4), (3, 2, 6), (2, 1, 5)); double more = Pushes(laden) - Pushes(empty), room = Holds(empty) - Holds(laden);
+            Check($"casks in {(deck ? "a decked hull" : "an open boat")} lift nothing", empty.Map.Basins.Count == 1 && laden.Map.Basins.Count == 1 && Math.Abs(more) < 1e-9, $"four of them push {more:0.00} cubic metres more water aside");
+            Check("and flooded they lift what they are large, no more and no less", Math.Abs(room - 2) < 1e-9 && Math.Abs(Pushes(laden) - Holds(laden) - (Pushes(empty) - Holds(empty)) - 2) < 1e-9, $"room for {room:0.00} cubic metres less water");
+            var basin = laden.Map.Basins[0]; basin.Water = Holds(laden) * .999; double top = basin.Level; basin.Water = 5; double low = basin.Level; basin.Water = 0; Check("the water stands as high as it should between them", Math.Abs(top - 3) < .01 && Math.Abs(low - (1 + 5 / (21 - 1.5))) < 1e-6, $"full {top:0.00}, five cubic metres {low:0.000}");
+        }
+        var bare = Made(true); var above = Made(true, false, (2, 4, 4)); Check("on deck a cask counts for itself", Math.Abs(Pushes(above) - Pushes(bare) - .5) < 1e-9, $"{Pushes(above) - Pushes(bare):0.00}");
+        // The last hole. How high the water stands is told by the step on the server, here by hand.
+        void Sea(SubGridBody b, double y) => typeof(SubGridBody).GetProperty("WaterSurfaceY").SetValue(b, y); double Floor(SubGridBody b) => b.LocalToWorld(new Vec3d(2.5, 1, 4.5)).Y;
+        SubGridBody Holed(double surface) { var b = Made(true, bare: true); if (surface > -99) Sea(b, Floor(b) + surface); return b; }
+        double Closed(SubGridBody b) { foreach (var h in new[] { (2, 0, 4), (2, 0, 5) }) b.SetBlock(h.Item1, h.Item2, h.Item3, "game:planks"); return b.Map.Basins.Sum(c => c.Water); }
+        var sunk = Holed(20); var mid = Holed(.75); double was0 = Floor(mid); int open = sunk.Map.Basins.Count; double all0 = Closed(sunk), full = Holds(sunk), dock = Closed(Holed(-100)), half = Closed(mid), high = Closed(Holed(-2));
+        Check("a hold that is closed under water is full", open == 0 && full > 41 && Math.Abs(all0 - full) < .01, $"{open} rooms while it was open, then {all0:0.0} of {full:0} cubic metres"); Check("in a dry dock it is dry, and half out of the water filled as high as the water stands", dock == 0 && high == 0 && Math.Abs(half - (.75 + was0 - Floor(mid)) * 21) < .01, $"dock {dock:0.0}, above the water {high:0.0}, three quarters of a block deep {half:0.0}");
+        // One plank changed at sea: what was dry before takes in what runs through the hole in that time, and not the whole sea at once.
+        var ship = Made(true); Sea(ship, Floor(ship) + 1.5); double was = ship.Map.Basins[0].Water; ship.SetBlock(2, 0, 4, (string)null); _ = ship.Map; ship.SetBlock(2, 0, 4, "game:planks"); double quick = ship.Map.Basins.Sum(c => c.Water); ship.SetBlock(2, 3, 4, (string)null); _ = ship.Map; ship.SetBlock(2, 3, 4, "game:planks"); double after = ship.Map.Basins.Sum(c => c.Water);
+        var slow = Made(true); Sea(slow, Floor(slow) + 1.5); _ = slow.Map; slow.SetBlock(2, 0, 4, (string)null); var open1 = slow.Map.Open; if (open1 != null) open1.Since -= 2000; slow.SetBlock(1, 3, 1, (string)null); _ = slow.Map; slow.SetBlock(1, 3, 1, "game:planks"); var open2 = slow.Map.Open; if (open2 != null) open2.Since -= 1000; slow.SetBlock(2, 0, 4, "game:planks"); double some = slow.Map.Basins.Sum(c => c.Water), want = 3 * .6 * Math.Sqrt(2 * Air.Gravity * 1.5);
+        Check("the longer it is open, the more comes in, and other work aboard changes nothing", Math.Abs(some - want) < .3 && slow.Map.Open == null, $"{some:0.0} cubic metres after three seconds, should be {want:0.0}");
+        slow.SetBlock(1, 1, 1, "game:planks"); double before = slow.Map.Basins.Sum(c => c.Water); slow.SetBlock(1, 1, 1, (string)null); Check("a block put into the hold and taken out again brings no water", Math.Abs(slow.Map.Basins.Sum(c => c.Water) - before) < 1e-9, $"{slow.Map.Basins.Sum(c => c.Water) - before:0.00}");
+        Check("a plank changed at sea lets in little", was == 0 && quick < 3 && Math.Abs(after - quick) < 3, $"{quick:0.00} cubic metres, and after a hatch was changed as well {after:0.00}");
+    }
+
     public static int All()
     {
         bad = 0; var world = World(); SubGridBody dry = Hull(world), wet = Hull(world), full = Hull(world), up = Hull(world, true); double kg = dry.Mass;
@@ -83,6 +115,7 @@ static class LoadBench
         Check("it stays when other blocks go, and goes with its own", Math.Abs(with - kg - 1000) < 1e-6 && Math.Abs(after - with + tank) < 1e-6 && Math.Abs(lost - (kg - tank + 300)) < 1e-6, $"{with - kg:0} kg on board, {after - kg + tank:0} with a plank less, {lost - kg + tank:0} with the tank gone");
         full.SetBlock(1, 0, 1, "game:planks"); Carry(full, 2, 0, 1, 0); full.TakeAir(); Check("all gone, it is as before", Off(full, Sum(full)) < 1e-9 && full.BoundingRadius - dry.BoundingRadius is > -1e-9 and < .1, $"off by {Off(full, Sum(full)):0.0e0}, reaches {full.BoundingRadius:0.000}, before {dry.BoundingRadius:0.000}");
 
+        Holds(world);
         // Nothing for a body where nothing changes, next to nothing where a pump runs.
         var big = new List<(int, int, int, string, byte[])>(); for (int x = 0; x < 21; x++) for (int y = 0; y < 8; y++) for (int z = 0; z < 61; z++) if (y == 0 || x is 0 or 20 || z is 0 or 60 || y < 7 && (x % 5 == 0 || z % 10 == 0)) big.Add((x, y, z, "game:planks", null));
         var ship = new SubGridBody(Guid.NewGuid(), "big", new Vec3d(), world); ship.SetBlocks(big); _ = ship.Map; ship.TakeAir(); double Took(Action<int> what, int often) { for (int k = 0; k < often; k++) what(k); var w = Stopwatch.StartNew(); for (int k = 0; k < often; k++) what(k); return w.Elapsed.TotalMicroseconds / often; }

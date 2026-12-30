@@ -124,9 +124,12 @@ namespace AtlasCore.Physics
         /// <summary>Cached extreme open-top rim points for wave overtopping across bow, stern, port, and starboard gunwales.</summary>
         internal V3[] WaveRim;
         double volume = -1;
-        public double Volume { get { if (volume >= 0) return volume; double v = Cells.Count; foreach (var p in Parts) v += p.Share; foreach (double b in Brim.Values) v += b - 1; return volume = v; } }
+        /// <summary>What stands in the dry, by its cell: how much of a block it is. So much less water has room there. Never all of it, so that there is always a place for the water to stand.</summary>
+        internal readonly Dictionary<(int, int, int), double> Stands = new();
+        internal void Stand((int, int, int) cell, double fill) { Stands[cell] = System.Math.Min(.95, fill); volume = -1; }
+        public double Volume { get { if (volume >= 0) return volume; double v = Cells.Count; foreach (var p in Parts) v += p.Share; foreach (double b in Brim.Values) v += b - 1; foreach (var (c, w) in Stands) v -= w * Brim.GetValueOrDefault(c, 1); return volume = v; } }
         /// <summary>Local height of the water that stands inside.</summary>
-        public double Level { get { double left = Water; int y = Floor; for (; left > 1e-9; y++) { double n = 0, low = 0; foreach (var c in Cells) if (c.Y == y) n++; if (n == 0) low = 1; foreach (var p in Parts) if (p.Y == y) { n += p.Share; low = System.Math.Min(low, p.Box.Y1); } if (n <= 0) break; if (left < n) return y + low + (1 - low) * left / n; left -= n; } return y; } }
+        public double Level { get { double left = Water; int y = Floor; for (; left > 1e-9; y++) { double n = 0, low = 0; foreach (var c in Cells) if (c.Y == y) n += Stands.Count > 0 ? 1 - Stands.GetValueOrDefault(c) : 1; if (n == 0) low = 1; foreach (var p in Parts) if (p.Y == y) { n += p.Share; low = System.Math.Min(low, p.Box.Y1); } if (n <= 0) break; if (left < n) return y + low + (1 - low) * left / n; left -= n; } return y; } }
     }
 
     /// <summary>A bag that holds hot air: cloth, plus every cell the cloth keeps hot air from rising out of.</summary>
@@ -622,15 +625,21 @@ namespace AtlasCore.Physics
 
             var wets = new List<Wetted>(cells.Length); bool narrow = x1 - x0 < 6 + 4 || z1 - z0 < 6 + 4;          // a narrow hull is held upright by what is within its blocks: that takes four places in each
             void Lies(int x, int y, int z, double fill, double mid, double half) { if (!narrow) { wets.Add(new(x, y, z, fill, mid, half)); return; } for (int q = 0; q < 4; q++) wets.Add(new(x, y, z, fill / 4, mid, half, (q & 1) == 0 ? .2113 : .7887, q < 2 ? .2113 : .7887)); }
+            // What stands in a dry cell pushes no water aside of its own: the cell does that. It leaves less room for water that comes in.
+            void Block(in Cell c, double fill, double mid, double half)
+            {
+                if (fill <= 0 || map.BasinAt(c.X, c.Y, c.Z) is not { } room) { Lies(c.X, c.Y, c.Z, fill, mid, half); return; }
+                room.Stand((c.X, c.Y, c.Z), fill); double dry = room.Brim.GetValueOrDefault((c.X, c.Y, c.Z), 1); if (dry < 1) Lies(c.X, c.Y, c.Z, fill * (1 - dry), (1 + dry) / 2, (1 - dry) / 2);
+            }
             foreach (var c in cells)
             {
                 if (c.Carved is { } k && fine != null) k.Columns(fine.DryIn(c.X - x0, c.Y - y0, c.Z - z0), narrow, (ex, mid, so, fill, half) => wets.Add(new(c.X, c.Y, c.Z, fill, mid, half, ex, so)));
                 else if (hull != null && c.Hull != HullProfile.None && hull.HasColumn(c.X, c.Z))
                 {
                     hull.CellVolume(c.X, c.Y, c.Z, out double cFill, out double cMid, out double cHalf);
-                    if (cFill > 0.005) Lies(c.X, c.Y, c.Z, c.Wet * cFill, cMid, cHalf);
+                    if (cFill > 0.005) Block(c, c.Wet * cFill, cMid, cHalf);
                 }
-                else Lies(c.X, c.Y, c.Z, c.Wet, .5, .5);
+                else Block(c, c.Wet, .5, .5);
             }
             foreach (var b in map.Basins) foreach (var c in b.Cells) { double dry = b.Brim.GetValueOrDefault(c, 1); Lies(c.X, c.Y, c.Z, dry, dry / 2, dry / 2); }
             wets.Sort((a, b) => Of((a.X, a.Y, a.Z), 2) - Of((b.X, b.Y, b.Z), 2)); map.Wets = wets.ToArray(); var bulks = new List<Bulk>();
@@ -656,11 +665,12 @@ namespace AtlasCore.Physics
         internal int SlimCount;
 
         /// <summary>A bag that was only patched keeps its heat, a hull its water and localized dynamic leaks (never duplicated or dropped across bulkhead splits).</summary>
-        internal void Inherit(HullMap old)
+        /// <param name="deep">How far under the sea the middle of a cell lies now. Null or not a number: there is no sea.</param>
+        internal void Inherit(HullMap old, System.Func<(int X, int Y, int Z), double> deep = null)
         {
             if (old == null) return;
             var full = old.Bags.FindAll(b => b.Volume > 0); foreach (var b in Bags) if (b.Volume > 0 && Nearest(full, o => o.LocalCentre, b.LocalCentre) is { } was) (b.Celsius, b.Outside, b.AboveSea, b.Here) = (was.Celsius, was.Outside, was.AboveSea, was.Here);
-            if (Basins.Count == 0 || old.Basins.Count == 0) return;
+            Opened(old, deep); if (Basins.Count == 0) return; if (old.Basins.Count == 0) { Closed(old, deep); return; }
 
             // 1. Match each old basin to new basins by CellSet overlap so bulkhead splits preserve total floodwater without wiping or duplicating it.
             var bestOldForNew = new (Basin Old, int Overlap)[Basins.Count];
@@ -700,6 +710,7 @@ namespace AtlasCore.Physics
                     }
                 }
             }
+            Closed(old, deep);
             for (int ni = 0; ni < Basins.Count; ni++)
             {
                 var b = Basins[ni];
@@ -759,6 +770,49 @@ namespace AtlasCore.Physics
                     if (target != null && target.DynamicLeaks.Count < Basin.MaxDynamicLeaks)
                         target.DynamicLeaks.Add((at, area));
                 }
+            }
+        }
+
+        /// <summary>Rooms that were dry and stand open since then: their cells, the water that was in them at that time, and when that was. Nothing is reckoned until they are closed again.</summary>
+        internal sealed class Holed { public readonly HashSet<(int X, int Y, int Z)> Cells = new(); public double Water; public long Since; }
+        internal Holed Open;
+
+        static double Under(System.Func<(int X, int Y, int Z), double> deep, (int X, int Y, int Z) c) { if (deep == null) return 0; double d = deep(c); return double.IsNaN(d) ? 0 : System.Math.Clamp(d + .5, 0, 1); }
+
+        /// <summary>How much water stands in open rooms by now: no more than the sea would leave in them, and no more than runs in through a hole of one block in that time.</summary>
+        static double Now(Holed open, System.Func<(int X, int Y, int Z), double> deep)
+        {
+            double most = 0, head = 0; foreach (var c in open.Cells) { most += Under(deep, c); if (deep != null && deep(c) is var d && d + .5 > head) head = d + .5; }
+            return System.Math.Min(most, open.Water + .6 * System.Math.Sqrt(2 * Air.Gravity * head) * System.Math.Max(0, Environment.TickCount64 - open.Since) / 1000);
+        }
+
+        /// <summary>Keeps in mind which cells of a room the sea can now get at.</summary>
+        void Opened(HullMap old, System.Func<(int X, int Y, int Z), double> deep)
+        {
+            Holed open = null; bool more = false; bool Lost((int X, int Y, int Z) c) => !HasHard(c.X, c.Y, c.Z) && !InRoom(c);
+            foreach (var was in old.Basins)
+            {
+                if (was.CellSet == null) continue; int lost = 0; foreach (var c in was.CellSet) if (Lost(c)) { (open ??= new()).Cells.Add(c); lost++; }
+                if (lost > 0) { more = true; if (!Basins.Exists(b => b.CellSet != null && b.CellSet.Overlaps(was.CellSet))) open.Water += was.Water; }          // otherwise the room that is left keeps it
+            }
+            if (old.Open is { } had) { int kept = 0; foreach (var c in had.Cells) if (Lost(c)) { (open ??= new()).Cells.Add(c); kept++; } if (kept > 0) { if (!more) (open.Water, open.Since) = (had.Water, had.Since); else open.Water += Now(had, deep); } }
+            if (more) open.Since = Environment.TickCount64; Open = open;
+        }
+        bool InRoom((int X, int Y, int Z) c) => dry.ContainsKey(c) || Basins.Exists(b => b.Contains(c.X, c.Y, c.Z));
+
+        /// <summary>A room takes along the water that stood in its cells while they were open. What was solid before, or dry, is dry.</summary>
+        void Closed(HullMap old, System.Func<(int X, int Y, int Z), double> deep)
+        {
+            double inside = -1; foreach (var b in Basins)
+            {
+                double sea = 0, held = 0; int of = 0;
+                void Take((int X, int Y, int Z) c, double room)
+                {
+                    if (old.InRoom(c)) return; bool open = old.Open != null && old.Open.Cells.Contains(c); if (!open && old.HasHard(c.X, c.Y, c.Z) && !HasHard(c.X, c.Y, c.Z)) return;
+                    double water = System.Math.Min(room, Under(deep, c) * room); if (open) { held += water; of++; } else sea += water;
+                }
+                foreach (var c in b.Cells) Take(c, b.Brim.GetValueOrDefault(c, 1) * (1 - b.Stands.GetValueOrDefault(c))); foreach (var p in b.Parts) Take((p.X, p.Y, p.Z), p.Share);
+                if (of > 0) { if (inside < 0) inside = Now(old.Open, deep); sea += System.Math.Min(held, inside * of / old.Open.Cells.Count); } if (sea > 0) b.Water = System.Math.Min(b.Volume, b.Water + sea);
             }
         }
 

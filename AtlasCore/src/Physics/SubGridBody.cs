@@ -229,10 +229,10 @@ namespace AtlasCore.Physics
                         if (!making.IsCompleted) return map;
                         var made = making.IsCompletedSuccessfully ? making.Result : HullMap.Build(ShapeLocked(), simple);
                         if (!making.IsCompletedSuccessfully) makingVersion = MeshVersion;
-                        making = null; made.Inherit(map); (map, mapVersion) = (made, makingVersion);
+                        making = null; made.Inherit(map, Deep); (map, mapVersion) = (made, makingVersion);
                         return map;
                     }
-                    var next = HullMap.Build(ShapeLocked(), simple); next.Inherit(map); ApplySavedLocked(next); map = next;
+                    var next = HullMap.Build(ShapeLocked(), simple); next.Inherit(map, Deep); ApplySavedLocked(next); map = next;
                     mapVersion = MeshVersion;
                     return map;
                 }
@@ -253,7 +253,7 @@ namespace AtlasCore.Physics
                     if (making.IsCompletedSuccessfully)
                     {
                         var made = making.Result;
-                        if (map != null) made.Inherit(map);
+                        if (map != null) made.Inherit(map, Deep);
                         ApplySavedLocked(made);
                         (map, mapVersion) = (made, makingVersion);
                     }
@@ -270,7 +270,7 @@ namespace AtlasCore.Physics
                     return false;
                 }
                 var next = HullMap.Build(ShapeLocked(), simple);
-                if (map != null) next.Inherit(map);
+                if (map != null) next.Inherit(map, Deep);
                 ApplySavedLocked(next);
                 map = next;
                 mapVersion = MeshVersion;
@@ -278,6 +278,8 @@ namespace AtlasCore.Physics
                 return true;
             }
         }
+        /// <summary>How far under the sea the middle of a cell lies, as the last step found the sea. Not a number: there is none.</summary>
+        double Deep((int X, int Y, int Z) c) => WaterSurfaceY - LocalToWorld(new Vec3d(c.X + .5, c.Y + .5, c.Z + .5)).Y;
         void ApplySavedLocked(HullMap m)
         {
             if (savedCelsius != null) { for (int i = 0; i < System.Math.Min(savedCelsius.Length, m.Bags.Count); i++) if (m.Bags[i].Volume > 0) m.Bags[i].Celsius = savedCelsius[i]; savedCelsius = null; }
