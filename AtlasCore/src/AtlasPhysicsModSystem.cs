@@ -975,7 +975,8 @@ namespace AtlasCore
                         int ox = (int)System.Math.Floor(loc.X);
                         int oy = (int)System.Math.Floor(loc.Y);
                         int oz = (int)System.Math.Floor(loc.Z);
-                        if (other.GetBlockCode(ox, oy, oz) != null)
+                        // Under something that hangs there is room for a wheel.
+                        if (other.GetBlockCode(ox, oy, oz) != null && (other.Map.HungAt == null || !other.Map.HungAt.TryGetValue((ox, oy, oz), out var hung) || loc.Y - oy >= hung.Y1))
                         {
                             var topW = other.LocalToWorld(new Vec3d(loc.X, oy + 1.0, loc.Z));
                             double pen = topW.Y - wp.Y;
