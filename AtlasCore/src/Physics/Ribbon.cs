@@ -448,6 +448,16 @@ namespace AtlasCore.Physics
                 open |= openL[i] > 0 || openR[i] > 0;
             }
         }
+        /// <summary>The same for a bridge that was saved while its ends were still being drawn together.</summary>
+        public void Reopen()
+        {
+            if (State is not (3 or 4)) return;
+            for (int i = 0; i < N; i++)
+            {
+                double far = SegLen * (1 + Stretch); if ((L[i + 1] - L[i]).Length > far) openL[i] = (L[i + 1] - L[i]).Length - SegLen; if (!SingleCable && (R[i + 1] - R[i]).Length > far) openR[i] = (R[i + 1] - R[i]).Length - SegLen;
+                open |= openL[i] > 0 || openR[i] > 0;
+            }
+        }
         double[] openL, openR; bool open;
         /// <summary>How fast cut ends are drawn together, in blocks a second.</summary>
         const double Draws = 1.5;
@@ -527,7 +537,8 @@ namespace AtlasCore.Physics
         {
             if (Asleep && loads.Count == 0) return false;
             if (HasTowers && State == 0 && Moved()) Hang();
-            if (solids != null && State is 3 or 4 or 5) RefreshWalls(solids, dt);
+            // From the first cut on: what hangs loose lies on the bank or against the rock. If it sank into it, it would hold the whole deck there after the second cut.
+            if (solids != null && State != 0) RefreshWalls(solids, dt);
 
             double h = dt / Parts, hh = h * h;
             double seg = SegLen;
@@ -677,7 +688,7 @@ namespace AtlasCore.Physics
                 }
 
                 // 3. Cliff / ground solid contact when dangling
-                if (nx > 0 && State is 3 or 4 or 5)
+                if (nx > 0 && State != 0)
                 {
                     for (int i = 0; i <= N; i++)
                     {
@@ -907,6 +918,9 @@ namespace AtlasCore.Physics
             double pad = Width * 0.6 + entityHalfW + 0.5;
             if (wx < Min.X - pad || wx > Max.X + pad || wz < Min.Z - pad || wz > Max.Z + pad || wy < Min.Y - 2.5 || wy > Max.Y + 3.0) return false;
 
+            // Past its ends the deck reaches as far as past its sides: to whoever has a foot on it. Else it would stand in the way of everybody near it who wants to step up onto something lower.
+            if (Beyond(0, 1, wx, wz) > entityHalfW * 0.7 || Beyond(N, N - 1, wx, wz) > entityHalfW * 0.7) return false;
+
             double halfW = SingleCable ? System.Math.Max(0.28, Width * 0.5) : Width * 0.5;
             double bestDist2 = double.MaxValue;
             int bestSeg = -1;
@@ -955,6 +969,15 @@ namespace AtlasCore.Physics
 
             Sample(bestSeg, bestT, bestV, out surfacePos, out normal, out vel);
             return true;
+        }
+
+        /// <summary>How far a place lies beyond an end of the deck, straight out from its last edge. That edge need not be square to the bridge. Less than nothing is on the deck.</summary>
+        double Beyond(int end, int inner, double wx, double wz)
+        {
+            double outX = L[end].X - L[inner].X, outZ = L[end].Z - L[inner].Z, ax = outX, az = outZ;
+            if (!SingleCable) { outX += R[end].X - R[inner].X; outZ += R[end].Z - R[inner].Z; ax = R[end].Z - L[end].Z; az = L[end].X - R[end].X; if (ax * ax + az * az < 1e-6) (ax, az) = (outX, outZ); }
+            double far = System.Math.Sqrt(ax * ax + az * az); if (far < 1e-6) return 0; if (ax * outX + az * outZ < 0) far = -far;
+            return ((wx - L[end].X) * ax + (wz - L[end].Z) * az) / far;
         }
 
         public void Sample(int seg, double t, double v, out V3 pos, out V3 normal, out V3 vel)

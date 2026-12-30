@@ -674,6 +674,11 @@ namespace AtlasCore.Api
         ISpan GetSpan(Guid id);
         /// <summary>Server only. Creates a walkable cable-and-slat span anchored to world blocks or moving SubGridBodies, backed by real IRopes.</summary>
         ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks = null, IReadOnlyList<Vec3d> towers = null);
+        /// <summary>
+        /// The same for a suspension bridge, and it says which block each main cable lies on: left and right at A, left and right at B, in the world or aboard a ship. Two cables may lie on one block, also a little beside it.
+        /// With bare points the block is looked for: in the point, up to a block below it, and at most half a block beside that. A top with nothing under it is a tower that is gone, and its cable comes off.
+        /// </summary>
+        ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks, IReadOnlyList<RopeEnd> towers);
         void RemoveSpan(Guid id);
         void SetSpanLength(Guid id, double length);
         void SetSpanPlanks(Guid id, bool[] planks);

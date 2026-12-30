@@ -167,7 +167,7 @@ namespace AtlasCore.Client
             var nowW = Rope.Of(nowSurf);
             var delta = nowW - sc.LastSurfacePos;
             sc.LastSurfacePos = nowW;
-            if (delta.LengthSq() > 1e-10 && delta.LengthSq() < 4.0) MoveSelf(me.Pos.XYZ + delta);
+            if (delta.LengthSq() > 1e-10 && delta.LengthSq() < 4.0) { var to = me.Pos.XYZ + delta; to.Y += CollisionPatches.KeptUp(me, me.Pos.XYZ, to, () => CollisionPatches.Under(span, me, to)); MoveSelf(to); }
         }
 
         /// <summary>Puts this player exactly there, in all three places at once.</summary>
@@ -247,9 +247,10 @@ namespace AtlasCore.Client
             Vec3d Move(Vec3d p) => body.Position + inv.RotateVector(p - wasAt);
             var from = me.Pos.XYZ; var to = Move(from);
             if (from.SquareDistanceTo(to) > 100 * 100) return;        // a game that froze for seconds finds its ship far ahead: whoever stood on it is still aboard
+            double up = CollisionPatches.KeptUp(me, from, to, () => CollisionPatches.Under(body, me, to)); to.Y += up;
             Find();
-            if (physicsFrom != null && me.GetBehavior<EntityBehaviorPlayerPhysics>() is { } phys && physicsFrom.GetValue(phys) is Vec3d p1) p1.Set(Move(p1));
-            if (cameraFrom?.GetValue(camera) is Vec3d p2) p2.Set(Move(p2));
+            if (physicsFrom != null && me.GetBehavior<EntityBehaviorPlayerPhysics>() is { } phys && physicsFrom.GetValue(phys) is Vec3d p1) p1.Set(Move(p1).AddCopy(0, up, 0));
+            if (cameraFrom?.GetValue(camera) is Vec3d p2) p2.Set(Move(p2).AddCopy(0, up, 0));
             me.Pos.SetPos(to.X, to.Y, to.Z);
             float turn = (float)TurnOf(inv);
             if (System.Math.Abs(turn) < 1e-9) return;

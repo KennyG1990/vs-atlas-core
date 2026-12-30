@@ -33,7 +33,15 @@ namespace AtlasCore.Runtime
 
         // ------------------------------------------------------------ Create / Mutate / Remove
 
-        public Span Add(SpanSpec spec, RopeEnd aL, RopeEnd aR, RopeEnd bL, RopeEnd bR, double length, bool[] planks, IReadOnlyList<Vec3d> towers)
+        public Span Add(SpanSpec spec, RopeEnd aL, RopeEnd aR, RopeEnd bL, RopeEnd bR, double length, bool[] planks, IReadOnlyList<RopeEnd> towers)
+        {
+            if (towers is not { Count: >= 4 }) return Add(spec, aL, aR, bL, bR, length, planks, (IReadOnlyList<Vec3d>)null);
+            var at = new List<Vec3d>(); for (int k = 0; k < 4; k++) { if (towers[k] is not { Tie: RopeTie.World or RopeTie.Body } t || ropes.Knot(t) is not { Sound: true } p) return null; at.Add(Rope.Of(p)); }
+            return Add(spec, aL, aR, bL, bR, length, planks, at, towers);
+        }
+
+        /// <param name="named">For each tower top the block its cable lies on. Where the mod did not say, it is looked for.</param>
+        public Span Add(SpanSpec spec, RopeEnd aL, RopeEnd aR, RopeEnd bL, RopeEnd bR, double length, bool[] planks, IReadOnlyList<Vec3d> towers, IReadOnlyList<RopeEnd> named = null)
         {
             if (spec == null || !(length > 0.5)) return null;
             if (ropes.Knot(aL) is not { } pAL || ropes.Knot(bL) is not { } pBL) return null;
@@ -48,7 +56,7 @@ namespace AtlasCore.Runtime
             V3[] tw = towers is { Count: >= 4 } ? towers.Select(Rope.Of).ToArray() : null;
             var span = new Span(spec, aL, single ? aL : aR, bL, single ? bL : bR, length, planks, tw);
             span.Sim.Lay(pAL, pAR, pBL, pBR, planks, tw);
-            if (span.Sim.HasTowers) for (int k = 0; k < 4; k++) span.Tops[k] = Top(span.Sim.Tops[k]);
+            if (span.Sim.HasTowers) for (int k = 0; k < 4; k++) span.Tops[k] = named?[k] is { Cell: not null } top ? top : Top(span.Sim.Tops[k], out _);
 
             // Spawn unified backing IRopes so RopeWerks cutting, tension readout, and rope rendering stay synced natively
             AttachBackingRopes(span);
@@ -353,7 +361,14 @@ namespace AtlasCore.Runtime
             for (int k = 0; k < 4; k++)
             {
                 if (!span.TowerHolds(k) || span.Sim.SingleCable && k is 1 or 3) continue;
-                if ((span.Tops[k] ??= Top(span.Sim.Tops[k])) is not { } top) continue;
+                bool seen = true; if ((span.Tops[k] ??= Top(span.Sim.Tops[k], out seen)) is not { } top)
+                {
+                    // Nothing is under it: that is no tower. A bridge from before towers counted stays up all the same.
+                    if (!seen || span.Trusted) { span.TooWeak[k] = 0; continue; }
+                    if (++span.TooWeak[k] < 2) continue;
+                    sapi.Logger.Warning("[atlasphysics] Nothing solid is under tower top {0} of the bridge {1} at {2:0.0} {3:0.0} {4:0.0}, so its main cable comes off.", k, span.Spec.Kind, span.Sim.Tops[k].X, span.Sim.Tops[k].Y, span.Sim.Tops[k].Z);
+                    Lose(span, k, null); continue;
+                }
                 if (!ropes.There(top)) { Lose(span, k, null); continue; }
                 // A mast on a ship is held by the ship. What that bears is not asked here.
                 if (top.Tie == RopeTie.Body) { span.Used[k] = 0; continue; }
@@ -364,27 +379,47 @@ namespace AtlasCore.Runtime
                 span.Asked[k] = pull; span.Used[k] = p.Used(PullsOn(p), out int weakest); if (!double.IsFinite(span.Used[k])) span.Used[k] = pull > 1 ? 99 : 0;
                 // Twice in a row, so that one hard step on the deck does not bring a tower down.
                 if (span.Used[k] < 1 || span.Trusted) { span.TooWeak[k] = 0; continue; }
-                if (++span.TooWeak[k] >= 2) Lose(span, k, new BlockPos(cell.X, weakest, cell.Z, 0));
+                if (++span.TooWeak[k] >= 2) Topple(span, k, p, new BlockPos(cell.X, weakest, cell.Z, 0));
             }
         }
 
         readonly BlockPos probe = new(0);
 
-        /// <summary>The block a main cable lies on: the one the point is in, or the one it is right on top of, on land or aboard. Nothing if that land is not loaded, or nothing is there.</summary>
-        RopeEnd Top(V3 at)
+        /// <summary>
+        /// The block a main cable lies on: the one the point is in, or the one it is right on top of, on land or aboard. If there is none, the nearest at most half a block beside that: two cables that share
+        /// one saddle hang over its sides. Nothing if nothing is there, or if that land is not loaded, and then nobody has seen it.
+        /// </summary>
+        RopeEnd Top(V3 at, out bool seen)
         {
-            var ba = sapi.World.BlockAccessor; var point = Rope.Of(at);
-            foreach (double down in new[] { 0, .5, 1 })
+            var ba = sapi.World.BlockAccessor; var point = Rope.Of(at); seen = false;
+            foreach (double wide in new[] { 0, .5 }) foreach (double down in new[] { 0, .5, 1 })
             {
-                var cell = new BlockPos((int)System.Math.Floor(at.X), (int)System.Math.Floor(at.Y - down), (int)System.Math.Floor(at.Z), 0); if (ba.GetChunkAtBlockPos(cell) == null) return null;
-                if (Part(ba, cell) != null) return RopeEnd.ToWorld(point, cell);
+                BlockPos best = null; double least = 9;
+                foreach (var (x, y, z, far) in Around(at.X, at.Y - down, at.Z, wide)) { var cell = new BlockPos(x, y, z, 0); if (ba.GetChunkAtBlockPos(cell) == null) return null; if (far < least && Part(ba, cell) != null) (best, least) = (cell, far); }
+                if (best != null) { seen = true; return RopeEnd.ToWorld(point, best); }
                 foreach (var b in reg.Bodies.Values)
                 {
-                    var l = b.WorldToLocal(new Vec3d(at.X, at.Y - down, at.Z)); int x = (int)System.Math.Floor(l.X), y = (int)System.Math.Floor(l.Y), z = (int)System.Math.Floor(l.Z);
-                    if (b.GetBlockCode(x, y, z) != null) return RopeEnd.ToBody(b.Id, b.WorldToLocal(point), new BlockPos(x, y, z, 0));
+                    if (b.Position.SquareDistanceTo(point) > (b.BoundingRadius + 3) * (b.BoundingRadius + 3)) continue; var l = b.WorldToLocal(new Vec3d(at.X, at.Y - down, at.Z));
+                    foreach (var (x, y, z, far) in Around(l.X, l.Y, l.Z, wide)) if (far < least && b.GetBlockCode(x, y, z) != null) (best, least) = (new BlockPos(x, y, z, 0), far);
+                    if (best != null) { seen = true; return RopeEnd.ToBody(b.Id, b.WorldToLocal(point), best); }
                 }
             }
-            return null;
+            seen = true; return null;
+
+            static IEnumerable<(int X, int Y, int Z, double Far)> Around(double x, double y, double z, double wide)
+            {
+                for (int cx = (int)System.Math.Floor(x - wide); cx <= (int)System.Math.Floor(x + wide); cx++) for (int cz = (int)System.Math.Floor(z - wide); cz <= (int)System.Math.Floor(z + wide); cz++)
+                {
+                    double dx = System.Math.Max(0, System.Math.Max(cx - x, x - cx - 1)), dz = System.Math.Max(0, System.Math.Max(cz - z, z - cz - 1)); yield return (cx, (int)System.Math.Floor(y), cz, dx * dx + dz * dz);
+                }
+            }
+        }
+
+        /// <summary>A tower has given way. Every cable that lies on it above that joint comes off, also those of the next bridge.</summary>
+        void Topple(Span span, int k, Pillar p, BlockPos weakest)
+        {
+            Lose(span, k, weakest);
+            foreach (var s in reg.Spans.Values) if (s.Sim.HasTowers) for (int i = 0; i < 4; i++) if (s.TowerHolds(i) && s.Tops[i] is { Tie: RopeTie.World, Cell: { } c } && c.Y >= weakest.Y && p.Has(c.X, c.Y, c.Z)) Lose(s, i, weakest);
         }
 
         /// <summary>The towers that stand on a ship go where it goes, and pull at it.</summary>

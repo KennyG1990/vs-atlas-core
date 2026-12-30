@@ -329,16 +329,43 @@ namespace AtlasCore.Runtime
         /// <summary>Whoever falls along a wall touches it, and that is no land under their feet.</summary>
         const double Beside = .001;
         /// <summary>Land at the height of the feet, or a finger's breadth above them. Whoever walks from a deck onto it has to stand on it exactly, or the game lets them sink through.</summary>
-        static double Shore(IBlockAccessor ba, double x, double y, double z, double hw, double hd)
+        static double Shore(IBlockAccessor ba, double x, double y, double z, double hw, double hd) => Highest(ba, x, y, y + .06, z, hw, hd);
+
+        /// <summary>The highest land under this footprint whose top lies between two heights.</summary>
+        static double Highest(IBlockAccessor ba, double x, double low, double high, double z, double hw, double hd)
         {
-            double top = double.MinValue; var p = new BlockPos(0); int cy = (int)System.Math.Floor(y + .06 - 1e-9);
-            for (int cx = (int)System.Math.Floor(x - hw); cx <= (int)System.Math.Floor(x + hw); cx++) for (int cz = (int)System.Math.Floor(z - hd); cz <= (int)System.Math.Floor(z + hd); cz++) for (int up = 0; up <= 1; up++)
+            double top = double.MinValue; var p = new BlockPos(0); int cy = (int)System.Math.Floor(high - 1e-9), deep = 1 + (int)System.Math.Ceiling(System.Math.Max(0, high - low - .0601));
+            for (int cx = (int)System.Math.Floor(x - hw); cx <= (int)System.Math.Floor(x + hw); cx++) for (int cz = (int)System.Math.Floor(z - hd); cz <= (int)System.Math.Floor(z + hd); cz++) for (int up = 0; up <= deep; up++)
             {
                 p.Set(cx, cy - up, cz); if (ba.GetBlock(p, BlockLayersAccess.MostSolid) is not { Id: > 0 } b || b.IsLiquid() || b.GetCollisionBoxes(ba, p) is not { } boxes) continue;
-                foreach (var c in boxes) if (c != null && cx + c.X2 > x - hw + Beside && cx + c.X1 < x + hw - Beside && cz + c.Z2 > z - hd + Beside && cz + c.Z1 < z + hd - Beside && p.Y + c.Y2 is var t && t > y - .001 && t < y + .06 && t > top) top = t;
+                foreach (var c in boxes) if (c != null && cx + c.X2 > x - hw + Beside && cx + c.X1 < x + hw - Beside && cz + c.Z2 > z - hd + Beside && cz + c.Z1 < z + hd - Beside && p.Y + c.Y2 is var t && t > low - .001 && t < high && t > top) top = t;
             }
             return top;
         }
+
+        /// <summary>
+        /// A deck takes whoever is on it along, also down, and in a frame or a tick that hangs that can be a good part of a block. It never takes them into the land: how much higher than the deck would have
+        /// them they stay. Once below its top the game no longer finds it, and they would fall through.
+        /// </summary>
+        /// <param name="aboard">Whether the deck is still under them there. Then a bump beside the deck does not take them off it: only land they stood on already, or land under their middle.</param>
+        internal static double KeptUp(Entity e, Vec3d from, Vec3d to, System.Func<bool> aboard)
+        {
+            double down = from.Y - to.Y; if (down < 1e-4 || down > 8 || e?.World?.BlockAccessor is not { } ba || e.CollisionBox is not { } box) return 0;
+            double x = to.X + (box.X1 + box.X2) * .5, z = to.Z + (box.Z1 + box.Z2) * .5, top = Highest(ba, x, to.Y, from.Y + .06, z, (box.X2 - box.X1) * .5, (box.Z2 - box.Z1) * .5);
+            if (top <= to.Y) return 0;
+            if (top < from.Y - .06 && aboard()) top = Highest(ba, x, to.Y, from.Y + .06, z, .05, .05);
+            return System.Math.Max(0, top - to.Y);
+        }
+
+        /// <summary>Is there something of this body right under the feet of whoever stands there?</summary>
+        internal static bool Under(SubGridBody body, Entity e, Vec3d at)
+        {
+            if (e.CollisionBox is not { } box) return false; var l = body.WorldToLocal(at); double hw = (box.X2 - box.X1) * .45, hd = (box.Z2 - box.Z1) * .45; bool on = false;
+            EachBox(body, l.X - hw, l.Y - .15, l.Z - hd, l.X + hw, l.Y + .15, l.Z + hd, b => on |= System.Math.Abs(b.Y2 - l.Y) < .15); return on;
+        }
+
+        internal static bool Under(Span span, Entity e, Vec3d at) =>
+            e.CollisionBox is { } box && span.Sim.QueryFoot(at.X, at.Y, at.Z, System.Math.Max(box.X2 - box.X1, box.Z2 - box.Z1) * .5, out _, out _, out _, out var deck, out _, out _, out _) && System.Math.Abs(deck.Y - at.Y) < .15;
 
         static double Stride(Entity e) => e.GetBehavior<Vintagestory.GameContent.EntityBehaviorControlledPhysics>()?.StepHeight ?? .6;
 
@@ -530,6 +557,8 @@ namespace AtlasCore.Runtime
                 var delta = body.LocalToWorld(state.LastLocalPos) - body.PrevLocalToWorld(state.LastLocalPos);
                 if (delta.LengthSq() > 1e-12 && delta.LengthSq() < 25.0)
                 {
+                    // A deck that comes down by less than this in a tick leaves them where the game still finds the land by itself.
+                    if (delta.Y < -.02) { var to = ent.Pos.XYZ + delta; delta.Y += KeptUp(ent, ent.Pos.XYZ, to, () => Under(body, ent, to)); }
                     ent.Pos.X += delta.X;
                     ent.Pos.Y += delta.Y;
                     ent.Pos.Z += delta.Z;
@@ -556,6 +585,7 @@ namespace AtlasCore.Runtime
                     var delta = nowW - st.LastSurfacePos;
                     if (delta.LengthSq() > 1e-10 && delta.LengthSq() < 9.0)
                     {
+                        if (delta.Y < -.02) { var to = ent.Pos.XYZ + delta; delta.Y += KeptUp(ent, ent.Pos.XYZ, to, () => Under(span, ent, to)); }
                         ent.Pos.X += delta.X;
                         ent.Pos.Y += delta.Y;
                         ent.Pos.Z += delta.Z;
