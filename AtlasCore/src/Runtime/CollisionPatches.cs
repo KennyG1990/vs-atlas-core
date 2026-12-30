@@ -284,11 +284,10 @@ namespace AtlasCore.Runtime
                 if (bestSpan.Spec.HasHandrails && bestSpan.Sim.State == 0 && !bestSpan.Sim.SingleCable && System.Math.Abs(bestV) > 0.88 && entityPos.Y < bestY + 0.55)
                 {
                     double clampedV = System.Math.Sign(bestV) * 0.88;
-                    if (bestSpan.Sim.SampleSurface(bestU, clampedV, out var insidePos, out _, out _))
+                    if (bestSpan.Sim.SampleSurface(bestU, clampedV, out _, out _, out _))
                     {
-                        newPosition.X = newPosition.X + (insidePos.X - newPosition.X) * 0.45;
-                        newPosition.Z = newPosition.Z + (insidePos.Z - newPosition.Z) * 0.45;
-                        bestV = clampedV;
+                        var (dx, dz) = bestSpan.Sim.RailPull(bestU, clampedV, newPosition.X, newPosition.Z);
+                        newPosition.X += dx; newPosition.Z += dz; bestV = clampedV;
                     }
                 }
 

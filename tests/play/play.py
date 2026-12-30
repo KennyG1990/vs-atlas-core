@@ -58,6 +58,17 @@ def settle():
     except OSError as e: say("slow:", str(e)[:120]); ask("dialogs/close", {}); h.wait(lambda: h.api("status")["paused"] is False, 180)
     for c in ("/time set 11:00", "/time speed 0", "/weather setprecip -1", "/weather acp 0", "/weather setw lightbreeze", "/gamemode survival"): ask("command", {"text": c})
     ask("viewport", {"mode": "free", "cameraMode": "firstperson"}); time.sleep(2)
+def again():
+    """Leaves the world and enters it again. The answer comes while the old world is still open. Whoever takes that for the new one sends commands into a game that is loading, and it loses its server for good."""
+    ask("world/reload", {})
+    for inside, most in ((False, 60), (True, 300)):
+        end = time.time() + most; phase = None
+        while phase is None or (phase == "in world") != inside:
+            if time.time() > end: say("FAIL the world was not", "entered again" if inside else "left", f"in {most} seconds, it is: {phase}"); return False
+            time.sleep(.2)
+            try: phase = h.api("status").get("phase")
+            except OSError: phase = None      # no answer says nothing
+    settle(); return True
 def lines(): return [l.split("[play] ", 1)[1] for l in log.read_text("utf-8", "replace").splitlines() if "[play] " in l] if log.exists() else []
 
 
@@ -67,7 +78,9 @@ try:
     h.wait(lambda: h.editor("state").get("pid") == ed.pid, 120); settle(); say("in world"); seen = 0
     for part in parts:
         say("----", part)
-        if part == "reload": ask("world/reload", {}); settle(); say("the world is open again"); continue
+        if part == "reload":
+            if again(): say("the world is open again"); continue
+            break
         # The log may have been started anew with the world.
         seen = min(seen, len(lines())); ask("command", {"text": ".atlasplay " + part}); end = time.time() + 240; done = False
         while time.time() < end and not done:
