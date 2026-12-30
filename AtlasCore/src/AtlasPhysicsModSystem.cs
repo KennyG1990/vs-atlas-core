@@ -579,6 +579,7 @@ namespace AtlasCore
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X * System.Math.Pow(0.997, part), body.LinearVelocity.Y * System.Math.Pow(0.988, part), body.LinearVelocity.Z * System.Math.Pow(0.997, part));
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X * spin, body.AngularVelocity.Y * System.Math.Pow(0.98, part), body.AngularVelocity.Z * spin);
                 }
+                ClampSpeeds(body, reg.Config);                        // before it looks for the ground: how far it looks goes by its speed
                 var near = Near(body, list); if (body.Sprung = Wheeled(body)) { body.Pressed(out _, out _); body.Decks = null; body.Footing.Level = Footing.Far; body.Footing.Afloat = false; }
                 bool heldWorld = false;
                 bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld, spans?.Near(body));
@@ -1338,7 +1339,7 @@ namespace AtlasCore
                     if (b.BlockCount > 0 && b.WorldToLocal(e.Pos.XYZ) is var l && l.X > b.LocalMin.X - .5 && l.X < b.LocalMax.X + .5 && l.Z > b.LocalMin.Z - .5 && l.Z < b.LocalMax.Z + .5 && l.Y > b.LocalMin.Y - .2 && l.Y < b.LocalMax.Y + 2.5) return (b.Id, l);
                 return null;
             }
-            reg.Away.Leaves(who.PlayerUID, On());
+            var stood = On(); reg.Away.Leaves(who.PlayerUID, stood, Away.Under(reg, sapi.World.BlockAccessor, e.Pos.XYZ), stood is { } s && reg.Bodies.TryGetValue(s.Item1, out var body) && body.Loose);
         }
 
         /// <summary>Their game has loaded, and the ship has gone on meanwhile. They stand where they stood, and their own game is told: from now on it says itself where they are.</summary>
@@ -1996,7 +1997,7 @@ namespace AtlasCore
         public void DriveRope(Guid id, RopeDrive drive) => ropes?.Drive(id, drive);
         public IRope[] PartRope(Guid id, double along) => ropes?.Part(id, along);
         public void TurnRope(Guid id) => ropes?.Turn(id);
-        public void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block) { ropes?.Ashore(body, knot, block); cloths?.Ashore(body, knot, block); spans?.Ashore(body, knot, block); }
+        public void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block) { AtlasGridRegistry.ForSide(EnumAppSide.Server)?.Away.Ends(body, l => knot(l.Clone()).AddCopy(0, .04, 0)); ropes?.Ashore(body, knot, block); cloths?.Ashore(body, knot, block); spans?.Ashore(body, knot, block); }
         public IReadOnlyCollection<ICloth> Cloths => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Cloths.Values.ToArray() ?? Array.Empty<ICloth>();
         public ICloth GetCloth(Guid id) => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Cloths.TryGetValue(id, out var c) == true ? c : null;
         public ICloth AddCloth(ClothSpec spec, IReadOnlyList<RopeEnd> corners, double slack = .04, IReadOnlyList<Vec3d> cut = null) => cloths?.Add(spec, corners, slack, cut);

@@ -17,6 +17,8 @@ namespace AtlasCore.Physics
     {
         /// <summary>How far a pillar may spread from the block at its top, and how deep it is followed down.</summary>
         internal const int Wide = 4, Deep = 96;
+        /// <summary>Solid as far as a pillar may spread, so many heights in a row: that is a hill or a great building, and no pillar any more. A floor is thinner.</summary>
+        const int Massive = 3;
 
         readonly struct Cell { public readonly int X, Z; public readonly PillarBlock B; public Cell(int x, int z, PillarBlock b) => (X, Z, B) = (x, z, b); }
         readonly List<(int Y, List<Cell> Cells)> levels = new();
@@ -26,7 +28,7 @@ namespace AtlasCore.Physics
         public bool Stands { get; private set; }
         public int Height => levels.Count;
         public bool Has(int x, int y, int z) => all.Contains((x, y, z));
-        /// <summary>Changes when a block of it does.</summary>
+        /// <summary>Changes when a block of it does that bears something. What lies beside it does not count.</summary>
         public long Mark { get; private set; }
 
         /// <param name="block">What is at a place. Nothing, if nothing solid is there.</param>
@@ -35,7 +37,7 @@ namespace AtlasCore.Physics
         {
             var p = new Pillar { TopX = x, TopY = y, TopZ = z }; if (block(x, y, z) is not { } top) return p;
             if (top.Ground) { p.Stands = true; return p; }
-            var seeds = new List<(int X, int Z)> { (x, z) }; long mark = 17;
+            var seeds = new List<(int X, int Z)> { (x, z) }; long mark = 17; int massive = 0;
             for (int h = y; h > y - Deep && seeds.Count > 0; h--)
             {
                 var cells = new List<Cell>(); var seen = new HashSet<(int, int)>(); var queue = new Queue<(int X, int Z)>(); bool ground = false;
@@ -46,15 +48,23 @@ namespace AtlasCore.Physics
                     var (cx, cz) = queue.Dequeue(); bool seed = first-- > 0;
                     if (block(cx, h, cz) is not { } b) continue;
                     if (b.Ground) { ground |= seed; continue; }
-                    cells.Add(new Cell(cx, cz, b)); p.all.Add((cx, h, cz)); mark = unchecked(mark * 1000003 + ((cx * 31 + cz) * 31 + h) * 7919L + (long)b.Joint + (long)(b.Area * 4096));
+                    cells.Add(new Cell(cx, cz, b)); p.all.Add((cx, h, cz));
                     foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) }) { int nx = cx + dx, nz = cz + dz; if (System.Math.Abs(nx - x) <= wide && System.Math.Abs(nz - z) <= wide && seen.Add((nx, nz))) queue.Enqueue((nx, nz)); }
                 }
                 if (ground) { p.Stands = true; break; }
                 if (cells.Count == 0) break;
-                p.levels.Add((h, cells)); seeds.Clear(); foreach (var c in cells) seeds.Add((c.X, c.Z));
+                p.levels.Add((h, cells)); seeds.Clear(); double least = Least(cells); foreach (var c in cells) { seeds.Add((c.X, c.Z)); if (Strong(c) >= least) mark = unchecked(mark + (((c.X * 1000003L + c.Z) * 1000003 + h) * 1000003 + (long)c.B.Joint + (long)(c.B.Area * 4096) * 7919) * 6364136223846793005L); }
+                massive = cells.Count == (2 * Wide + 1) * (2 * Wide + 1) ? massive + 1 : 0; if (massive >= Massive) { p.Stands = true; break; }
             }
             p.Mark = mark; return p;
         }
+
+        /// <summary>From here on a block of this height counts as part of the pillar: half as strong as the strongest there. The rest lies or stands beside it.</summary>
+        static double Least(List<Cell> cells) { double most = 0; foreach (var c in cells) most = System.Math.Max(most, Strong(c)); return most / 2; }
+        /// <summary>What bends this block by itself: a thin post is far weaker than a full block of the same wood.</summary>
+        static double Strong(Cell c) => c.B.Joint * c.B.Area * System.Math.Sqrt(c.B.Area);
+        /// <summary>A height without what is weak beside the rest. Nothing, when all of it is needed.</summary>
+        static List<Cell> Core(List<Cell> cells) { double least = Least(cells); return cells.Exists(c => Strong(c) < least) ? cells.FindAll(c => Strong(c) >= least) : null; }
 
         /// <summary>How much of its strength these pulls use: at 1 it gives way. With where: the height of the weakest joint, the one under the blocks of that height.</summary>
         public double Used(IReadOnlyList<PillarPull> pulls, out int weakest)
@@ -63,7 +73,16 @@ namespace AtlasCore.Physics
             var held = Stayed(pulls); double worst = 0, weight = 0;
             foreach (var (y, cells) in levels)
             {
-                var (area, mx, mz) = Middle(cells); foreach (var c in cells) weight += c.B.Kg * 9.81;
+                foreach (var c in cells) weight += c.B.Kg * 9.81;
+                // Snow on a beam or a bale beside the foot moves the middle and breaks early, and still the pillar stands: what breaks off was not needed. So it is reckoned with and without what is weak, and the better one counts.
+                double used = Bent(y, cells); if (used > 0 && Core(cells) is { } core) used = System.Math.Min(used, Bent(y, core));
+                if (used > worst) (worst, weakest) = (used, y);
+            }
+            return worst;
+
+            double Bent(int y, List<Cell> cells)
+            {
+                var (area, mx, mz) = Middle(cells);
                 // Everything over this joint: the sideways pull times its height over it, and a pull down beside the middle.
                 double bendX = 0, bendZ = 0, down = weight;
                 foreach (var f in held) { double up = f.At.Y - y; if (up < 0) continue; bendX += f.Force.X * up - f.Force.Y * (f.At.X - mx); bendZ += f.Force.Z * up - f.Force.Y * (f.At.Z - mz); down -= f.Force.Y; }
@@ -74,9 +93,8 @@ namespace AtlasCore.Physics
                     double d = Out(c, mx, mz, ux, uz), bent = bend * d / stiff, bears = c.B.Joint * 6;                 // newtons on a square metre
                     used = System.Math.Max(used, System.Math.Max((bent - press) / System.Math.Max(1, bears), (bent + press) / System.Math.Max(1, c.B.Press)));
                 }
-                if (used > worst) (worst, weakest) = (used, y);
+                return used;
             }
-            return worst;
         }
 
         /// <summary>How many newtons may press straight down on the middle of its top block before the weakest joint gives way. Without end when that block is the ground itself, nought when it ends in the air or cannot even bear itself.</summary>
@@ -85,16 +103,22 @@ namespace AtlasCore.Physics
             if (!Stands) return 0; double most = double.PositiveInfinity, weight = 0;
             foreach (var (_, cells) in levels)
             {
-                var (area, mx, mz) = Middle(cells); foreach (var c in cells) weight += c.B.Kg * 9.81;
+                foreach (var c in cells) weight += c.B.Kg * 9.81;
+                double bears = Pressed(cells); if (Core(cells) is { } core) bears = System.Math.Max(bears, Pressed(core)); most = System.Math.Min(most, bears);
+            }
+            return System.Math.Max(0, most);
+
+            double Pressed(List<Cell> cells)
+            {
                 // Beside the middle of what is below it, the load bends that too: so much for every newton.
-                double ox = TopX + .5 - mx, oz = TopZ + .5 - mz, off = System.Math.Sqrt(ox * ox + oz * oz), ux = off > 1e-9 ? ox / off : 1, uz = off > 1e-9 ? oz / off : 0, stiff = Stiff(cells, mx, mz, ux, uz);
+                var (area, mx, mz) = Middle(cells); double least = double.PositiveInfinity, ox = TopX + .5 - mx, oz = TopZ + .5 - mz, off = System.Math.Sqrt(ox * ox + oz * oz), ux = off > 1e-9 ? ox / off : 1, uz = off > 1e-9 ? oz / off : 0, stiff = Stiff(cells, mx, mz, ux, uz);
                 foreach (var c in cells)
                 {
                     double bent = off * Out(c, mx, mz, ux, uz) / stiff, lies = weight / area;
-                    most = System.Math.Min(most, (System.Math.Max(1, c.B.Press) - lies) / (bent + 1 / area)); if (bent > 1 / area) most = System.Math.Min(most, (System.Math.Max(1, c.B.Joint * 6) + lies) / (bent - 1 / area));
+                    least = System.Math.Min(least, (System.Math.Max(1, c.B.Press) - lies) / (bent + 1 / area)); if (bent > 1 / area) least = System.Math.Min(least, (System.Math.Max(1, c.B.Joint * 6) + lies) / (bent - 1 / area));
                 }
+                return least;
             }
-            return System.Math.Max(0, most);
         }
 
         static (double Area, double X, double Z) Middle(List<Cell> cells) { double a = 0, x = 0, z = 0; foreach (var c in cells) { a += c.B.Area; x += c.B.Area * (c.X + .5); z += c.B.Area * (c.Z + .5); } return (a, x / a, z / a); }

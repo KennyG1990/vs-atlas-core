@@ -223,6 +223,63 @@ static class Bench
         }
     }
 
+    /// <summary>
+    /// A line from the middle of a load to the ground right at its edge. The way round that edge is longer than the line, and wherever the load goes, the edge goes with it. So nothing it does makes the line short enough.
+    /// The land may never be asked for in a box without end: on a server that took all the memory there is, in one step.
+    /// </summary>
+    static void Stuck()
+    {
+        double worst = 0, most = 0, far = 0, slow = 0, wide = 0; string who = ""; int broke = 0, all = 0;
+        foreach (var (kg, breaks, stretch) in new[] { (60.0, 29430.0, .08), (150, 98100, .02), (300, 29430, .08), (1500, 98100, .02) }) foreach (bool deck in new[] { false, true }) foreach (double high in deck ? new[] { 0.0, .32 } : new[] { .1, .32, .6 }) foreach (double at in new[] { -1.62, -1.55, -1.5, -1.45, -1.3 }) foreach (double y in new[] { .02, .3, .45 }) foreach (double z in new[] { 0.0, .5 }) foreach (double spare in new[] { .05, .3, .9 }) foreach (double pull in new[] { 0.0, kg < 200 ? 250 : 400 })
+        {
+            var start = new V3(20, .25, 0); var w = new Thing { Kg = kg, W = Block(kg, 1), At = start }; var boxes = new List<RopeWall>(); // Solid all through, or a thin deck on two runners.
+            for (int i = 0; i < 3 && deck; i++) foreach (double k in new[] { -1, .8 }) boxes.Add(new RopeWall { Min = new V3(i - 1.5, -.25, k), Max = new V3(i - .5, .15, k + .2), Shut = (i > 0 ? 1 : 0) | (i < 2 ? 2 : 0) | 8 });
+            for (int i = 0; i < 3; i++) for (int k = 0; k < 2; k++) boxes.Add(new RopeWall { Min = new V3(i - 1.5, deck ? .15 : -.25, k - 1), Max = new V3(i - .5, .25, k), Shut = (i > 0 ? 1 : 0) | (i < 2 ? 2 : 0) | (k > 0 ? 16 : 0) | (k < 1 ? 32 : 0) });
+            var hull = new RopeHull { Key = 1, On = w.W, Reach = 2, X = new V3(1, 0, 0), Y = new V3(0, 1, 0), Z = new V3(0, 0, 1), Solids = (lo, hi, into) => { wide = Math.Max(wide, (hi - lo).Length); foreach (var b in boxes) if (b.Max.X > lo.X && b.Min.X < hi.X && b.Max.Y > lo.Y && b.Min.Y < hi.Y && b.Max.Z > lo.Z && b.Min.Z < hi.Z) into.Add(b); } };
+            // It lies on the ground: that bears it, and holds it back with a third of its weight.
+            w.Force = t => { var v = t.W.V; double rub = kg * G * .35, flat = Math.Sqrt(v.X * v.X + v.Z * v.Z); var hold = flat > 1e-6 ? new V3(-v.X, 0, -v.Z) * (Math.Min(rub, flat * kg / Dt) / flat) : new V3(); return new V3(pull, (.25 - t.At.Y) * kg * 100 - v.Y * kg * 15, 0) + hold; }; w.Torque = t => t.W.W * (-kg * 10);
+            var knot = start + new V3(at, y - .25, z); var arm = new V3(0, high, 0); double length = (knot - start - arm).Length + spare; var r = Rope(start + arm, knot, length, breaks, .35); r.Stretch = stretch; r.A = new RopeHold { On = w.W, Arm = arm }; r.B = Fix(knot.X, knot.Y, knot.Z); r.Hulls = new[] { hull }; double over = 0, top = 0, run = 0, box = 0; bool gone = false;
+            for (int k = 0; k < 10 / Dt && !gone; k++)
+            {
+                w.Before(); r.A.From = w.At + arm; hull.Middle = w.At; var clock = Stopwatch.StartNew(); RopeLine.Step(new[] { r }, new[] { w.W }, Dt, null, (lo, hi, into) => { box = Math.Max(box, (hi - lo).Length); if ((hi - lo).Length < 40) Floor(lo, hi, into); }, null); slow = Math.Max(slow, k > 0 ? clock.Elapsed.TotalMilliseconds : 0); w.After();
+                run = Math.Max(run, w.W.V.Length); top = Math.Max(top, r.Tension); over = r.Tension > breaks ? over + Dt : 0; gone = over > .1 || r.Tension > 1.6 * breaks || !w.W.V.Sound;
+            }
+            all++; if (gone) broke++; if (box > far) far = box; if (top / breaks > most) most = top / breaks; if (run > worst) (worst, who) = (run, FormattableString.Invariant($"{kg:0} kg, {(deck ? "deck on runners" : "solid")}, tied {high:0.00} over its middle, knot {at:0.00} {y:0.00} {z:0.0}, {length:0.00} long, {spare:0.00} to spare, pulled with {pull:0} N, {(gone ? "it broke" : "it held")}"));
+        }
+        Check("a line round the edge of its own load throws nothing about", worst < 5 && broke == 0, $"fastest {worst:0.0} blocks a second ({who}), {broke} of {all} lines broke, the hardest pull {most:0.0} times what one bears"); Check("and nobody asks for more land than lies around it", far < 12 && wide < 12, $"the widest box is {far:0} blocks, on the load {wide:0}, slowest step {slow:0.0} ms");
+    }
+
+    /// <summary>A world without a single chunk that counts how often it is asked for one, and gives up when that has no end: the check itself must never fill the memory.</summary>
+    public class Nowhere : System.Reflection.DispatchProxy
+    {
+        internal static int Asked; internal static readonly Vintagestory.API.Common.IBlockAccessor Blocks = Create<Vintagestory.API.Common.IBlockAccessor, Nowhere>();
+        protected override object Invoke(System.Reflection.MethodInfo m, object[] a)
+        {
+            if (m.Name == "GetChunk") { if (++Asked > 20000) throw new OverflowException(); return null; }
+            return m.Name == "get_BlockAccessor" ? Blocks : m.ReturnType.IsValueType && m.ReturnType != typeof(void) ? Activator.CreateInstance(m.ReturnType) : null;
+        }
+    }
+
+    /// <summary>However fast something gets, nobody looks through half the world for it. And what an edge has made longer than the rope is comes back under load.</summary>
+    static void Bounds()
+    {
+        foreach (double fast in new[] { 1e3, 1e6, 1e12, double.NaN, double.PositiveInfinity })
+        {
+            // Both only write down how large a box they are asked for. Nobody goes through it.
+            var w = new RopeWeight { Moves = true, Give = .01, V = new V3(fast, 0, 0) }; double box = 0; void Asked(V3 lo, V3 hi, List<RopeWall> into) { double size = (hi - lo).Length; box = double.IsNaN(size) ? double.PositiveInfinity : Math.Max(box, size); }
+            var r = Rope(new V3(0, 5, 0), new V3(3, 5, 0), 3); r.A = new RopeHold { On = w, From = new V3(0, 5, 0) }; r.B = Fix(3, 5, 0); r.V[0] = r.V[1] = new V3(fast, 0, 0);
+            r.Hulls = new[] { new RopeHull { Key = 1, On = new RopeWeight { V = new V3(-fast, 0, 0) }, Reach = 5, Middle = new V3(1, 5, 0), X = new V3(1, 0, 0), Y = new V3(0, 1, 0), Z = new V3(0, 0, 1), Solids = Asked } };
+            r.Begin(Asked, null, Dt); r.V[0] = new V3(fast, 0, 0); r.End(Dt); Check($"an end at {fast:0} blocks a second", box < 12 && r.V.All(v => v.Sound && v.Length < 61), $"asks for {box:0.0} blocks, and goes on with {r.V[0].Length:0} blocks a second");
+        }
+        var land = new Land(System.Reflection.DispatchProxy.Create<Vintagestory.API.Common.IWorldAccessor, Nowhere>());
+        string Asks(double half) { land.Begin(Dt); Nowhere.Asked = 0; try { land.Any(new V3(500000 - half, 100, 500000 - half), new V3(500000 + half, 140, 500000 + half)); return FormattableString.Invariant($"{Nowhere.Asked}"); } catch (OverflowException) { return "without end"; } }
+        string ship = Asks(80), town = Asks(300), far = Asks(4000), all = Asks(double.PositiveInfinity); Check("the land answers for a ship, and not for half the world", int.TryParse(ship, out int n) && n > 30 && int.TryParse(town, out n) && n > 300 && far == "0" && all == "0", $"chunks asked for: {ship} for 160 blocks, {town} for 600, {far} for 8000, {all} for a box without end");
+        // Laid straight through a quay, so the way round its edge is longer than the rope. After a while it hangs as long as it is.
+        var boxes = new List<RopeWall> { new() { Min = new V3(-.5, -1, -.5), Max = new V3(.5, 0, .5) } }; var load = new Thing { Kg = 2500, W = Block(2500, .5), At = new V3(.56, -3.1, 0) }; load.Force = t => new V3(0, -G * 2500, 0) - t.W.V * 1500; var knot = new V3(.08, .56, 0); var line = Rope(new V3(.56, -2.6, 0), knot, 3.6, 98100, 2.4); line.Stretch = .02; line.A = new RopeHold { On = load.W, Arm = new V3(0, .5, 0) }; line.B = Fix(knot.X, knot.Y, knot.Z);
+        double want = .06 - (3.6 * (1 + .02 * 2500 * G / 98100) - Math.Sqrt(.48 * .48 + .5 * .5)) - .5, low = 0; for (int k = 0; k < 40 / Dt; k++) { load.Before(); line.A.From = load.At + line.A.Arm; RopeLine.Step(new[] { line }, new[] { load.W }, Dt, null, (lo, hi, into) => { foreach (var b in boxes) if (b.Max.X > lo.X && b.Min.X < hi.X && b.Max.Y > lo.Y && b.Min.Y < hi.Y && b.Max.Z > lo.Z && b.Min.Z < hi.Z) into.Add(b); }, null); load.After(); if (k * Dt > 30) low = Math.Min(low, load.At.Y); }
+        Check("what an edge has made too long comes back under load", Math.Abs(load.At.Y - want) < .03 && Math.Abs(low - want) < .03, $"it hangs at {load.At.Y:0.000}, worked out {want:0.000}");
+    }
+
     static void Main(string[] only)
     {
         if (only.Length > 0 && only[0] == "cloth") { System.Environment.ExitCode = ClothBench.All(); return; }
@@ -242,6 +299,7 @@ static class Bench
         if (only.Length > 0 && only[0] == "brakes") { Brakes(); BrakesMore(); Emptied(); return; }
         if (only.Length > 0 && only[0] == "edges") { Edges(only.Length > 1); return; }
         if (only.Length > 0 && only[0] == "freed") { Freed(); return; }
+        if (only.Length > 0 && only[0] == "stuck") { Bounds(); Stuck(); Console.WriteLine($"failures {bad}"); return; }
         if (only.Length > 0) { Legs(); Console.WriteLine($"failures {bad}"); return; }
         {   // a ton on ten blocks of flax
             var w = new Thing { Kg = 1000, W = Block(1000, .5), At = new V3(0, 40, 0), Force = t => new V3(0, -G * t.Kg, 0) };
@@ -336,7 +394,7 @@ static class Bench
             string first = null; Run(20, new() { r }, new() { w }, t => { hull.Middle = w.At; if (first == null && w.At.Y < -1) first = $"passed at {t:0.00} s: {Say()}"; }); double each = r.Load[0], book = kg * G / 2 / (high / Math.Sqrt(high * high + side * side));
             Check($"{kg / 1000:0.0} t, {wide} wide, on one rope that goes under it", w.At.Y > -.6 && Math.Abs(each / book - 1) < .1, $"sunk {-w.At.Y:0.00}, each side pulls {each:0} N, books say {book:0}"); if (first != null || Environment.GetEnvironmentVariable("SAY") != null) Console.WriteLine("     " + first + "\n     " + Say());
         }
-        Legs(); Freed(); Edges(false); Drawn(); Brakes(); BrakesMore(); Emptied(); Wound(); LetDown();
+        Legs(); Freed(); Edges(false); Drawn(); Brakes(); BrakesMore(); Emptied(); Wound(); LetDown(); Bounds(); Stuck();
         {   // a drum: a block of stone on iron chain falls with it, a brake catches it, somebody winds it up again
             (Thing, RopeLine) Drop(double kg, double chain, RopeDrum drum, double breaks = 98100, double weight = 2.4) { var w = new Thing { Kg = kg, W = Block(kg, .5), At = new V3(0, 50 - chain, 0), Force = t => new V3(0, -G * t.Kg, 0) }; var r = Rope(w.At, new V3(0, 50, 0), chain, breaks, weight); r.Stretch = .02; r.A = new RopeHold { On = w.W }; r.B = Fix(0, 50, 0); r.Drum = drum; return (w, r); }
             void Go(double sec, Thing w, RopeLine r, Func<bool> until = null) { for (int k = 0; k < sec / Dt && until?.Invoke() != true; k++) { w.Before(); r.A.From = w.At; if (RopeLine.PiecesFor(r.Length, false) != r.Pieces) r.Resize(r.Length); RopeLine.Step(new List<RopeLine> { r }, new[] { w.W }, Dt, null, null, null); w.After(); } }

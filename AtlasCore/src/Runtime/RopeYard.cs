@@ -804,6 +804,7 @@ namespace AtlasCore.Runtime
                 if (b.Axle != null) w.V = w.W.Cross(Rope.Of(b.Position - b.Hub));
                 V3 v = w.V - Rope.Of(b.LinearVelocity), s = w.W - Rope.Of(b.AngularVelocity);
                 if (b.IsSleeping) { if (v.Length + s.Length < .004) continue; b.Wake(); }
+                if (!w.V.Sound || !w.W.Sound || w.V.Length > 100) Wild(w, b);
                 if (!w.V.Sound || !w.W.Sound) continue;
                 b.LinearVelocity = Rope.Of(w.V); b.AngularVelocity = Rope.Of(w.W);
                 b.AccumulatedForce.Set(0, 0, 0); b.AccumulatedTorque.Set(0, 0, 0);
@@ -1115,6 +1116,16 @@ namespace AtlasCore.Runtime
             Tie(r.Id, endB, RopeEnd.Loose());
             CameOff?.Invoke(r, endB);
             return true;
+        }
+
+        long wildAt = -60000;
+        /// <summary>No rope makes a load as fast as this. When one does, the log says which, once a minute. The speed itself is taken back before the load moves.</summary>
+        void Wild(RopeWeight w, SubGridBody b)
+        {
+            long now = sapi.World.ElapsedMilliseconds; if (now - wildAt < 60000) return; wildAt = now;
+            var by = new List<string>();
+            foreach (var r in workBuf) if (r.Line.A?.On == w || r.Line.B?.On == w || r.Line.Hulls.Any(h => h.On == w)) by.Add(System.FormattableString.Invariant($"{r.Id} ({r.Length:0.0} blocks, {r.A.Tie} to {r.B.Tie})"));
+            sapi.Logger.Warning(System.FormattableString.Invariant($"[atlasphysics] ropes gave body {b.Id} a speed of {w.V.Length:0} blocks a second. Taken back. Ropes at it: {string.Join(", ", by)}"));
         }
 
         void Break(Rope r, double dt)

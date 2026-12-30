@@ -181,7 +181,7 @@ namespace AtlasCore.Runtime
         /// <summary>A new cable on the torn side of a bridge, as long as the other one.</summary>
         public bool MendCable(Guid id, bool rightSide, RopeEnd a, RopeEnd b)
         {
-            if (!reg.Spans.TryGetValue(id, out var span) || span.Sim.SingleCable || span.Sim.State != (rightSide ? 2 : 1)) return false;
+            if (!reg.Spans.TryGetValue(id, out var span) || !span.Sim.CanMend(rightSide)) return false;
             if (a is not { Tie: RopeTie.World or RopeTie.Body } || b is not { Tie: RopeTie.World or RopeTie.Body } || ropes.Knot(a) is not { Sound: true } pA || ropes.Knot(b) is not { Sound: true } pB || !ropes.There(a) || !ropes.There(b)) return false;
             if ((pB - pA).Length > span.Length) return false;
             int side = rightSide ? 1 : 0; (span.Ends[side], span.Ends[side + 2]) = (a, b);
@@ -429,6 +429,8 @@ namespace AtlasCore.Runtime
                 var cell = top.Cell; if (ba.GetChunkAtBlockPos(cell) == null) continue;
                 double pull = span.Sim.TopPull[k].Length; var p = span.Pillars[k];
                 if (p != null && !look && System.Math.Abs(pull - span.Asked[k]) < System.Math.Max(200, span.Asked[k] * .1) && span.TooWeak[k] == 0) continue;
+                // What is not loaded reads as air, and half a tower bears less than half. Then it stays as it was.
+                if ((p == null || look) && !Read(ba, cell, Pillar.Wide)) continue;
                 if (p == null || look) { p = span.Pillars[k] = Pillar.Under(cell.X, cell.Y, cell.Z, (x, y, z) => Part(ba, probe.Set(x, y, z))); if (span.FirstMark[k] == 0) span.FirstMark[k] = p.Mark; else if (p.Mark != span.FirstMark[k]) span.Trusted = false; }
                 span.Asked[k] = pull; span.Used[k] = p.Used(PullsOn(p), out int weakest); if (!double.IsFinite(span.Used[k])) span.Used[k] = pull > 1 ? 99 : 0;
                 // Twice in a row, so that one hard step on the deck does not bring a tower down.
@@ -438,6 +440,13 @@ namespace AtlasCore.Runtime
         }
 
         readonly BlockPos probe = new(0);
+
+        /// <summary>Is the land loaded as far as a tower may reach from here?</summary>
+        internal static bool Read(IBlockAccessor ba, BlockPos at, int wide)
+        {
+            foreach (int x in new[] { -wide, wide }) foreach (int z in new[] { -wide, wide }) if (ba.GetChunkAtBlockPos(at.AddCopy(x, 0, z)) == null) return false;
+            return true;
+        }
 
         /// <summary>
         /// The block a main cable lies on: the one the point is in, or the one it is right on top of, on land or aboard. If there is none, the nearest at most half a block beside that: two cables that share
@@ -494,7 +503,8 @@ namespace AtlasCore.Runtime
 
         PillarBlock? Part(IBlockAccessor ba, BlockPos at)
         {
-            return Part(ba, at, ba.GetBlock(at, BlockLayersAccess.Solid));
+            var b = ba.GetBlock(at, BlockLayersAccess.Solid); if (b?.BlockMaterial is EnumBlockMaterial.Snow or EnumBlockMaterial.Leaves) return null;          // both lie on things and hold no tower up
+            return Part(ba, at, b);
         }
 
         static PillarBlock? Part(IBlockAccessor ba, BlockPos at, Block b)
@@ -509,8 +519,8 @@ namespace AtlasCore.Runtime
         /// <summary>What may press down on this block from above, in newtons. With at: what somebody says is there, in place of the world.</summary>
         public double Bears(BlockPos top, System.Func<BlockPos, Block> at, int wide)
         {
-            var ba = sapi.World.BlockAccessor; if (ba.GetChunkAtBlockPos(top) == null) return double.PositiveInfinity; var p = new BlockPos(0);
-            return Pillar.Under(top.X, top.Y, top.Z, (x, y, z) => { p.Set(x, y, z); return Part(ba, p, at?.Invoke(p) ?? ba.GetBlock(p, BlockLayersAccess.Solid)); }, System.Math.Clamp(wide, 0, Pillar.Wide)).Bears();
+            var ba = sapi.World.BlockAccessor; wide = System.Math.Clamp(wide, 0, Pillar.Wide); if (!Read(ba, top, wide)) return double.PositiveInfinity; var p = new BlockPos(0);
+            return Pillar.Under(top.X, top.Y, top.Z, (x, y, z) => { p.Set(x, y, z); return Part(ba, p, at?.Invoke(p) ?? ba.GetBlock(p, BlockLayersAccess.Solid)); }, wide).Bears();
         }
 
         /// <summary>What nobody built: it stands by itself, however hard one pulls. A trunk or a hay bale is not ground.</summary>
