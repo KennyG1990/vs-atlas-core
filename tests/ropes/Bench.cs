@@ -101,6 +101,40 @@ static class Bench
         }
     }
 
+    /// <summary>A rope is drawn over the edge that it is reckoned to go round, and not through the corner of the block: tied on top of a post, and over a thin railing.</summary>
+    internal static void Drawn()
+    {
+        foreach (bool rail in new[] { false, true })
+        {
+            var boxes = rail ? new List<RopeWall> { new() { Min = new V3(-3, -1, -.5), Max = new V3(0, 0, .5) }, new() { Min = new V3(-.12, 0, -.5), Max = new V3(0, .9, .5), Shut = 4 } } : Enumerable.Range(1, 9).Select(k => new RopeWall { Min = new V3(-1, -k, -.5), Max = new V3(0, 1 - k, .5), Shut = k == 1 ? 4 : 12 }).ToList();
+            void Near(V3 lo, V3 hi, List<RopeWall> into) { foreach (var b in boxes) if (b.Max.X > lo.X && b.Min.X < hi.X && b.Max.Y > lo.Y && b.Min.Y < hi.Y && b.Max.Z > lo.Z && b.Min.Z < hi.Z) into.Add(b); }
+            var way = new List<(V3 At, double W)>(); var near = new List<RopeWall>(); double worst = 0, before = 0; int bent = 0, twice = 0; long ticks = 0, rounds = 0;
+            for (int place = 0; place < 40; place++)
+            {
+                double d = .1 + .8 * place / 39; var knot = new V3(rail ? -d - .12 : -d, 0, 0); double top = rail ? .9 : 0, len = 7; int n = RopeLine.PiecesFor(len, false); var p = new V3[n + 1];
+                V3 e1 = new V3(rail ? -.18 : .06, top + .06, 0), e2 = new V3(.06, top + .06, 0); double l1 = (e1 - knot).Length, l2 = (e2 - e1).Length;
+                for (int i = 0; i <= n; i++) { double s = len * i / n; p[i] = s < l1 ? knot + (e1 - knot) * (s / l1) : s < l1 + l2 ? e1 + (e2 - e1) * ((s - l1) / l2) : e2 - new V3(0, s - l1 - l2, 0); }
+                var r = new RopeLine { Length = len, Breaks = 40000, KgPerBlock = .5 }; r.Lay(p); r.A = new RopeHold { From = knot }; for (int k = 0; k < 4 / Dt; k++) RopeLine.Step(new[] { r }, Array.Empty<RopeWeight>(), Dt, null, Near, null);
+                double Deepest(RopeWay.Bend?[] bends)
+                {
+                    RopeWay.Draw(r.P, bends, 3, way); double deep = 0;
+                    for (int i = 0; i + 1 < way.Count; i++) for (int k = 0; k <= 12; k++) { var q = way[i].At + (way[i + 1].At - way[i].At) * (k / 12.0); foreach (var b in boxes) deep = Math.Max(deep, Math.Min(Math.Min(Math.Min(q.X - b.Min.X, b.Max.X - q.X), Math.Min(q.Y - b.Min.Y, b.Max.Y - q.Y)), Math.Min(q.Z - b.Min.Z, b.Max.Z - q.Z))); }
+                    return deep;
+                }
+                var found = new RopeWay.Bend?[r.P.Length]; var pad = new V3(RopeLine.Thick, RopeLine.Thick, RopeLine.Thick);
+                for (int again = 0; again < 50; again++)
+                {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    for (int i = 0; i + 1 < r.P.Length; i++) { V3 a = r.P[i], c = r.P[i + 1]; near.Clear(); Near(new V3(Math.Min(a.X, c.X), Math.Min(a.Y, c.Y), Math.Min(a.Z, c.Z)) - pad, new V3(Math.Max(a.X, c.X), Math.Max(a.Y, c.Y), Math.Max(a.Z, c.Z)) + pad, near); found[i] = RopeLine.Round(a, c, near, out var b) ? b : null; }
+                    if (place > 5) { ticks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; rounds++; }
+                }
+                bent += found.Count(b => b != null); twice += found.Count(b => b is { } x && (x.Last - x.Edge).Length > .01); before = Math.Max(before, Deepest(null)); worst = Math.Max(worst, Deepest(found));
+            }
+            double us = ticks * 1e6 / System.Diagnostics.Stopwatch.Frequency / rounds;
+            Check($"a rope over {(rail ? "a railing" : "the edge of a post")} is drawn round it", worst < .01 && before > .03 && bent > 20, $"40 places of the knot, {bent} pieces with an edge, {twice} of them with two, {worst:0.000} deep in the wood at most, {before:0.000} with a curve from point to point. {us:0.0} millionths of a second for each rope without asking for blocks");
+        }
+    }
+
     /// <summary>A brake of six tons: it stands still under all it can hold, whatever swings on it, and slips under more. What falls into it does not pull harder than the brake lets it.</summary>
     static void Brakes()
     {
@@ -175,6 +209,7 @@ static class Bench
         if (only.Length > 0 && only[0] == "span") { System.Environment.ExitCode = SpanBench.All(); return; }
         if (only.Length > 0 && only[0] == "down") { LetDown(); return; }
         if (only.Length > 0 && only[0] == "wound") { Wound(); return; }
+        if (only.Length > 0 && only[0] == "drawn") { Drawn(); return; }
         if (only.Length > 0 && only[0] == "brakes") { Brakes(); BrakesMore(); return; }
         if (only.Length > 0 && only[0] == "edges") { Edges(only.Length > 1); return; }
         if (only.Length > 0 && only[0] == "freed") { Freed(); return; }
@@ -272,7 +307,7 @@ static class Bench
             string first = null; Run(20, new() { r }, new() { w }, t => { hull.Middle = w.At; if (first == null && w.At.Y < -1) first = $"passed at {t:0.00} s: {Say()}"; }); double each = r.Load[0], book = kg * G / 2 / (high / Math.Sqrt(high * high + side * side));
             Check($"{kg / 1000:0.0} t, {wide} wide, on one rope that goes under it", w.At.Y > -.6 && Math.Abs(each / book - 1) < .1, $"sunk {-w.At.Y:0.00}, each side pulls {each:0} N, books say {book:0}"); if (first != null || Environment.GetEnvironmentVariable("SAY") != null) Console.WriteLine("     " + first + "\n     " + Say());
         }
-        Legs(); Freed(); Edges(false); Brakes(); BrakesMore(); Wound(); LetDown();
+        Legs(); Freed(); Edges(false); Drawn(); Brakes(); BrakesMore(); Wound(); LetDown();
         {   // a drum: a block of stone on iron chain falls with it, a brake catches it, somebody winds it up again
             (Thing, RopeLine) Drop(double kg, double chain, RopeDrum drum, double breaks = 98100, double weight = 2.4) { var w = new Thing { Kg = kg, W = Block(kg, .5), At = new V3(0, 50 - chain, 0), Force = t => new V3(0, -G * t.Kg, 0) }; var r = Rope(w.At, new V3(0, 50, 0), chain, breaks, weight); r.Stretch = .02; r.A = new RopeHold { On = w.W }; r.B = Fix(0, 50, 0); r.Drum = drum; return (w, r); }
             void Go(double sec, Thing w, RopeLine r, Func<bool> until = null) { for (int k = 0; k < sec / Dt && until?.Invoke() != true; k++) { w.Before(); r.A.From = w.At; if (RopeLine.PiecesFor(r.Length, false) != r.Pieces) r.Resize(r.Length); RopeLine.Step(new List<RopeLine> { r }, new[] { w.W }, Dt, null, null, null); w.After(); } }

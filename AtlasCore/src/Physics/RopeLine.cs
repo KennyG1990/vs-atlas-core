@@ -619,6 +619,14 @@ namespace AtlasCore.Physics
             return best;
         }
 
+        /// <summary>The edge between two points of a rope, for whoever draws it. The same one that it is reckoned with, also where a point lies a little too deep because it is on its way to the next.</summary>
+        internal static bool Round(V3 p, V3 q, List<RopeWall> near, out RopeWay.Bend bend)
+        {
+            bend = default; if (near.Count == 0) return false; p = Clear(p, q, near); q = Clear(q, p, near);
+            if (!Edge(p, q, near, out var edge, out var last) || (edge - p).Length < .01 || (q - last).Length < .01) return false;
+            bend = new RopeWay.Bend(edge, last); return true;
+        }
+
         /// <summary>Something solid stands in the straight line between two points, or one of them is in it.</summary>
         static bool Barred(V3 p, V3 q, List<RopeWall> near)
         {
