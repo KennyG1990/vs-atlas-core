@@ -370,7 +370,8 @@ static class SpanBench
         }
 
         // A bridge of 12 blocks, cut on one side and a while later on the other, or with a post gone after the first cut: it ends up hanging down from its own bank, whatever the wind and the moment.
-        foreach (var (what, cliff, along, post) in new[] { ("between two pillars of rock", false, .7, false), ("between two cliffs", true, .7, false), ("cut near this bank", true, .25, false), ("one side cut, then a post gone", true, .7, true) })
+        foreach (var (what, cliff, along, post, gale, wait) in new[] { ("between two pillars of rock", false, .7, false, 6, 1.8), ("between two cliffs", true, .7, false, 6, 1.8), ("cut near this bank", true, .25, false, 6, 1.8), ("one side cut, then a post gone", true, .7, true, 6, 1.8),
+            ("half a minute apart", true, .7, false, 6, 30.0), ("in strong wind, up to four seconds apart", false, .7, false, 14, 4), ("in strong wind, cut near this bank", true, .3, false, 14, 4), ("in a storm", true, .7, false, 22, 4) })
         {
             bool Rock(int x, int y, int z) => y <= -1 && (cliff ? x <= 1 || x >= 11 : y >= -3 && Math.Abs(z) <= 1 && (Math.Abs(x) <= 1 || Math.Abs(x - 12) <= 1));
             void Banks(V3 lo, V3 hi, System.Collections.Generic.List<RopeWall> into)
@@ -386,14 +387,41 @@ static class SpanBench
             {
                 double w = n % 2 == 0 ? 1 : 1.4, len = 12.87; var r = new Ribbon(0, w, len, .35, 18, 39240, .08);
                 r.Lay(new V3(.5, .78, .5 - w / 2), new V3(.5, .78, .5 + w / 2), new V3(12.5, .78, .5 - w / 2), new V3(12.5, .78, .5 + w / 2));
-                double turn = rnd.NextDouble() * 6.283, blow = rnd.NextDouble() * 6; var wind = new V3(Math.Cos(turn) * blow, 0, Math.Sin(turn) * blow);
+                double turn = rnd.NextDouble() * 6.283, blow = rnd.NextDouble() * gale; var wind = new V3(Math.Cos(turn) * blow, 0, Math.Sin(turn) * blow);
                 void Wait(double s, bool watch = false) { for (double t = 0; t < s; t += Dt) { r.Step(Dt, wind, 1.2, Banks); if (watch) high = Math.Max(high, Math.Max(r.L.Max(p => p.Y), r.R.Max(p => p.Y))); } }
-                Wait(5 + rnd.NextDouble() * 2); int seg = (int)(r.N * along); r.SeverCable(false, seg); Wait(1.2 + rnd.NextDouble() * .6);
+                Wait(5 + rnd.NextDouble() * 2); int seg = (int)(r.N * along); r.SeverCable(false, seg); Wait(1.2 + rnd.NextDouble() * (wait - 1.2));
                 if (post) { r.ReleaseAnchor(2); r.ReleaseAnchor(3); } else r.SeverCable(true, seg);
                 Wait(12, true); double top = .78, end = r.State == 3 ? (r.L[^1].Y + r.R[^1].Y) / 2 : (r.L[0].Y + r.R[0].Y) / 2; if (top - end < 9) stuck++;
                 for (int i = 0; i < r.N; i++) apart = Math.Max(apart, Math.Max((r.L[i + 1] - r.L[i]).Length, (r.R[i + 1] - r.R[i]).Length) / r.SegLen);
             }
-            Check("a cut bridge hangs down and does not land on its bank, " + what, stuck == 0 && high < 2 && apart < 1.1, $"{stuck} of {all} stuck, thrown up to {high:0.0} above the bank, longest link in the end {apart:0.00} of its length");
+            Check("a cut bridge hangs down and does not land on its bank, " + what, stuck <= (gale > 20 ? all / 30 : 0) && high < 2 && apart < 1.1, $"{stuck} of {all} stuck, thrown up to {high:0.0} above the bank, longest link in the end {apart:0.00} of its length");
+        }
+
+        // Saved in the moment after the second cut, while its ends are still blocks apart: it hangs down as calmly as if nobody had stopped the server.
+        {
+            var ends = new[] { new Vec3d(.5, .78, 0), new Vec3d(.5, .78, 1.4), new Vec3d(12.5, .78, 0), new Vec3d(12.5, .78, 1.4) }.Select(v => RopeEnd.ToWorld(v, v.AsBlockPos)).ToArray();
+            var was = new Span(new SpanSpec { Width = 1.4, SlatKgPerBlock = 18, Cable = new RopeSpec { KgPerBlock = .35, Breaks = 39240, Stretch = .08 } }, ends[0], ends[1], ends[2], ends[3], 12.87, null, null);
+            was.Sim.Lay(new V3(.5, .78, 0), new V3(.5, .78, 1.4), new V3(12.5, .78, 0), new V3(12.5, .78, 1.4)); void Wait(Span s, double sec, Action each = null) { for (double t = 0; t < sec; t += Dt) { s.Sim.Step(Dt, default); each?.Invoke(); } }
+            Wait(was, 6); was.Sim.SeverCable(false, 9); Wait(was, 1.6); was.Sim.SeverCable(true, 9); Wait(was, .1); double gap = Enumerable.Range(0, was.Sim.N).Max(i => (was.Sim.L[i + 1] - was.Sim.L[i]).Length);
+            using var disk = new System.IO.MemoryStream(); ProtoBuf.Serializer.Serialize(disk, was.Pack()); disk.Position = 0; var now = Span.Unpack(ProtoBuf.Serializer.Deserialize<AtlasCore.Net.AtlasSpanDto>(disk)); now.Sim.Wake();
+            double Fastest(Span s) { double v = 0; Wait(s, 2, () => v = Math.Max(v, Math.Max(s.Sim.VL.Max(p => p.Length), s.Sim.VR.Max(p => p.Length)))); return v; }
+            double one = Fastest(was), two = Fastest(now); Check("a bridge that is saved right after the cut does not jerk when it is loaded", gap > 1.5 && two < one * 1.25 + .5, $"ends {gap:0.0} apart, fastest afterwards {one:0.0} blocks a second, saved and loaded {two:0.0}");
+        }
+
+        // Nobody near the end of a bridge is held up by it, and everybody who has a foot on it is. Also where the last edge does not lie square to the bridge.
+        {
+            var wrong = new List<string>(); int asked = 0;
+            foreach (var (name, aside, back, style) in new[] { ("square", 0.0, 0.0, 0), ("three aside", 3.0, 0.0, 0), ("one post a block further", 0.0, 1.0, 0), ("one rope", 0.0, 0.0, 1) })
+            {
+                var r = new Ribbon(style, style == 1 ? .4 : 1.4, 12.9, .35, 18, 39240, .08); V3 across = new V3(0, 0, style == 1 ? 0 : 1.4); r.Lay(new V3(0, 0, 0), across, new V3(12, 0, aside), new V3(12 + back, 0, aside) + across); for (int i = 0; i < 300; i++) r.Step(Dt, default);
+                foreach (double half in new[] { .3, .575 }) foreach (bool far in new[] { false, true }) foreach (double v in new[] { -.8, 0, .8 })
+                {
+                    int e = far ? r.N : 0; V3 edge = r.R[e] - r.L[e], at = r.L[e] + edge * ((v + 1) / 2), way = style == 1 ? new V3(12, 0, aside) : new V3(edge.Z, 0, -edge.X); way *= 1 / way.Length; if ((way.X > 0) != far) way *= -1;
+                    bool On(double beyond, double up) => r.QueryFoot(at.X + way.X * beyond, at.Y + up, at.Z + way.Z * beyond, half, out _, out _, out _, out _, out _, out _, out _);
+                    foreach (var (beyond, on) in new[] { (-.5, true), (-.05, true), (half * .5, true), (half + .02, false), (half + .5, false), (half + 1.1, false) }) { asked++; foreach (double up in new[] { -.3, 0 }) if (On(beyond, up) != on) { wrong.Add(FormattableString.Invariant($"{name}, {(far ? "far" : "near")} end, {half * 2} wide, {beyond:0.00} beyond at {v}")); break; } }
+                }
+            }
+            Check("past its end the deck holds whoever has a foot on it, and nobody else", wrong.Count == 0, $"{wrong.Count} of {asked} places wrong: {string.Join("; ", wrong.Take(4))}");
         }
 
         // Banks seldom face each other exactly. A deck between posts that stand askew bears what the square one does, and is as stiff when somebody walks at its edge.

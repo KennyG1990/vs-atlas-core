@@ -234,7 +234,7 @@ namespace AtlasCore.Physics
             if (Guid.TryParse(d.LeftRopeId ?? "", out var lrid)) span.LeftRopeId = lrid;
             if (Guid.TryParse(d.RightRopeId ?? "", out var rrid)) span.RightRopeId = rrid;
             if (d.Shape != null) span.ApplyShape(d.Shape);
-            span.LetGo();
+            span.LetGo(); span.Sim.Reopen();
             span.Trusted = !d.TowersBear; span.Sim.TopsGone = d.TopsGone & 15;
             if (d.TopEnds is { Count: 4 }) for (int k = 0; k < 4; k++) if (Rope.Unpack(d.TopEnds[k]) is { Tie: RopeTie.World or RopeTie.Body } t) span.Tops[k] = t;
             if (towers != null) span.Sim.SetupTowers(towers, d.MainSags, d.TopsOver);

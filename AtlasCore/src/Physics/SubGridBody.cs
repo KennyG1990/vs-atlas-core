@@ -238,7 +238,7 @@ namespace AtlasCore.Physics
         }
         void ApplySavedLocked(HullMap m)
         {
-            if (savedCelsius != null) { for (int i = 0; i < System.Math.Min(savedCelsius.Length, m.Bags.Count); i++) m.Bags[i].Celsius = savedCelsius[i]; savedCelsius = null; }
+            if (savedCelsius != null) { m.Warm(savedCelsius); savedCelsius = null; }
             if (savedBasinWater != null) { for (int i = 0; i < System.Math.Min(savedBasinWater.Length, m.Basins.Count); i++) m.Basins[i].Water = System.Math.Clamp(savedBasinWater[i], 0, m.Basins[i].Volume); savedBasinWater = null; }
             if (savedBasinAir != null) { for (int i = 0; i < System.Math.Min(savedBasinAir.Length, m.Basins.Count); i++) m.Basins[i].Air = savedBasinAir[i]; savedBasinAir = null; }
             if (savedBasinLeaks != null)

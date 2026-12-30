@@ -95,7 +95,30 @@ public sealed partial class FieldChecks
                 Check(at.Y<lanes[1].Land-1.5,$"a carcass beside an edge falls, from {from}");
             }
             carcass.CollisionBox=usual;
-            Done();
+            Drop();
         }),25);
+
+        // A deck that is level with the quay drops away in one long tick, with people who stand on both, or who have just stepped over. They stay on the quay. Whoever stands on the deck alone goes down with it,
+        // also where the quay touches the edge of their feet.
+        void Drop()
+        {
+            var body=lanes[1].Body;double land=lanes[1].Land;
+            foreach(var l in lanes)foreach(var p in people)riders.TryRemove(p.Who.EntityId,out var _);
+            for(int x=-3;x<=5;x++)for(int z=-3;z<=5;z++)if(x>=0 && x<3 && z>=0 && z<3)for(int y=22;y<=24;y++)ba.SetBlock(0,P(x,y,30+z));
+            var level=lanes[1].At.AddCopy(0,-deck,0);var wrong=new List<string>();int asked=0;
+            foreach(var (what,x,above,by,stays) in new[]{("stands on both",0.0,0.0,.3,true),("has just stepped over",-.2,0.0,.3,true),("has just stepped over, a long way down",-.2,0.0,1.5,true),("stands on the deck alone",1.5,0.0,.3,false),("stands on a deck above the quay, its edge at their feet",.2,.2,.3,false)})
+            {
+                asked++;body.SetPose(level.AddCopy(0,above,0),new AtlasQuatD(0,0,0,1));
+                var who=people[0].Who;who.Pos.SetPos(body.LocalToWorld(new Vec3d(x,deck,1.5)));who.Pos.Motion.Set(0,0,0);double was=who.Pos.Y;var local=body.WorldToLocal(who.Pos.XYZ);
+                typeof(ISubGridBody).Assembly.GetType("AtlasCore.Physics.SubGridBody").GetProperty("PrevPosition").SetValue(body,body.Position.Clone());
+                riders[who.EntityId]=new CarrierState{BodyId=body.Id,LastLocalPos=local,LastContactMs=api.World.ElapsedMilliseconds};
+                body.SetPose(level.AddCopy(0,above-by,0),new AtlasQuatD(0,0,0,1));
+                typeof(ISubGridBody).Assembly.GetType("AtlasCore.Runtime.CollisionPatches").GetMethod("ApplyEntityCarry",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static).Invoke(null,new object[]{AtlasGridRegistry.ForSide(EnumAppSide.Server),api.World});
+                double now=who.Pos.Y,want=stays?land:was-by;Log($"{what}: {was-land:F2} above the quay, the deck goes down by {by}, then {now-land:F2}");
+                if(Math.Abs(now-want)>.01)wrong.Add(what);riders.TryRemove(who.EntityId,out var _);
+            }
+            Check(wrong.Count==0,$"a deck that drops away takes nobody into the land, and leaves nobody behind who stands on it ({wrong.Count} of {asked} wrong)");
+            Done();
+        }
     }
 }

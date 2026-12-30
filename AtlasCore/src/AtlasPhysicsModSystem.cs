@@ -1960,6 +1960,7 @@ namespace AtlasCore
         public IReadOnlyCollection<ISpan> Spans => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Spans.Values.ToArray() ?? Array.Empty<ISpan>();
         public ISpan GetSpan(Guid id) => AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server)?.Spans.TryGetValue(id, out var s) == true ? s : null;
         public ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks = null, IReadOnlyList<Vec3d> towers = null) => spans?.Add(spec, aLeft, aRight, bLeft, bRight, length, planks, towers);
+        public ISpan AddSpan(SpanSpec spec, RopeEnd aLeft, RopeEnd aRight, RopeEnd bLeft, RopeEnd bRight, double length, bool[] planks, IReadOnlyList<RopeEnd> towers) => spans?.Add(spec, aLeft, aRight, bLeft, bRight, length, planks, towers);
         public void RemoveSpan(Guid id) => spans?.Remove(id);
         public void SetSpanLength(Guid id, double length) => spans?.SetLength(id, length);
         public void SetSpanPlanks(Guid id, bool[] planks) => spans?.SetPlanks(id, planks);

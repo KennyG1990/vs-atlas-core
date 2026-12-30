@@ -178,6 +178,14 @@ namespace AtlasCore.Physics
     {
         public readonly List<Basin> Basins = new();
         public readonly List<GasBag> Bags = new();
+        /// <summary>How many pieces of cloth there are, with air in them or not, and for each bag which of them it is. Worlds saved before cloth without air stopped being a bag name the heat of every piece.</summary>
+        int pieces; readonly List<int> pieceOf = new();
+        /// <summary>Gives the bags the heat they were saved with.</summary>
+        internal void Warm(double[] saved)
+        {
+            bool all = saved.Length == pieces && pieces != Bags.Count;
+            for (int i = 0; i < Bags.Count; i++) if ((all ? pieceOf[i] : i) is var k && k < saved.Length) Bags[i].Celsius = saved[k];
+        }
         /// <summary>Hull-wide bottom shape surface shared by buoyancy, drag panels, and client hull meshing.</summary>
         public HullShape Hull { get; private set; }
         public Panel[] Panels = Array.Empty<Panel>();
@@ -335,6 +343,9 @@ namespace AtlasCore.Physics
                             seen[j] = true; todo.Push(j);
                         }
                     }
+                    // Cloth with no air in it is only cloth: it weighs something and stands in the wind. Below the highest mouth of a balloon there can be dozens of such pieces.
+                    map.pieces++; if (bag.Cells.Count == 0) continue;
+                    map.pieceOf.Add(map.pieces - 1);
                     bag.Volume = bag.Cells.Count + bag.Cloth.Count;
                     bag.LocalCentre = new Vec3d(sx / bag.Volume, sy / bag.Volume, sz / bag.Volume);
                     foreach (var part in new[] { bag.Cells, bag.Cloth }) foreach (var c in part)
