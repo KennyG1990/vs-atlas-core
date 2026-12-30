@@ -378,7 +378,7 @@ namespace AtlasCore.Api
         IReadOnlyDictionary<string, string> Tags { get; }
 
         /// <summary>
-        /// A mod may use any key. Three of them mean something here. <c>atlasClaimOwners</c>: the player ids of those whose own this body is, with commas between them. <c>atlasClaimGroups</c>: the same for groups of the game, by their numbers. <c>atlasWhole</c>: this body loses no blocks when it strikes something, or with 0 it does. A body with owners or groups and without <c>atlasWhole</c> stays whole.
+        /// A mod may use any key. Three of them mean something here. <c>atlasClaimOwners</c>: the player ids of those whose own this body is, with commas between them; whoever is in a group with one of them right now counts as well. <c>atlasClaimGroups</c>: the same for groups of the game, by their numbers. <c>atlasWhole</c>: this body loses no blocks when it strikes something, or with 0 it does. A body with owners or groups and without <c>atlasWhole</c> stays whole.
         /// With owners or groups the body can turn into blocks on their land, and a land claim protects the blocks aboard like those on
         /// the ground, from everybody but them. Without either nobody is kept from them, wherever the body is. <c>World.Claims.TestAccess</c> gives the same answer for a block aboard.
         /// </summary>

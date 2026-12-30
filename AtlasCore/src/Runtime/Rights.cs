@@ -35,11 +35,21 @@ namespace AtlasCore.Runtime
             claimant = claim.LastKnownOwnerName; return EnumWorldAccessResponse.LandClaimed;
         };
 
+        /// <summary>
+        /// Is this player in a group with one of the owners right now? The game knows that of owners who are not there as well, so no mod has to keep a list of its crew.
+        /// Only the server knows it. A player's own game lets whoever is in any group at all try, and the server has the last word.
+        /// </summary>
+        static bool Mates(ICoreAPI api, IPlayer player, IEnumerable<string> owners)
+        {
+            var mine = player.Groups?.Where(g => g is { GroupUid: > 0, Level: not EnumPlayerGroupMemberShip.None }).Select(g => g.GroupUid).ToList(); if (mine is not { Count: > 0 }) return false; if (api is not ICoreServerAPI server) return true;
+            return owners.Any(o => server.PlayerData.GetPlayerDataByUid(o)?.PlayerGroupMemberships is { } theirs && mine.Any(g => theirs.TryGetValue(g, out var m) && m is { Level: not EnumPlayerGroupMemberShip.None }));
+        }
+
         /// <summary>The claim that keeps this player from this block aboard. Nothing when they may, and for every block that is not aboard.</summary>
         static LandClaim Foreign(ICoreAPI api, IPlayer player, BlockPos pos, EnumBlockAccessFlags what)
         {
             if (Berths.At(api.Side, pos) is not { } body || !Named(body, Owners).Any() && !GroupsOf(body).Any()) return null;
-            if (Named(body, Owners).Contains(player.PlayerUID) || GroupsOf(body).Any(g => player.GetGroup(g) is { Level: not EnumPlayerGroupMemberShip.None })) return null;
+            if (Named(body, Owners).Contains(player.PlayerUID) || GroupsOf(body).Any(g => player.GetGroup(g) is { Level: not EnumPlayerGroupMemberShip.None }) || Mates(api, player, Named(body, Owners))) return null;
             bool use = what == EnumBlockAccessFlags.Use;
             if (player.WorldData?.CurrentGameMode == EnumGameMode.Creative && player.HasPrivilege(use ? Privilege.useblockseverywhere : Privilege.buildblockseverywhere)) return null;
             if (Berths.Real(api.Side, pos) is not { } at || api.World.Claims?.Get(at) is not { Length: > 0 } claims) return null;
