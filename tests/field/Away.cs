@@ -40,7 +40,7 @@ public sealed partial class FieldChecks
 
         // Another world from the same save.
         var other=new SideRegistry(EnumAppSide.Server);AtlasSaveStore.DeserializeInto(AtlasSaveStore.Serialize(reg),other,api.World);var away=typeof(SideRegistry).GetProperty("Away",hidden).GetValue(other);
-        var saved=(Vec3d)away.GetType().GetMethod("Where",hidden).Invoke(away,new object[]{other,"sailor",ba});Check(saved!=null && Off(saved,ship.LocalToWorld(stood))<.01,"the place aboard is in the save");
+        var saved=(Vec3d)away.GetType().GetMethod("Where",hidden).Invoke(away,new object[]{other,"sailor",ba,null});Check(saved!=null && Off(saved,ship.LocalToWorld(stood))<.01,"the place aboard is in the save");
 
         // The ship is gone: the ground below it, not the air.
         var where=ship.LocalToWorld(stood);physics.RemoveBody(ship.Id);back=game.GetJoinPosition(sailor.Client).XYZ;Log($"without a ship they are {back.Y-o.Y-21:F2} above the land");
@@ -50,6 +50,24 @@ public sealed partial class FieldChecks
         var boat=Deck("away lands",new Vec3d(o.X+10,o.Y+24,o.Z+26));var mate=Somebody("mate",boat.LocalToWorld(stood),boat);Leave(mate.Who);
         boat.SetPose(boat.Position.AddCopy(3,0,2),new AtlasQuatD(0,0,0,1));bool landed=physics.Settle(boat.Id);back=game.GetJoinPosition(mate.Client).XYZ;var under=ba.GetBlock(new BlockPos((int)Math.Floor(back.X),(int)Math.Floor(back.Y-.2),(int)Math.Floor(back.Z),0));
         Log($"landed {landed}, under their feet is {under.Code}");Check(landed && under.Code.Path.StartsWith("planks") && back.Y-Math.Floor(back.Y)<.1,"when the ship has landed they stand on its blocks");
+
+        // Another mod lays the ship up by itself: she came in at an angle, and her blocks stand squared to the grid.
+        var berth=Deck("away berth",new Vec3d(o.X+22,o.Y+24,o.Z+26));var cook=Somebody("cook",berth.LocalToWorld(stood),berth);Leave(cook.Who);
+        berth.SetPose(berth.Position,new AtlasQuatD(0,Math.Sin(.26),0,Math.Cos(.26)));int oak=Id("planks-oak-ud");var corner=P(22,24,26);for(int x=0;x<5;x++)for(int z=0;z<5;z++)ba.SetBlock(oak,corner.AddCopy(x,0,z));
+        var lay=berth.LocalToWorld(stood);physics.MoveRopesAshore(berth.Id,l=>corner.ToVec3d().Add(l.X,l.Y,l.Z),c=>corner.AddCopy(c.X,c.Y,c.Z));physics.RemoveBody(berth.Id);back=game.GetJoinPosition(cook.Client).XYZ;var want=corner.ToVec3d().Add(stood.X,stood.Y,stood.Z);
+        Log($"laid up at an angle: {Off(back,want):F2} from the spot on the blocks, {Off(lay,want):F2} would be where the deck lay last");Check(Off(back,want)<.1 && Off(lay,want)>.5,"when a mod has laid the ship up they stand on their spot of its blocks");
+
+        // She has sunk: twenty blocks of water over her deck.
+        int water=Id("water-still-7");var wreck=Deck("away sunk",new Vec3d(o.X+30,o.Y+22,o.Z+40));var cabin=Somebody("cabin",wreck.LocalToWorld(stood),wreck);Leave(cabin.Who);var diver=Somebody("diver",wreck.LocalToWorld(stood),wreck);
+        void Sea(int with){for(int y=22;y<44;y++)for(int x=29;x<36;x++)for(int z=39;z<46;z++)ba.SetBlock(with,P(x,y,z),BlockLayersAccess.Fluid);}
+        Sea(water);Leave(diver.Who);var swims=game.GetJoinPosition(cabin.Client).XYZ;var dives=game.GetJoinPosition(diver.Client).XYZ;Sea(0);
+        Log($"the deck is at {wreck.LocalToWorld(stood).Y-o.Y:F2}, the sea at 44: the sailor comes up at {swims.Y-o.Y:F2}, the diver at {dives.Y-o.Y:F2}");
+        Check(swims.Y-o.Y>43 && swims.Y-o.Y<44.5,"who left on a ship that has sunk since comes up at the surface");Check(Off(dives,wreck.LocalToWorld(stood))<.01,"who left under water is under water again");
+
+        // A load is no ship: somebody else has taken it home.
+        var load=Deck("away load",new Vec3d(o.X+34,o.Y+30,o.Z+8));load.SetTag("atlasLoose","1");var rider=Somebody("rider",load.LocalToWorld(stood),load);Leave(rider.Who);load.SetPose(load.Position.AddCopy(-20,0,40),new AtlasQuatD(0,0,0,1));
+        bool Along()=>!ReferenceEquals(game.GetJoinPosition(rider.Client),rider.Who.Entity.Pos);bool open=Along();var at=load.Position.AsBlockPos;var house=LandClaim.CreateClaim("House",1);house.OwnedByPlayerUid="house";house.Areas.Add(new Cuboidi(at.AddCopy(-6,-6,-6),at.AddCopy(6,6,6)));
+        api.World.Claims.Add(house);bool shut=Along();api.World.Claims.Remove(house);Check(open && !shut,"who stood on a load comes along with it, but not into somebody's claim");physics.RemoveBody(load.Id);
 
         // Whoever flies through everything keeps the deck they stood on last. They left somewhere else.
         var high=Deck("away high",new Vec3d(o.X+4,o.Y+60,o.Z+8));var ghost=Somebody("ghost",high.LocalToWorld(stood),high);ghost.Who.Entity.Pos.SetPos(o.X+4,o.Y+100,o.Z+8);Leave(ghost.Who);

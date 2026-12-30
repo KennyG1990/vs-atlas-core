@@ -643,7 +643,7 @@ namespace AtlasCore.Api
         IRope[] PartRope(Guid id, double along);
         /// <summary>Calls end A end B and the other way round. Nothing moves.</summary>
         void TurnRope(Guid id);
-        /// <summary>A body becomes blocks of the world: ties its ropes to those instead.</summary>
+        /// <summary>A body becomes blocks of the world: ties its ropes to those instead. Whoever left the game aboard comes back on them, too. To be called before the body is removed.</summary>
         void MoveRopesAshore(Guid body, System.Func<Vec3d, Vec3d> knot, System.Func<BlockPos, BlockPos> block);
         /// <summary>Gives the rope a swing: the speed at end B, less and less towards end A.</summary>
         void ThrowRope(Guid id, Vec3d speed);

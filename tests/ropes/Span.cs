@@ -499,6 +499,14 @@ static class SpanBench
             Check("one torn cable is put back, " + what, before == (right ? 2 : 1) && !not && did && torn.State == 0 && !torn.Mend(right) && level < .25 && apart < .05 && fast < 8 && most < .5 && Math.Abs(torn.Strain - good.Strain) < .02, $"after 4 s one side {level:0.00} lower at most, in the end {apart:0.000} from a whole one, fastest {fast:0.0} blocks a second, pull {most:P0} at most, then {torn.Strain:P1} and {good.Strain:P1}");
         }
 
+        // Torn on one side and off its post on the other: there is nothing whole to mend it by.
+        foreach (bool cutFirst in new[] { true, false }) foreach (bool right in new[] { false, true })
+        {
+            var r = new Ribbon(0, 1.4, 12.87, .35, 18, 39240, .08); r.Lay(new V3(.5, .78, 0), new V3(.5, .78, 1.4), new V3(12.5, .78, 0), new V3(12.5, .78, 1.4)); void Run(double s) { for (double t = 0; t < s; t += Dt) r.Step(Dt, default); }
+            Run(4); if (cutFirst) r.SeverCable(right, r.N / 2); else r.ReleaseAnchor(right ? 0 : 1); Run(2); if (cutFirst) r.ReleaseAnchor(right ? 0 : 1); else r.SeverCable(right, r.N / 2); Run(2); int was = r.State; bool did = r.Mend(false) | r.Mend(true);
+            Check($"a bridge torn on both sides is not called whole, the {(right ? "right" : "left")} cable cut {(cutFirst ? "before" : "after")} the other post is gone", !did && r.State != 0, $"state {was}, then {r.State}, mended {did}");
+        }
+
         // The same under a main cable. Torn, the deck hangs blocks too low from its own ropes, and the hangers have to take it up again without throwing it.
         foreach (double span in new[] { 12.0, 20, 30 }) foreach (double tall in new[] { 4.0, 8 }) foreach (var (what, breaks, stretch) in new[] { ("flax", 39240.0, .08), ("chain", 98100, .02) }) foreach (double kg in new[] { 0.0, 80 })
         {

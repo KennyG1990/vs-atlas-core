@@ -23,7 +23,7 @@ def build(name, sources, refs=(), folder=None, rig_version=None):
     deps = [game/'VintagestoryAPI.dll',game/'VintagestoryLib.dll',
             *[game/'Mods'/f'{s}.dll' for s in ('VSEssentials','VSSurvivalMod','VSCreativeMod')],
             *[game/'Lib'/f'{s}.dll' for s in ('0Harmony','Newtonsoft.Json','protobuf-net','cairo-sharp','OpenTK.Mathematics','OpenTK.Graphics','OpenTK.Core')], *refs]
-    xml = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><EnableDefaultItems>false</EnableDefaultItems><AllowUnsafeBlocks>true</AllowUnsafeBlocks><DefineConstants>'+('FIELD_STANDALONE' if name=='Trebuchet' else '')+'</DefineConstants></PropertyGroup><ItemGroup>'
+    xml = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><EnableDefaultItems>false</EnableDefaultItems><AllowUnsafeBlocks>true</AllowUnsafeBlocks><AssemblyVersion>1.0.0.0</AssemblyVersion><DefineConstants>'+('FIELD_STANDALONE' if name=='Trebuchet' else '')+'</DefineConstants></PropertyGroup><ItemGroup>'
     xml += ''.join(f'<Reference Include="{p.stem}"><HintPath>{html.escape(str(p))}</HintPath><Private>false</Private></Reference>' for p in deps)
     xml += ''.join(f'<Compile Include="{html.escape(str(p))}"/>' for p in sorted(sources))
     project=work/(name+'.csproj')
