@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Linq;
 using AtlasCore.Api;
 using AtlasCore.Physics;
+using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 
 static class SpanBench
@@ -587,6 +588,15 @@ static class SpanBench
             void Go(Ribbon r, V3 by) { for (int i = 0; i < 100; i++) { r.AtBL += by * .01; r.AtBR += by * .01; r.Wake(); r.Step(Dt, default); } for (int i = 0; i < 300; i++) { r.Wake(); r.Step(Dt, default); } }
             double Most(Ribbon r) => Math.Max(r.Pull.Max(p => p.Length), r.Tension) / 9.81;
             var ship = To(27); double level = Most(ship), was = ship.L[15].Y; Go(ship, new V3(0, -1, 0)); double one = Most(ship); Go(ship, new V3(0, -3, 0)); double four = Most(ship), sunk = ship.L[^2].Y; Go(ship, new V3(0, 4, 0)); double back = Most(ship), again = ship.L[15].Y; Go(ship, new V3(0, 2, 0)); double up = Most(ship);
+            // One cable is cut. The deck hangs on its own ropes from then on, and the towers, also those on a ship, feel nothing more.
+            var torn = To(27); double tops = torn.TopPull.Max(p => p.Length); torn.SeverCable(false, 15); double atOnce = torn.TopPull.Max(p => p.Length); for (int i = 0; i < 40; i++) { torn.Wake(); torn.Step(Dt, default); } double later = torn.TopPull.Max(p => p.Length);
+            Check("a cut suspension bridge no longer pulls at its towers", tops > 1000 && atOnce == 0 && later == 0, $"{tops:0} N at the hardest when whole, {atOnce:0} when cut, {later:0} a second later");
+            // A part of the ship becomes a body of its own, with one end of the deck and one tower on it.
+            var yard = new AtlasCore.Runtime.SideRegistry(EnumAppSide.Server); Guid hull = Guid.NewGuid(), piece = Guid.NewGuid(); RopeEnd To2(int x, int y, int z) => RopeEnd.ToBody(hull, new Vec3d(x + .5, y + .5, z + .5), new BlockPos(x, y, z, 0));
+            var split = new Span(new SpanSpec { Style = SpanStyle.Suspension, Width = 1.4, SlatKgPerBlock = 27, Cable = new RopeSpec { Breaks = 245250, KgPerBlock = 2, Stretch = .02 } }, To2(0, 0, 0), To2(0, 0, 2), To2(9, 0, 0), To2(9, 0, 2), 30 * 1.015, null, new[] { new V3(0, 4, 0), new V3(0, 4, 1.4), new V3(30, 4, 0), new V3(30, 4, 1.4) });
+            for (int k = 0; k < 4; k++) split.Tops[k] = To2(k < 2 ? 0 : 9, 4, k % 2 * 2); yard.Spans[split.Id] = split; new AtlasCore.Runtime.SpanYard(null, yard, null).Along(hull, piece, new() { (0, 0, 0), (0, 4, 2), (5, 5, 5) });
+            string Whose(IEnumerable<RopeEnd> all) => string.Concat(all.Select(e => e.BodyId == piece ? "p" : e.BodyId == hull ? "h" : "?"));
+            Check("ends and towers of a bridge go along with the part of a ship they stand on", Whose(split.Ends) == "phhh" && Whose(split.Tops) == "hphh", $"ends {Whose(split.Ends)}, towers {Whose(split.Tops)}");
             // Saved while the ship is low: when it comes up again the hangers are as they were built.
             RopeEnd On(double x, double y, double z) => RopeEnd.ToWorld(new Vec3d(x, y, z), new BlockPos((int)x, (int)y, (int)z, 0));
             var kept = new Span(new SpanSpec { Style = SpanStyle.Suspension, Width = 1.4, SlatKgPerBlock = 27, Cable = new RopeSpec { Breaks = 245250, KgPerBlock = 2, Stretch = .02 } }, On(0, 0, 0), On(0, 0, 1.4), On(30, 0, 0), On(30, 0, 1.4), 30 * 1.015, null, new[] { new V3(0, 4, 0), new V3(0, 4, 1.4), new V3(30, 4, 0), new V3(30, 4, 1.4) });

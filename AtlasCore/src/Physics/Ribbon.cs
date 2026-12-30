@@ -68,7 +68,9 @@ namespace AtlasCore.Physics
         public readonly V3[] Pull = new V3[4];
 
         // Dynamic state
-        public int State;                 // 0=Intact, 1=LeftCut, 2=RightCut, 3=HangingFromA, 4=HangingFromB, 5=Collapsed
+        int state;
+        /// <summary>0=Intact, 1=LeftCut, 2=RightCut, 3=HangingFromA, 4=HangingFromB, 5=Collapsed. Only a whole bridge hangs on its towers. From the cut on they feel nothing, also when nobody is near and the bridge is not worked out.</summary>
+        public int State { get => state; set { state = value; if (value != 0) Array.Clear(TopPull); } }
         public double Tension;
         public double Strain;
         public int WorstSeg;
@@ -528,6 +530,7 @@ namespace AtlasCore.Physics
             walls.Clear();
             solids(new V3(ox, oy, oz), new V3(ox + nx - 0.01, oy + ny - 0.01, oz + nz - 0.01), walls);
             // The posts it was tied to stand between its cables. A loose end would hook behind one, with the cable running right through it.
+            // Whatever stands free right at a knot counts as such a post, whoever built it. Rock, and a block with others beside it, stays a wall.
             walls.RemoveAll(w => (w.Shut & 0b110011) == 0 && (Holds(w, AtAL) || Holds(w, AtAR) || Holds(w, (AtAL + AtAR) * .5) || Holds(w, AtBL) || Holds(w, AtBR) || Holds(w, (AtBL + AtBR) * .5)));
             int total = nx * ny * nz;
             if (first == null || first.Length < total) first = new int[total];

@@ -159,7 +159,7 @@ namespace AtlasCore.Physics
             if (!Sim.SingleCable && s.IntactR != null) UnpackBits(s.IntactR, Sim.IntactR);
             if (s.TowerUse is { Length: 4 }) for (int k = 0; k < 4; k++) Used[k] = s.TowerUse[k];
             if (Sim.HasTowers && s.TowerTops is { Length: 12 } && s.TowerTops.All(double.IsFinite)) for (int k = 0; k < 4; k++) Sim.Tops[k] = new V3(s.TowerTops[k * 3], s.TowerTops[k * 3 + 1], s.TowerTops[k * 3 + 2]);
-            if (s.TowerPull is { Length: 12 }) for (int k = 0; k < 4; k++) Sim.TopPull[k] = new V3(s.TowerPull[k * 3], s.TowerPull[k * 3 + 1], s.TowerPull[k * 3 + 2]);
+            if (Sim.State == 0 && s.TowerPull is { Length: 12 }) for (int k = 0; k < 4; k++) Sim.TopPull[k] = new V3(s.TowerPull[k * 3], s.TowerPull[k * 3 + 1], s.TowerPull[k * 3 + 2]);
             Sim.UpdateBounds();
         }
 
