@@ -128,11 +128,12 @@ namespace AtlasCore.Runtime
             double stepLimit = System.Math.Max(0.55, stepHeight), stride = -1;
             bool aboard = reg.EntityCarriers.TryGetValue(entity.EntityId, out var stood) && entity.World.ElapsedMilliseconds - stood.LastContactMs < 200;
 
-            if (aboard && entity.CollidedHorizontally && entityPos.Motion.Y <= 0)
+            if ((aboard || !reg.Spans.IsEmpty && reg.SpanCarriers.TryGetValue(entity.EntityId, out var hung) && entity.World.ElapsedMilliseconds - hung.LastContactMs < 200) && entity.CollidedHorizontally && entityPos.Motion.Y <= 0)
             {
                 // The game knows of no deck and believes them to be sinking, so land that is level with the deck stops them like a wall. Once more without the sinking, and they walk ashore.
-                var on = new Vec3d(); double sinking = entityPos.Motion.Y; bool stands = entity.CollidedVertically; level = true; entityPos.Motion.Y = 0;
-                try { __instance.ApplyTerrainCollision(entity, entityPos, dtFactor, ref on, stepHeight, yExtra); } finally { level = false; entityPos.Motion.Y = sinking; }
+                // From a finger's breadth higher, because an edge of up to a hundredth is a wall as well, and too low for the game to step up.
+                var on = new Vec3d(); double sinking = entityPos.Motion.Y, feet = entityPos.Y; bool stands = entity.CollidedVertically; level = true; entityPos.Motion.Y = 0; entityPos.Y = feet + Lip;
+                try { __instance.ApplyTerrainCollision(entity, entityPos, dtFactor, ref on, stepHeight, yExtra); } finally { level = false; entityPos.Motion.Y = sinking; entityPos.Y = feet; }
                 if (System.Math.Abs(on.X - newPosition.X) + System.Math.Abs(on.Z - newPosition.Z) > 1e-6) { newPosition.Set(on.X, startW.Y, on.Z); endW = newPosition.Clone(); } else (entity.CollidedHorizontally, entity.CollidedVertically) = (true, stands);
             }
 
@@ -229,7 +230,8 @@ namespace AtlasCore.Runtime
                 if (entityPos.Motion.Y < 0.0) entityPos.Motion.Y = 0.0;
                 entity.OnGround = true;
                 // Beside a ladder the game counts them as climbing and presses nobody down. If they had landed all the same, every moment anew, it would neither let them walk nor climb.
-                entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
+                // On the way up a step they have not landed either. The game looks for the step from higher up then, no longer finds a low one, and lets them drop.
+                if (newPosition.Y <= bestTop + 1e-3) entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
                 reg.EntityCarriers[entity.EntityId] = new CarrierState
                 {
                     BodyId = bestBody.Id,
@@ -256,6 +258,8 @@ namespace AtlasCore.Runtime
             double stepReach = System.Math.Max(0.65, stepHeight);
             bool wasOnSpan = reg.SpanCarriers.TryGetValue(entity.EntityId, out var prevSpan) && entity.World.ElapsedMilliseconds - prevSpan.LastContactMs < 250;
 
+            // The rail holds them on the way up a step too, as high as somebody has to jump to get over it.
+            bool climbing = Climbs(entity, stepHeight);
             Span bestSpan = null;
             double bestY = double.MinValue;
             double bestU = 0, bestV = 0;
@@ -266,7 +270,7 @@ namespace AtlasCore.Runtime
                 if (!span.Sim.QueryFoot(newPosition.X, entityPos.Y, newPosition.Z, entHalf, out _, out double u, out double v, out var surf, out var norm, out _, out _))
                     continue;
                 double topY = surf.Y;
-                if (entityPos.Y + 0.12 >= topY - stepReach && newPosition.Y <= topY + 0.08 && topY > bestY)
+                if (entityPos.Y + 0.12 >= topY - stepReach && newPosition.Y <= topY + (climbing && wasOnSpan && prevSpan.SpanId == span.Id ? Rail : 0.08) && topY > bestY)
                 {
                     bestY = topY;
                     bestSpan = span;
@@ -277,19 +281,23 @@ namespace AtlasCore.Runtime
                 }
             }
 
-            // Between the feet and the deck there is land: the bank at its end. It holds them, and on the deck they would stand inside it.
+            // There is land higher than the deck under their feet, or a finger's breadth above them: the bank at its end. It holds them, and on the deck they would stand inside it.
             double feet = newPosition.Y;
-            if (bestSpan != null && feet > bestY + 1e-3 && Highest(entity.World.BlockAccessor, newPosition.X, bestY, feet + .01, newPosition.Z, hw, hd) > bestY + 1e-3) bestSpan = null;
+            if (bestSpan != null && Highest(entity.World.BlockAccessor, newPosition.X, bestY, System.Math.Max(feet, bestY) + .06, newPosition.Z, hw, hd) is var bank && bank > bestY)
+            {
+                bestSpan = null;
+                if (bank > feet && entityPos.Motion.Y <= 0) { newPosition.Y = floorAlready = bank; entityPos.Motion.Y = 0; entity.OnGround = true; entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } }; }
+            }
             if (bestSpan != null && bestY >= floorAlready - 1e-3)
             {
                 // Smooth step-up so walking onto a sagging bridge feels grounded without snapping the camera
                 // From the ground onto its end as well. Whoever comes down on it is held at once.
                 bool climbs = wasOnSpan && prevSpan.SpanId == bestSpan.Id || entity.OnGround && entityPos.Motion.Y > -.1;
-                newPosition.Y = climbs ? System.Math.Min(bestY, System.Math.Max(newPosition.Y, entityPos.Y + 0.12 * System.Math.Max(0.25, dtFactor))) : bestY;
-                if (Climbs(entity, stepHeight)) newPosition.Y = System.Math.Max(newPosition.Y, feet);
+                newPosition.Y = System.Math.Max(floorAlready, climbs ? System.Math.Min(bestY, System.Math.Max(newPosition.Y, entityPos.Y + 0.12 * System.Math.Max(0.25, dtFactor))) : bestY);
+                if (climbing) newPosition.Y = System.Math.Max(newPosition.Y, feet);
 
                 // Soft handrail lateral guard when intact handrails exist (can still jump over)
-                if (bestSpan.Spec.HasHandrails && bestSpan.Sim.State == 0 && !bestSpan.Sim.SingleCable && System.Math.Abs(bestV) > 0.88 && entityPos.Y < bestY + 0.55)
+                if (bestSpan.Spec.HasHandrails && bestSpan.Sim.State == 0 && !bestSpan.Sim.SingleCable && System.Math.Abs(bestV) > 0.88 && entityPos.Y < bestY + Rail)
                 {
                     double clampedV = System.Math.Sign(bestV) * 0.88;
                     if (bestSpan.Sim.SampleSurface(bestU, clampedV, out _, out _, out _))
@@ -309,7 +317,7 @@ namespace AtlasCore.Runtime
 
                 if (entityPos.Motion.Y < 0.0) entityPos.Motion.Y = 0.0;
                 entity.OnGround = true;
-                entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
+                if (newPosition.Y <= bestY + 1e-3) entity.CollidedVertically = entity is not EntityAgent { Controls: { IsClimbing: true } };
 
                 reg.SpanCarriers[entity.EntityId] = new SpanCarrierState
                 {
@@ -329,6 +337,11 @@ namespace AtlasCore.Runtime
         /// <summary>In the air over the deck, on the way down again: a jump does not end the ride. The same rule holds for the player on their own screen.</summary>
         static bool Leaps(SideRegistry reg, Entity e, CarrierState ride, Vec3d at, long since) => since < 2500 && e is not EntityPlayer && !e.OnGround && !e.Swimming && reg.Bodies.TryGetValue(ride.BodyId, out var b) && b.BlockCount > 0 && b.WorldToLocal(at) is var l &&
             l.X > b.LocalMin.X - .5 && l.X < b.LocalMax.X + .5 && l.Z > b.LocalMin.Z - .5 && l.Z < b.LocalMax.Z + .5 && l.Y > b.LocalMin.Y && l.Y < b.LocalMax.Y + 4;
+
+        /// <summary>So high above the deck the handrail of a bridge still holds.</summary>
+        const double Rail = .55;
+        /// <summary>The game steps up from a hundredth on. What is lower is no step.</summary>
+        const double Lip = .011;
 
         /// <summary>A deck steeper than some forty degrees is no place to stand.</summary>
         const double Slope = .766;
@@ -465,7 +478,8 @@ namespace AtlasCore.Runtime
                 {
                     if (span.Sim.QueryFoot(centerW.X, feetY, centerW.Z, halfW, out _, out _, out _, out var surf, out _, out _, out _))
                     {
-                        if (feetY < surf.Y - 0.01 && headY > surf.Y - Ribbon.SlatThick * 2) { __result = true; return; }
+                        // Whether there is room to step up is asked without touching. A deck that lies a step higher at most is no wall then, they are lifted onto it.
+                        if (feetY < surf.Y - (alsoCheckTouch ? 0.01 : 0.65) && headY > surf.Y - Ribbon.SlatThick * 2) { __result = true; return; }
                     }
                 }
             }

@@ -19,14 +19,14 @@ static class DeckBench
     internal sealed class Scene
     {
         public readonly SubGridBody Sled; public readonly Span Bridge; readonly IWorldAccessor world; readonly Land land; readonly List<Span> decks; public double Work, Aboard; public int Steps;
-        public Scene(double kg, double breaks, double stretch, double x, double y, double wide = 2.4, bool runners = false)
+        public Scene(double kg, double breaks, double stretch, double x, double y, double wide = 2.4, bool runners = false, double slack = 1.02, double behind = .2, bool rails = false)
         {
             HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear(); HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>(); world = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>();
             var rock = HungBench.Make(1, "rock", 0, EnumBlockMaterial.Stone, false); var wood = HungBench.Make(2, "planks", 0, EnumBlockMaterial.Wood, false); wood.Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse(FormattableString.Invariant($"{{\"atlasMass\":{kg / 8}}}")));
             land = HungBench.Ground(world, rock, (px, py, pz) => py == 9 && (px < 8 || px >= 24)); double l = 10 - wide / 2, r = 10 + wide / 2;
-            var ends = new[] { new Vec3d(7.8, 10, l), new Vec3d(7.8, 10, r), new Vec3d(24.2, 10, l), new Vec3d(24.2, 10, r) }.Select(v => RopeEnd.ToWorld(v, v.AsBlockPos)).ToArray();
-            Bridge = new Span(new SpanSpec { Width = wide, SlatKgPerBlock = 18, Cable = new RopeSpec { KgPerBlock = 2.4, Breaks = breaks, Stretch = stretch } }, ends[0], ends[1], ends[2], ends[3], 16.4 * 1.02, null, null);
-            Bridge.Sim.Lay(new V3(7.8, 10, l), new V3(7.8, 10, r), new V3(24.2, 10, l), new V3(24.2, 10, r)); for (int i = 0; i < 400; i++) Bridge.Sim.Step(Dt, default); decks = new() { Bridge };
+            var ends = new[] { new Vec3d(8 - behind, 10, l), new Vec3d(8 - behind, 10, r), new Vec3d(24 + behind, 10, l), new Vec3d(24 + behind, 10, r) }.Select(v => RopeEnd.ToWorld(v, v.AsBlockPos)).ToArray();
+            Bridge = new Span(new SpanSpec { HasHandrails = rails, Width = wide, SlatKgPerBlock = 18, Cable = new RopeSpec { KgPerBlock = 2.4, Breaks = breaks, Stretch = stretch } }, ends[0], ends[1], ends[2], ends[3], (16 + 2 * behind) * slack, null, null);
+            Bridge.Sim.Lay(new V3(8 - behind, 10, l), new V3(8 - behind, 10, r), new V3(24 + behind, 10, l), new V3(24 + behind, 10, r)); for (int i = 0; i < 400; i++) Bridge.Sim.Step(Dt, default); decks = new() { Bridge };
             Sled = new SubGridBody(Guid.NewGuid(), "sled", new Vec3d(), world); for (int i = 0; i < 4; i++) for (int z = 0; z < 2; z++) Sled.SetBlock(i, 0, z, "game:planks"); _ = Sled.Map; Sled.SetPose(Sled.Position + (new Vec3d(x, y, 9) - Sled.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1));
         }
         public SubGridBody Cargo;
