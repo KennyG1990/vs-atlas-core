@@ -185,6 +185,8 @@ namespace AtlasCore.Physics
         /// <summary>Optional per-foot anisotropic gear/runner axis (0 = normal, 1..2 = wheel X/Z, 4..9 = runner grade 0..2 X/Z); null when body has none.</summary>
         internal byte[] FootRoll;
         public (int X, int Y, int Z)[] Rim = Array.Empty<(int, int, int)>();      // corners of every open side and top: what bumps into walls and ceilings
+        /// <summary>What hangs on a block of the body stands on the ground with the corners of its own box: eight for each, the four lower ones first.</summary>
+        internal V3[] Hung = Array.Empty<V3>();
         /// <summary>The same, sorted into chunks of 8 x 8 x 8: what has nothing near it is passed over as a whole.</summary>
         internal Chunk[] Chunks = Array.Empty<Chunk>();
         internal (int X, int Y, int Z)[] Outer = Array.Empty<(int, int, int)>();  // blocks with an open side or underside: what can touch land or another body first
@@ -218,7 +220,7 @@ namespace AtlasCore.Physics
         internal static readonly (int Dx, int Dy, int Dz)[] FaceDirs = { (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1) };
 
         /// <summary>Of a cell, all that the shape needs to know.</summary>
-        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false, HullProfile Hull = HullProfile.None, byte RollAxis = 0, double CrushDepth = double.PositiveInfinity);
+        internal readonly record struct Cell(int X, int Y, int Z, bool Tight, bool Cloth, bool Hard, double Fill, double Wet, Carved Carved = null, bool OwnWind = false, bool Leafy = false, HullProfile Hull = HullProfile.None, byte RollAxis = 0, double CrushDepth = double.PositiveInfinity, Vintagestory.API.MathTools.Cuboidd Hung = null);
 
         /// <summary>
         /// For the wind: panels that lie within four blocks of each other and look nearly the same way, taken as one. The wind does not differ between them, and a balloon has thousands.
@@ -237,7 +239,7 @@ namespace AtlasCore.Physics
 
         internal static HullMap Build(IReadOnlyCollection<VoxelCell> cells, HullMap old)
         {
-            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy, c.Hull, c.RollAxis, c.CrushDepth);
+            var all = new Cell[cells.Count]; int k = 0; foreach (var c in cells) all[k++] = new Cell(c.X, c.Y, c.Z, c.Tight, c.Cloth, c.Boxes.Length > 0, c.Fill, c.Wet, c.Carved, false, c.Leafy, c.Hull, c.RollAxis, c.CrushDepth, c.Hung);
             var map = Build(all); map.Inherit(old); return map;
         }
 
@@ -533,6 +535,11 @@ namespace AtlasCore.Physics
             // What can touch something: feet, corners and outer blocks. All of it lies within the grid, so plain marks do instead of sets.
             var hard = new bool[n]; foreach (var c in cells) if (c.Hard) hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = true;
             (map.hardGrid, map.gx0, map.gy0, map.gz0, map.gnx, map.gny, map.gnz) = (hard, x0, y0, z0, nx, ny, nz);
+            foreach (var c in cells) if (c.Hung is { } h)
+            {
+                if (ReferenceEquals(hard, map.hardGrid)) hard = (bool[])hard.Clone(); hard[I(c.X - x0, c.Y - y0, c.Z - z0)] = false; int m = map.Hung.Length; Array.Resize(ref map.Hung, m + 8);
+                for (int k = 0; k < 8; k++) map.Hung[m + k] = new V3(c.X + ((k & 1) == 0 ? h.X1 : h.X2), c.Y + (k < 4 ? h.Y1 : h.Y2), c.Z + ((k & 2) == 0 ? h.Z1 : h.Z2));
+            }
             var there = new bool[n]; bool anyRoll = false; foreach (var c in cells) { if (!c.Leafy) there[I(c.X - x0, c.Y - y0, c.Z - z0)] = true; if (c.RollAxis != 0 && c.Hard) anyRoll = true; }
             var foot = new bool[n]; var corner = new bool[n]; var cornerRoll = anyRoll ? new byte[n] : null; var feet = new List<(int X, int Y, int Z)>(); var corners = new List<(int X, int Y, int Z)>(); var outer = new List<(int X, int Y, int Z)>(); int up1 = nx * nz;
             void Mark(bool[] on, List<(int X, int Y, int Z)> to, int i) { if (on[i]) return; on[i] = true; to.Add(At(i)); }
@@ -541,7 +548,7 @@ namespace AtlasCore.Physics
                 int i = I(c.X - x0, c.Y - y0, c.Z - z0);
                 if (c.Leafy) continue;
                 if (!there[i + 1] || !there[i - 1] || !there[i + nx] || !there[i - nx] || !there[i - up1]) outer.Add((c.X, c.Y, c.Z));
-                if (!c.Hard) continue;
+                if (!c.Hard || c.Hung != null) continue;
                 for (int k = 0; k < 4; k++)
                 {
                     int a = k & 1, b = k >> 1;
