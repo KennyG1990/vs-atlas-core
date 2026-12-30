@@ -147,7 +147,8 @@ namespace AtlasPlay
                 // From the middle of the top over the edge and down on the side.
                 void Over(double knot, double edge, int block, RopeSpec spec)
                 {
-                    var at = P(knot, 2.06, 6.5); double flat = edge + .06 - knot, down = 1.7; if (ph.AddRope(spec, RopeEnd.ToWorld(at, B(block, 1, 6)), RopeEnd.Loose(), flat + down, flat + down, new[] { at, P(edge + .06, 2.06, 6.5), P(edge + .06, 2.06 - down, 6.5) }) == null) throw new Exception("no rope");
+                    var at = P(knot, 2.06, 6.5); double flat = edge + .06 - knot, down = 1.7; var tied = RopeEnd.ToWorld(at, B(block, 1, 6)); tied.Facing = GameMath.PIHALF;      // as somebody hangs it up who looks along it
+                    if (ph.AddRope(spec, tied, RopeEnd.Loose(), flat + down, flat + down, new[] { at, P(edge + .06, 2.06, 6.5), P(edge + .06, 2.06 - down, 6.5) }) == null) throw new Exception("no rope");
                 }
                 Over(1.5, 2, 1, new RopeSpec()); Over(4.4, 6, 4, new RopeSpec()); Over(9.5, 10, 9, new RopeSpec { Kind = "chain", Chain = true, Texture = "game:block/metal/plate/iron", KgPerBlock = 2.4, Breaks = 98100, Stretch = .02 }); Over(13.5, 14, 13, new RopeSpec { Kind = "ladder", Grip = RopeGrip.Ladder });
                 // On the deck of a ship, up over its rail and down outside.
