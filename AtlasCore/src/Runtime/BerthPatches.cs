@@ -73,6 +73,9 @@ namespace AtlasCore.Runtime
                 Hook(h, game, "NearestPlayer", null, nameof(RealXyz));
             }
 
+            // Who left aboard comes back aboard.
+            Hook(h, AccessTools.Method(typeof(ServerMain), "GetJoinPosition"), "ServerMain.GetJoinPosition", typeof(Away), postfix: nameof(Away.AfterJoinPosition));
+
             // Things and sounds that leave the berth.
             Hook(h, typeof(ServerMain), "SpawnEntity_internal", null, nameof(BeforeSpawn));
             Hook(h, typeof(ServerMain), "PlaySoundAtExceptPlayer", null, nameof(RealSound));

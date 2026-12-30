@@ -269,6 +269,17 @@ namespace AtlasCore.Client
             capi.Input.MouseYaw += turn;
         }
 
+        /// <summary>We are back in the game and left it on this deck. The land around us was loaded for where it was then.</summary>
+        internal void PutAboard(AtlasAboardPacket m)
+        {
+            if (capi.World.Player?.Entity is not { } me || AtlasGridRegistry.ForSide(EnumAppSide.Client) is not { } reg || !Guid.TryParse(m?.BodyId, out var id) || !reg.Bodies.TryGetValue(id, out var body)) return;
+            var l = new Vec3d(m.X, m.Y, m.Z); if (!SubGridBody.IsFinite(l)) return; var to = body.LocalToWorld(l).Add(0, .02, 0); Find();
+            if (physicsFrom != null && me.GetBehavior<EntityBehaviorPlayerPhysics>() is { } phys && physicsFrom.GetValue(phys) is Vec3d p1) p1.Set(to);
+            if (cameraFrom?.GetValue(camera) is Vec3d p2) p2.Set(to);
+            me.Pos.SetPos(to.X, to.Y, to.Z); me.Pos.Motion.Set(0, 0, 0); me.PositionBeforeFalling.Set(to.X, to.Y, to.Z);
+            reg.EntityCarriers[me.EntityId] = new CarrierState { BodyId = id, LastLocalPos = l, LastContactMs = capi.World.ElapsedMilliseconds }; saidAboard = true;
+        }
+
         static double TurnOf(QuaternionD d) { var x = d.RotateVector(new Vec3d(1, 0, 0)); return System.Math.Atan2(-x.Z, x.X); }
 
         /// <summary>A jump does not end the ride: whoever is in the air over a deck keeps the speed they jumped with.</summary>

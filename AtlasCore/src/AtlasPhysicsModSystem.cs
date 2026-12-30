@@ -136,7 +136,7 @@ namespace AtlasCore
             api.Event.SaveGameLoaded += OnSaveGameLoaded;
             api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, OnSaveGameLoaded);
             api.Event.GameWorldSave += OnGameWorldSave;
-            api.Event.PlayerNowPlaying += player => SendFullSync(player);
+            api.Event.PlayerNowPlaying += player => { SendFullSync(player); Returns(player); }; api.Event.PlayerDisconnect += Leaves;
             // Whoever appears or wakes up aboard belongs to the ship at once, also with no player near.
             api.Event.OnEntitySpawn += CollisionPatches.Appears; api.Event.OnEntityLoaded += CollisionPatches.Appears;
             api.Event.OnEntityDespawn += OnEntityDespawn;
@@ -161,7 +161,7 @@ namespace AtlasCore
             clientNet.SetMessageHandler<AtlasBodyRemovePacket>(OnBodyRemovePacket);
             clientNet.SetMessageHandler<AtlasCellsPacket>(OnCellsPacket);
             clientNet.SetMessageHandler<AtlasRopesPacket>(pkt => ropeView?.Receive(pkt)); clientNet.SetMessageHandler<AtlasClothsPacket>(pkt => clothView?.Receive(pkt));
-            clientNet.SetMessageHandler<AtlasSpansPacket>(OnSpansPacket);
+            clientNet.SetMessageHandler<AtlasSpansPacket>(OnSpansPacket); clientNet.SetMessageHandler<AtlasAboardPacket>(m => motion?.PutAboard(m));
             clientNet.SetMessageHandler<AtlasSeaPacket>(pkt => waveView?.Receive(pkt));
 
             clientRenderer = new SubGridRenderer(api);
@@ -1309,6 +1309,32 @@ namespace AtlasCore
             players[from.Entity.EntityId] = (id, l, sapi.World.ElapsedMilliseconds);
         }
 
+        /// <summary>Somebody leaves the game. Where they stood on a ship is kept for when they come back.</summary>
+        void Leaves(IServerPlayer who)
+        {
+            if (who?.Entity is not { } e || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
+            (Guid, Vec3d)? On()
+            {
+                if (!e.Alive) return null;
+                if (players.TryGetValue(e.EntityId, out var r)) return (r.Body, r.Local);
+                if (reg.EntityCarriers.TryGetValue(e.EntityId, out var c)) return (c.BodyId, c.LastLocalPos);
+                // Whoever sits has no deck under their feet, but the seat is on one.
+                if (e.MountedOn != null) foreach (var b in reg.Bodies.Values)
+                    if (b.BlockCount > 0 && b.WorldToLocal(e.Pos.XYZ) is var l && l.X > b.LocalMin.X - .5 && l.X < b.LocalMax.X + .5 && l.Z > b.LocalMin.Z - .5 && l.Z < b.LocalMax.Z + .5 && l.Y > b.LocalMin.Y - .2 && l.Y < b.LocalMax.Y + 2.5) return (b.Id, l);
+                return null;
+            }
+            reg.Away.Leaves(who.PlayerUID, On());
+        }
+
+        /// <summary>Their game has loaded, and the ship has gone on meanwhile. They stand where they stood, and their own game is told: from now on it says itself where they are.</summary>
+        void Returns(IServerPlayer who)
+        {
+            if (AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg || reg.Away.Returns(who?.PlayerUID ?? "") is not { } s || who.Entity is not { Alive: true } e || !reg.Bodies.TryGetValue(s.Body, out var body)) return;
+            var w = body.LocalToWorld(s.At); e.Pos.SetPos(w.X, w.Y, w.Z); e.PositionBeforeFalling.Set(w.X, w.Y, w.Z);
+            players[e.EntityId] = (s.Body, s.At, sapi.World.ElapsedMilliseconds);
+            serverNet?.SendPacket(new AtlasAboardPacket { BodyId = s.Body.ToString("N"), X = (float)s.At.X, Y = (float)s.At.Y, Z = (float)s.At.Z }, who);
+        }
+
         void OnSpanRide(IServerPlayer from, AtlasSpanRidePacket m)
         {
             if (from?.Entity == null || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
@@ -1352,8 +1378,8 @@ namespace AtlasCore
             }
             foreach (var (eid, r) in players)
             {
-                // Silence means a bad line or a frozen game, not that they left: a game says so when its player leaves the deck. Until then they ride along.
-                if (sapi.World.ElapsedMilliseconds - r.Ms > 15000 || !reg.Bodies.TryGetValue(r.Body, out var body) || sapi.World.GetEntityById(eid) is not { } e) { players.TryRemove(eid, out _); continue; }
+                // Silence means a bad line or a frozen game, not that they left: a game says so when its player leaves the deck. Until then they ride along, for as long as it takes the server to give up on them.
+                if (sapi.World.ElapsedMilliseconds - r.Ms > 120000 || !reg.Bodies.TryGetValue(r.Body, out var body) || sapi.World.GetEntityById(eid) is not { } e) { players.TryRemove(eid, out _); continue; }
                 var w = body.LocalToWorld(r.Local);
                 if (e.Pos.SquareDistanceTo(w.X, w.Y, w.Z) > 40 * 40) { players.TryRemove(eid, out _); continue; }          // somebody teleported them
                 e.Pos.SetPos(w.X, w.Y, w.Z);
@@ -1674,6 +1700,7 @@ namespace AtlasCore
             (made.RotationQuat, made.PrevRotationQuat) = (body.RotationQuat, body.PrevRotationQuat); made.Position = body.LocalToWorld(made.LocalCenterOfMass); made.PrevPosition = body.PrevLocalToWorld(made.LocalCenterOfMass);
             made.LinearVelocity = body.VelocityAt(made.Position); made.AngularVelocity = body.AngularVelocity.Clone();
             reg.Bodies[made.Id] = made; yard.Book(reg, made); BroadcastDelta(made.Id); made.SyncedVersion = made.Version; made.News.Clear(); made.NewsAll = false;
+            reg.Away.Parts(id, made.Id, (x, y, z) => want.Contains((x, y, z)));
             ropes.Along(id, made.Id, want); Take(id, cells); yard.Fill(reg, made); ropes.Changed(made); return made;
         }
 
@@ -1699,7 +1726,7 @@ namespace AtlasCore
             int ox = (int)System.Math.Floor(body.Position.X - m.X), oy = (int)System.Math.Floor(body.Position.Y - m.Y + .001), oz = (int)System.Math.Floor(body.Position.Z - m.Z);
             BlockPos To(VoxelCell c, int dx, int dy, int dz) { var t = Turn(c.X, c.Y, c.Z); return new BlockPos(ox + t.X + dx, oy + t.Y + dy, oz + t.Z + dz, 0); }
             HashSet<string> allowedOwners = null;
-            if (body.Tags.TryGetValue("atlasClaimOwners", out var rawOwners) && !string.IsNullOrWhiteSpace(rawOwners))
+            if (body.Tags.TryGetValue(Rights.Owners, out var rawOwners) && !string.IsNullOrWhiteSpace(rawOwners))
             {
                 allowedOwners = new HashSet<string>(System.StringComparer.Ordinal);
                 foreach (var uid in rawOwners.Split(',')) if (!string.IsNullOrWhiteSpace(uid)) allowedOwners.Add(uid.Trim());
@@ -1799,6 +1826,7 @@ namespace AtlasCore
                 dest.Y += 0.04;
                 riders.Add((ent, dest));
             }
+            reg.Away.Ends(id, l => Knot(l).Add(0, .04, 0));
             ropes.Ashore(id, Knot, Cell); cloths.Ashore(id, Knot, Cell); spans.Ashore(id, Knot, Cell); ropes.Changed(body); RemoveBody(id);
             foreach (var (who, to) in riders)
             {
@@ -1904,7 +1932,7 @@ namespace AtlasCore
         {
             var reg = AtlasGridRegistry.ForSide(EnumAppSide.Server);
             if (reg == null || !reg.Bodies.TryRemove(id, out var gone)) return false;
-            trodden.Remove(id);
+            reg.Away.Ends(id, gone.LocalToWorld); trodden.Remove(id);
             chunkReqAt.Remove(id);
             yard?.Clear(reg, gone);
             foreach (var j in reg.Joints.GetAllHandles().Where(x => x.BodyAId == id || x.BodyBId == id).ToList())
