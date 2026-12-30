@@ -15,6 +15,8 @@ Run `python tests/field/build.py` with .NET 10. The standalone trebuchet compile
 - `python tests/field/host.py snow` measures a larger slide on a 16 by 12 block slope.
 - `python tests/field/host.py off` checks that the server can disable avalanche physics.
 
+`python tests/play/play.py ropes,ship,reload,back,ride` plays in the real game with keys, in the VS Live editor without a screen. It needs the vs-live repository (`VSLIVE_ROOT`). It takes pictures of ropes over edges and measures what fifty of them cost, stands on a ship that sails and sinks, leaves the game aboard and comes back, and rides an elk over a bridge.
+
 Only the scratch harness uses the fixture ZIP. The timing loops exercise the game block accessor on a dedicated server. They do not include rendering, player network traffic or entities. Treat the snow budget as a soft time slice because a single game block write, compilation or scheduler pause can take longer.
 
 ## Model boundaries
