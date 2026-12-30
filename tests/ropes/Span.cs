@@ -499,23 +499,23 @@ static class SpanBench
             Check("one torn cable is put back, " + what, before == (right ? 2 : 1) && !not && did && torn.State == 0 && !torn.Mend(right) && level < .25 && apart < .05 && fast < 8 && most < .5 && Math.Abs(torn.Strain - good.Strain) < .02, $"after 4 s one side {level:0.00} lower at most, in the end {apart:0.000} from a whole one, fastest {fast:0.0} blocks a second, pull {most:P0} at most, then {torn.Strain:P1} and {good.Strain:P1}");
         }
 
-        // Off the deck right beside the rail, at a slant and straight, at both ends and on both sides: the rail holds whoever leans over it, and nobody who walks off.
+        // Off the deck right beside the rail, at a slant and straight, at both ends and on both sides: the rail holds whoever leans over it, and nobody who walks off. Whoever sprints right at it goes over it, as they always did.
         foreach (double span in new[] { 12.0, 30 })
         {
             var r = new Ribbon(0, 1.4, span * 1.03, .35, 18, 39240, .08); r.Lay(new V3(.5, .78, 0), new V3(.5, .78, 1.4), new V3(.5 + span, .78, 0), new V3(.5 + span, .78, 1.4)); for (int i = 0; i < 10 / Dt; i++) r.Step(Dt, default);
-            int held = 0, walks = 0; double outside = 0; string first = null;
+            int held = 0, walks = 0, fell = 0, leapt = 0; double outside = 0; string first = null;
             foreach (double fps in new[] { 30.0, 60 }) foreach (double pace in new[] { 1.5, 3.1, 5.5 }) foreach (int end in new[] { -1, 1 }) foreach (int side in new[] { -1, 1 }) foreach (double from in new[] { .3, .42, .5, .55 }) foreach (double lean in new[] { 0.0, .1, .2, .35, .6, .9 })
             {
                 double x = end > 0 ? .5 + span - 2 : 2.5, z = .7 + side * from, t = 0; bool on = true; walks++;
                 for (; t < 6 && on; t += 1 / fps)
                 {
                     x += end * pace * Math.Cos(lean) / fps; z += side * pace * Math.Sin(lean) / fps; double y = r.L[r.N / 2].Y; for (int i = 0; i <= r.N; i++) if (Math.Abs(r.L[i].X - x) < .5) y = r.L[i].Y;
-                    if (!r.QueryFoot(x, y + .1, z, .3, out _, out double u, out double v, out _, out _, out _, out _)) { on = false; break; }
+                    if (!r.QueryFoot(x, y + .1, z, .3, out _, out double u, out double v, out _, out _, out _, out _)) { on = false; if (end > 0 ? x < .5 + span - .5 : x > 1) if (pace * Math.Sin(lean) > 4) leapt++; else fell++; break; }
                     outside = Math.Max(outside, Math.Abs(z - .7) - .7); if (Math.Abs(v) > .88) { var (dx, dz) = r.RailPull(u, Math.Sign(v) * .88, x, z); x += dx; z += dz; }
                 }
                 if (on) { held++; first ??= FormattableString.Invariant($"{(end > 0 ? x - .5 - span : .5 - x):0.00} past the end, {Math.Abs(z - .7):0.00} beside the middle, {pace:0.0} blocks a second, lean {lean:0.0}"); }
             }
-            Check($"nobody is held at the end of a deck of {span:0} beside its rail", held == 0 && outside < .35, $"{held} of {walks} stand still, first {first}; the rail lets nobody lean further out than {outside:0.00}");
+            Check($"nobody is held at the end of a deck of {span:0} beside its rail", held == 0 && fell == 0 && outside < .35, $"{held} of {walks} stand still, first {first}, {fell} go over the rail before the end, and {leapt} who sprint right at it; the rail lets nobody lean further out than {outside:0.00}");
         }
 
         // Torn on one side and off its post on the other: there is nothing whole to mend it by.

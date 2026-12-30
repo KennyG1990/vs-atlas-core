@@ -897,7 +897,7 @@ namespace AtlasCore.Runtime
         RopeWeight Weight(SubGridBody b, double dt)
         {
             if (weights.TryGetValue(b.Id, out var known)) return known.W;
-            var w = new RopeWeight { V = Rope.Of(b.LinearVelocity), W = Rope.Of(b.AngularVelocity) };
+            var w = new RopeWeight { V = Rope.Of(b.LinearVelocity), W = Rope.Of(b.AngularVelocity), Stands = b.GroundedOnWorld };
             if (!b.IsAnchored && b.Axle is { } axle)
             {
                 // It can only turn, and only one way: what a rope does to it is a push on a lever.
