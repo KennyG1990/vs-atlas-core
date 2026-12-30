@@ -58,9 +58,11 @@ namespace AtlasCore.Runtime
         static void Meet(SideRegistry reg, ICoreServerAPI api, SubGridBody body, Entity e, double now, double dt)
         {
             var box = e.CollisionBox; if (box == null) return; double h = box.Y2 - box.Y1; var p = new Vec3d(e.Pos.X, e.Pos.Y + h / 2, e.Pos.Z);
-            // The server moves animals along with their deck once a tick, after all the steps. Until then they are where the deck was, and their own motion says nothing of the ride.
-            var deck = e is not EntityPlayer && rode.TryGetValue(e.EntityId, out var ride) && ride.At == now && reg.Bodies.TryGetValue(ride.On, out var on) && on.BlockCount > 0 ? on : null;
-            if (deck != null) { var l = deck.PrevWorldToLocal(p); p = deck.LocalToWorld(l); }
+            // The server moves animals along with their deck once a tick, after all the steps. Until then they are where the deck was, and their own motion says nothing of the ride. Where a player stands on a
+            // deck their own game says. Their place in the world is older than that: it is where that game drew them, a tenth of a second behind, and a fast ship is a block further by then.
+            SubGridBody deck = null;
+            if (BerthPatches.ServerAboard?.Invoke(e.EntityId) is { } told) { if (reg.Bodies.TryGetValue(told.Body, out var under) && under.BlockCount > 0) { deck = under; p = deck.LocalToWorld(told.Local); p.Y += h / 2; } }
+            else if (e is not EntityPlayer && rode.TryGetValue(e.EntityId, out var ride) && ride.At == now && reg.Bodies.TryGetValue(ride.On, out var on) && on.BlockCount > 0) { deck = on; p = deck.LocalToWorld(deck.PrevWorldToLocal(p)); }
             var comes = body.VelocityAt(p); if (comes.Length() < Harmless) return;
             // Somebody who runs along with it is not run over. The game counts in blocks per sixtieth of a second, and lets whoever stands on the ground fall a little, which is none.
             var own = e.Pos.Motion.Clone().Mul(60); if (own.Length() > 20) own = new Vec3d(); if (e.OnGround) own.Y = System.Math.Max(0, own.Y); if (deck != null) own += deck.VelocityAt(p); var meets = comes - own;
