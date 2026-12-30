@@ -55,7 +55,7 @@ namespace AtlasPlay
     }
 
     /// <summary>The player: looks around and presses the same keys as a person, through the game's own input.</summary>
-    public sealed class Hands : ModSystem
+    public sealed partial class Hands : ModSystem
     {
         ICoreClientAPI capi; object game; Harmony harmony; static Hands me; IEnumerator<double> run; double wait; readonly HashSet<string> held = new(); readonly Frames frames = new(); static readonly Stopwatch drawing = new(); static int drawn;
         IAtlasPhysicsApi Seen => (IAtlasPhysicsApi)capi.ObjectCache["atlasphysics.api"]; EntityPlayer Me => capi.World.Player.Entity;
@@ -78,7 +78,7 @@ namespace AtlasPlay
             var view = AccessTools.Method("AtlasCore.Client.RopeView:OnRenderFrame"); harmony.Patch(view, prefix: new HarmonyMethod(typeof(Hands), nameof(Begins)), postfix: new HarmonyMethod(typeof(Hands), nameof(Ends)));
             api.ChatCommands.Create("atlasplay").WithArgs(api.ChatCommands.Parsers.Word("part")).HandleWith(a =>
             {
-                run = ((string)a[0] switch { "ropes" => Ropes(), "ship" => ShipSails(), "back" => Back(), "ride" => Ride(), var x => throw new Exception("no part called " + x) }).GetEnumerator(); wait = 0; return TextCommandResult.Success();
+                run = ((string)a[0] switch { "ropes" => Ropes(), "ship" => ShipSails(), "back" => Back(), "ride" => Ride(), "cart" => Cart(), "step" => Step(), "hold" => Hold(), "guest" => Guest(), var x => throw new Exception("no part called " + x) }).GetEnumerator(); wait = 0; return TextCommandResult.Success();
             });
         }
         void End() { run = null; frames.Each = null; foreach (var k in held.ToArray()) Key(k, false); Log($"DONE"); }

@@ -1,5 +1,5 @@
 """Plays Atlas Core in the real game (the editor without a screen), with keys. Needs the vs-live repository, see VSLIVE_ROOT.
-Usage: play.py ropes,ship,reload,back,ride | build. The parts run one after the other in one world: ropes over edges with pictures and their cost, a ship that sails and sinks, reload closes the world and opens it again, back looks where the player is then, ride an elk over a bridge.
+Usage: play.py ropes,ship,reload,back,ride,cart,step,hold,guest | build. The parts run one after the other in one world: ropes over edges with pictures and their cost, a ship that sails and sinks, reload closes the world and opens it again, back looks where the player is then, ride an elk over a bridge, cart is hauled over a slab and up stairs, step walks from the ground onto a bridge, hold raises a hull from the bottom of a basin, guest is a passenger in a cabin in a foreign harbour.
 Optional: VSLIVE_ROOT the editor, RUNS where the run goes (run/play here), CLIENT_PORT, SIZE=1280x720. A run that passed keeps its pictures and logs only."""
 import html, importlib.util, json, os, re, shutil, subprocess, sys, time, uuid, zipfile
 from pathlib import Path
