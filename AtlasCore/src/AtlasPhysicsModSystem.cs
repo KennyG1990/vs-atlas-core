@@ -575,6 +575,7 @@ namespace AtlasCore
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X * System.Math.Pow(0.997, part), body.LinearVelocity.Y * System.Math.Pow(0.988, part), body.LinearVelocity.Z * System.Math.Pow(0.997, part));
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X * spin, body.AngularVelocity.Y * System.Math.Pow(0.98, part), body.AngularVelocity.Z * spin);
                 }
+                ClampSpeeds(body, reg.Config);                        // before it looks for the ground: how far it looks goes by its speed
                 var near = Near(body, list);
                 bool heldWorld = false;
                 bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld);
