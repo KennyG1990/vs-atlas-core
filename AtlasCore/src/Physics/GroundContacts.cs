@@ -223,6 +223,21 @@ namespace AtlasCore.Physics
                     }
                 }
             }
+            for (int i = 0; i < map.Hung.Length; i++)
+            {
+                if (!over && (i & 7) > 3) continue;
+                var r = turn.Out(map.Hung[i] - com); var p = at + r; int wx = (int)System.Math.Floor(p.X), wz = (int)System.Math.Floor(p.Z), y0 = (int)System.Math.Floor(p.Y - .02), onY = 0; double top = double.NegativeInfinity; Block on = null;
+                for (int y = y0; y <= y0 + 1 && land.Solid(wx, y, wz); y++)
+                {
+                    bp.Set(wx, y, wz); var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid); double was = top; if (b == null || b.Id == 0 || b.IsLiquid() || brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) break;
+                    foreach (var x in b.GetCollisionBoxes(ba, bp) ?? System.Array.Empty<Cuboidf>())
+                        if (x != null && p.X - wx >= x.X1 && p.X - wx <= x.X2 && p.Z - wz >= x.Z1 && p.Z - wz <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01) && y + x.Y2 > top) (top, on, onY) = (y + x.Y2, b, y);
+                    if (top == was) break;
+                }
+                // Deeper than half a block it is beside a wall, not on the ground.
+                if (top - p.Y is <= -.02 or > .5) continue;
+                ClassifySurface(on, ba, snowProbe, wx, onY, wz, out double mu, out byte kind); (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, SurfaceId = on.Id, SurfaceKind = kind, SurfaceMu = mu });
+            }
             if (hits == null) return false;
             if (hasLandStrike)
             {

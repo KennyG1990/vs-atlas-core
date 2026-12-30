@@ -19,6 +19,8 @@ namespace AtlasCore.Physics
         public IReadOnlyList<RopeGuide> Guides => GuideList;
         public double Length => Line.Length;
         public double Full { get; set; }
+        /// <summary>Tied down over something on one body: it lies still there and goes along.</summary>
+        internal bool Lashed;
         public double Tension => Line.Tension;
         static double EndFactor(RopeEnd e) => e != null && e.Tie is RopeTie.World or RopeTie.Body ? e.KnotFactor : 1.0;
         public double EffectiveBreaks => Spec.Breaks * System.Math.Min(EndFactor(A), EndFactor(B));

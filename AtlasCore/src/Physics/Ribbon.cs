@@ -44,6 +44,12 @@ namespace AtlasCore.Physics
         public V3[] OverheadL, OverheadR;
         public double[] HangerRestL, HangerRestR;
         double towerSpanL, towerSpanR, overSagL, overSagR, towerSlopeL, towerSlopeR;
+        /// <summary>The shortest hanger, in the middle of the bridge, in blocks.</summary>
+        public const double ShortHanger = 1.3;
+        /// <summary>How deep the main cables hang below the line between the tower tops, in blocks. Nothing without towers.</summary>
+        public double MainSag => HasTowers ? (overSagL + overSagR) * .5 : 0;
+        /// <summary>The same for the left and for the right cable. Kept with the bridge, because its ends may have moved since it was hung.</summary>
+        public double[] MainSags => HasTowers ? new[] { overSagL, overSagR } : null;
         public bool HasTowers => OverheadL != null && OverheadL.Length == N + 1;
 
         // Rider point loads queued for the next step (cleared after Step)
@@ -147,7 +153,7 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>Configures overhead suspension cables and vertical hangers from 4 tower saddle points (AL, AR, BL, BR).</summary>
-        public void SetupTowers(IReadOnlyList<V3> towers)
+        public void SetupTowers(IReadOnlyList<V3> towers, double[] sags = null)
         {
             if (Style != 2 || towers == null || towers.Count < 4)
             {
@@ -163,8 +169,9 @@ namespace AtlasCore.Physics
             double horizR = System.Math.Sqrt(dR.X * dR.X + dR.Z * dR.Z);
             towerSlopeL = dL.Y / System.Math.Max(0.5, horizL);
             towerSlopeR = dR.Y / System.Math.Max(0.5, horizR);
-            overSagL = System.Math.Clamp(towerSpanL * 0.10, 0.4, 8.0);
-            overSagR = System.Math.Clamp(towerSpanR * 0.10, 0.4, 8.0);
+            bool known = sags is { Length: 2 } && System.Array.TrueForAll(sags, s => double.IsFinite(s) && s >= .4);
+            overSagL = known ? sags[0] : SagUnder(tAL.Y - AtAL.Y, tBL.Y - AtBL.Y, towerSpanL);
+            overSagR = known ? sags[1] : SagUnder(tAR.Y - AtAR.Y, tBR.Y - AtBR.Y, towerSpanR);
             OverheadL = new V3[N + 1]; OverheadR = new V3[N + 1];
             HangerRestL = new double[N + 1]; HangerRestR = new double[N + 1];
             for (int i = 0; i <= N; i++)
@@ -180,6 +187,17 @@ namespace AtlasCore.Physics
                 HangerRestL[i] = System.Math.Max(0.25, (OverheadL[i] - deckL).Length);
                 HangerRestR[i] = System.Math.Max(0.25, (OverheadR[i] - deckR).Length);
             }
+        }
+
+        /// <summary>
+        /// As deep as fits: at its lowest the cable is still a short hanger above the deck, also between towers of different height, and no deeper than a third of the span. The pull in it is the moment of
+        /// the load divided by this, so tall towers are what makes a suspension bridge strong. Between low ones it runs down beside the deck and carries that from below: a tenth of the span it always hangs.
+        /// </summary>
+        /// <param name="overA">How high the one tower top is over its end of the deck, and the other one over the other end.</param>
+        static double SagUnder(double overA, double overB, double spanLen)
+        {
+            double a = System.Math.Sqrt(System.Math.Max(0, overA - ShortHanger)), b = System.Math.Sqrt(System.Math.Max(0, overB - ShortHanger));
+            return System.Math.Max(System.Math.Clamp(spanLen * .1, .4, 8), System.Math.Min((a + b) * (a + b) / 4, spanLen / 3));
         }
 
         public void SetPlanks(bool[] planks)
@@ -219,6 +237,7 @@ namespace AtlasCore.Physics
             if (System.Math.Abs(newLength - Length) < 1e-5) return;
             int targetN = StationsFor(newLength);
             if (targetN == N) { Length = newLength; RebuildMasses(); Wake(); return; }
+            var sags = MainSags;
             V3[] savedTowers = HasTowers ? new[] { OverheadL[0], OverheadR[0], OverheadL[^1], OverheadR[^1] } : null;
             var (oldL, oldR, oldVL, oldVR, oldPlanks) = (L, R, VL, VR, Planks);
             int oldN = N;
@@ -234,7 +253,7 @@ namespace AtlasCore.Physics
                 VL[i] = oldVL[k] + (oldVL[k + 1] - oldVL[k]) * t;
                 VR[i] = oldVR[k] + (oldVR[k + 1] - oldVR[k]) * t;
             }
-            if (savedTowers != null) SetupTowers(savedTowers);
+            if (savedTowers != null) SetupTowers(savedTowers, sags);
             SetPlanks(oldPlanks);
             UpdateBounds();
             Wake();

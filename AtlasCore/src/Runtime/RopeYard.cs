@@ -101,7 +101,7 @@ namespace AtlasCore.Runtime
             if (r.GuideList.Count > 0)
             {
                 var adj = prepend ? r.GuideList[0] : r.GuideList[^1];
-                bool same = adj.At.Tie == guide.At.Tie && adj.At.BodyId == guide.At.BodyId && adj.At.Cell != null && guide.At.Cell != null && adj.At.Cell.Equals(guide.At.Cell);
+                bool same = adj.At.Tie == guide.At.Tie && adj.At.BodyId == guide.At.BodyId && adj.At.Cell != null && guide.At.Cell != null && adj.At.Cell.Equals(guide.At.Cell) && (guide.Turns > 0 || adj.At.At.DistanceTo(guide.At.At) < .1);          // over one block it can bend twice, at one edge and at the other
                 if (same)
                 {
                     if (guide.Turns > 0 && adj.Turns < 4)
@@ -557,6 +557,7 @@ namespace AtlasCore.Runtime
             {
                 var r = kv.Value;
                 if (r.SpanId != null) continue;
+                if (r.Lashed) continue;          // it holds something down on its body, it does not hold the body up
                 if (r.A.Tie == RopeTie.Body && r.B.Tie != RopeTie.Loose && reg.Bodies.TryGetValue(r.A.BodyId, out var bA) &&
                     (r.Line.P[1].Y > r.Line.P[0].Y + 0.01 || r.Line.P[^1].Y > r.Line.P[0].Y + 0.15) &&
                     (r.Line.Tension > 1.0 || r.B.Tie == RopeTie.Hook)) bA.Slung = true;
@@ -603,6 +604,7 @@ namespace AtlasCore.Runtime
                     continue;
                 Check(r, dt);
                 Hands(r, dt);
+                if (r.Lashed = Lashing(r)) continue;
                 // Hold entity-tethered ropes still while a tethered entity's chunk is still loading on server restart.
                 if ((r.A.Tie == RopeTie.Entity && sapi.World.GetEntityById(r.A.EntityId) == null) ||
                     (r.B.Tie == RopeTie.Entity && sapi.World.GetEntityById(r.B.EntityId) == null)) continue;
@@ -913,6 +915,22 @@ namespace AtlasCore.Runtime
         }
 
         /// <summary>A rope at rest is left alone until something it is tied to moves.</summary>
+        /// <summary>
+        /// Tied to one body at both ends, led over other places of that body, and tight: whatever it pulls at one end it pulls back at the other.
+        /// It can neither move the body nor be moved by it, so there is nothing to work out. It only has to be where the body is.
+        /// </summary>
+        bool Lashing(Rope r)
+        {
+            if (r.GuideList.Count == 0 || r.A.Tie != RopeTie.Body || r.B.Tie != RopeTie.Body || r.A.BodyId != r.B.BodyId || r.Line.Drum != null || r.Climbers.Count > 0 || !reg.Bodies.TryGetValue(r.A.BodyId, out var b)) return false;
+            double way = 0; var last = r.A.At; for (int i = 0; i <= r.GuideList.Count; i++) { var e = i < r.GuideList.Count ? r.GuideList[i].At : r.B; if (e.Tie != RopeTie.Body || e.BodyId != b.Id) return false; way += last.DistanceTo(e.At); last = e.At; }
+            if (r.Length > way * 1.02 + .04) return false;          // with more slack than that something can hang in it
+            // Hauled in shorter than its way it is stretched, and whoever hauls feels that.
+            r.Line.Tension = r.Length < way ? r.Spec.Breaks * (way - r.Length) / (r.Length * System.Math.Max(.005, r.Spec.Stretch)) : 0; System.Array.Fill(r.Line.Load, r.Line.Tension);
+            var p = r.Line.P; bool still = r.Line.Asleep && (Rope.Of(b.LocalToWorld(r.A.At)) - p[0]).Length < .01 && (Rope.Of(b.LocalToWorld(r.B.At)) - p[^1]).Length < .01; if (still) return true;
+            var knots = new V3[r.GuideList.Count + 2]; knots[0] = Rope.Of(b.LocalToWorld(r.A.At)); for (int i = 0; i < r.GuideList.Count; i++) knots[i + 1] = Rope.Of(b.LocalToWorld(r.GuideList[i].At.At)); knots[^1] = Rope.Of(b.LocalToWorld(r.B.At));
+            r.Line.P = Rope.Along(knots, r.Line.Pieces); System.Array.Clear(r.Line.V); r.Line.Asleep = true; r.WakeIn = 0; return true;
+        }
+
         bool Tugged(Rope r)
         {
             bool Moved(RopeEnd e, V3 was) => e.Tie != RopeTie.Loose && Knot(e) is { } now && (now - was).Length > .01;
@@ -1331,7 +1349,8 @@ namespace AtlasCore.Runtime
             {
                 if (r.Changed) { r.Changed = false; (pkt.Ropes ??= new()).Add(r.Pack()); Sent(r); continue; }
                 bool moved = r.Sent == null || r.Sent.Length != r.Line.P.Length || r.Climbers.Count > 0;
-                if (!moved && !r.Spec.Straight) for (int i = 0; i < r.Sent.Length && !moved; i++) moved = (r.Sent[i] - r.Line.P[i]).Length > .004;
+                // Lashed down it is drawn from knot to knot too.
+                if (!moved && !r.Spec.Straight && !r.Lashed) for (int i = 0; i < r.Sent.Length && !moved; i++) moved = (r.Sent[i] - r.Line.P[i]).Length > .004;
                 // A stay is drawn from knot to knot. Only how hard it pulls is news, and that can wait.
                 if (moved ? false : time - r.SentAt < (r.Line.Asleep ? 5 : r.Spec.Straight ? .5 : 1)) continue;
                 (pkt.Shapes ??= new()).Add(r.Shape()); Sent(r);

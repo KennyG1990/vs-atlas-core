@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[2]
 out=root/'run'/'field'
 game=Path(os.environ.get('VINTAGE_STORY') or Path(os.environ['APPDATA'])/'Vintagestory')
 parser=argparse.ArgumentParser()
-parser.add_argument('mode',choices=['heavy','solo','full','snow','off','impacts','contacts','collapse','rebound'])
+parser.add_argument('mode',choices=['heavy','solo','full','snow','off','impacts','blows','ashore','contacts','collapse','rebound'])
 parser.add_argument('--heavy',type=Path)
 args=parser.parse_args()
 mode=args.mode
@@ -39,6 +39,7 @@ p.write_text(json.dumps(config,indent=2),encoding='utf-8')
 for path in files: shutil.copyfile(path,data/'Mods'/path.name)
 def run(part):
     log=data/'Logs/server-main.log'
+    log.unlink(missing_ok=True)   # the one of the last start says ready long before this one is
     def read(): return log.read_text('utf-8-sig','replace') if log.is_file() else ''
     with (data/f'console-{part}.txt').open('wb') as f:
         proc=subprocess.Popen([*cmd,'--ip','127.0.0.1','--port',str(port)],**opt,stdin=subprocess.PIPE,stdout=f,stderr=subprocess.STDOUT)

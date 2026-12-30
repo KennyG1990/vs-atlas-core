@@ -54,11 +54,14 @@ namespace AtlasCore.Client
             if (Held != null && !Reg.Ropes.ContainsKey(Held.Id)) LetGo(false);
         }
 
+        /// <summary>A rope lashed down over something bends sharply at every edge, so between two edges it is drawn with more points than its length alone would ask for.</summary>
+        static int PiecesOf(Rope r, double length) => System.Math.Max((r.GuideList.Count + 1) * (r.GuideList.Count > 0 && r.A.Tie == RopeTie.Body && r.B.Tie == RopeTie.Body && r.A.BodyId == r.B.BodyId ? 4 : 1), RopeLine.PiecesFor(length, r.Spec.Straight));
+
         void Take(AtlasRopeDto d, double at)
         {
             if (Rope.Unpack(d) is not { } r) return;
             // Normalize client rope to canonical fine piece count (with at least GuideList.Count + 1 spans) so reeved and previously coarse ropes render every sheave.
-            int wantN = System.Math.Max(r.GuideList.Count + 1, RopeLine.PiecesFor(r.Length, r.Spec.Straight));
+            int wantN = PiecesOf(r, r.Length);
             if (r.Line.Pieces != wantN) r.Line.Lay(Rope.Along(r.Line.P, wantN));
             if (!tracks.TryGetValue(r.Id, out var t)) tracks[r.Id] = t = new Track();
             // Tied differently or longer now, but still the same rope on screen: it carries on from where it is drawn.
@@ -118,7 +121,7 @@ namespace AtlasCore.Client
                 }
                 if (!r.Spec.Straight)
                 {
-                    int wantN = System.Math.Max(r.GuideList.Count + 1, RopeLine.PiecesFor(r.Line.Length, false));
+                    int wantN = PiecesOf(r, r.Line.Length);
                     if (wantN != r.Line.Pieces) r.Line.Lay(Rope.Along(r.Line.P, wantN));
                 }
                 int n = r.Line.Pieces;
