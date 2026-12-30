@@ -22,6 +22,8 @@ namespace AtlasCore.Runtime
         [ProtoMember(6)] public bool Wet;
         /// <summary>They stood on a load, which is a thing that others carry off.</summary>
         [ProtoMember(7)] public bool Load;
+        /// <summary>They came with this ship, and may open her doors in anybody's harbour.</summary>
+        [ProtoMember(8)] public bool Came;
     }
 
     /// <summary>
@@ -30,7 +32,7 @@ namespace AtlasCore.Runtime
     /// </summary>
     internal sealed class Away
     {
-        readonly record struct Spot(Guid Body, Vec3d At, bool Wet, bool Load);
+        readonly record struct Spot(Guid Body, Vec3d At, bool Wet, bool Load, bool Came);
         readonly Dictionary<string, Spot> spots = new();
         /// <summary>Who was put aboard while their game still loads. Where somebody else decides where they appear, they stay there.</summary>
         readonly HashSet<string> placed = new();
@@ -43,10 +45,10 @@ namespace AtlasCore.Runtime
         internal static bool Still(Physics.SubGridBody body, Vec3d at, EntityPos now) => at != null && now.Dimension == 0 && body.LocalToWorld(at).SquareDistanceTo(now.XYZ) <= 12 * 12;
 
         /// <summary>They leave. Whoever gives up while the game still loads has never been away from where they were.</summary>
-        internal void Leaves(string player, (Guid Body, Vec3d At)? stood, bool wet = false, bool load = false)
+        internal void Leaves(string player, (Guid Body, Vec3d At)? stood, bool wet = false, bool load = false, bool came = false)
         {
             if (player == null) return; swim.Remove(player); if (placed.Remove(player)) return;
-            if (stood is { } s) spots[player] = new(s.Body, s.At.Clone(), wet, load); else spots.Remove(player);
+            if (stood is { } s) spots[player] = new(s.Body, s.At.Clone(), wet, load, came); else spots.Remove(player);
         }
 
         /// <summary>Where they appear when they come back. Nothing when they did not leave aboard anything.</summary>
@@ -65,9 +67,9 @@ namespace AtlasCore.Runtime
         internal bool Swims(string player) => player != null && swim.Contains(player);
 
         /// <summary>Their game has loaded. From here on they ride along like everybody aboard.</summary>
-        internal (Guid Body, Vec3d At)? Returns(string player)
+        internal (Guid Body, Vec3d At, bool Came)? Returns(string player)
         {
-            bool put = placed.Remove(player) & !swim.Remove(player); return spots.Remove(player, out var s) && put && s.Body != Guid.Empty ? (s.Body, s.At) : null;
+            bool put = placed.Remove(player) & !swim.Remove(player); return spots.Remove(player, out var s) && put && s.Body != Guid.Empty ? (s.Body, s.At, s.Came) : null;
         }
 
         /// <summary>The body lands or is gone, and what was a place on it is one in the world.</summary>
@@ -94,13 +96,13 @@ namespace AtlasCore.Runtime
 
         readonly Dictionary<string, Spot> aboard = new();
         /// <summary>Who is in the game and aboard while it is saved. When the server falls over before they leave, the save knows where on the ship they were. For this one save only.</summary>
-        internal void Aboard(string player, (Guid Body, Vec3d At)? stood, bool wet, bool load) { if (player != null && stood is { } s) aboard[player] = new(s.Body, s.At.Clone(), wet, load); }
+        internal void Aboard(string player, (Guid Body, Vec3d At)? stood, bool wet, bool load, bool came) { if (player != null && stood is { } s) aboard[player] = new(s.Body, s.At.Clone(), wet, load, came); }
         internal void Saved() => aboard.Clear();
 
-        internal List<AtlasAwayDto> Pack() => spots.Concat(aboard.Where(x => !spots.ContainsKey(x.Key))).Select(x => new AtlasAwayDto { Player = x.Key, Body = x.Value.Body == Guid.Empty ? null : x.Value.Body.ToString("N"), X = x.Value.At.X, Y = x.Value.At.Y, Z = x.Value.At.Z, Wet = x.Value.Wet, Load = x.Value.Load }).ToList();
+        internal List<AtlasAwayDto> Pack() => spots.Concat(aboard.Where(x => !spots.ContainsKey(x.Key))).Select(x => new AtlasAwayDto { Player = x.Key, Body = x.Value.Body == Guid.Empty ? null : x.Value.Body.ToString("N"), X = x.Value.At.X, Y = x.Value.At.Y, Z = x.Value.At.Z, Wet = x.Value.Wet, Load = x.Value.Load, Came = x.Value.Came }).ToList();
         internal void Unpack(List<AtlasAwayDto> from)
         {
-            Clear(); foreach (var d in from ?? new()) if (d.Player != null && new Vec3d(d.X, d.Y, d.Z) is var at && Physics.SubGridBody.IsFinite(at)) spots[d.Player] = new(Guid.TryParse(d.Body, out var id) ? id : Guid.Empty, at, d.Wet, d.Load);
+            Clear(); foreach (var d in from ?? new()) if (d.Player != null && new Vec3d(d.X, d.Y, d.Z) is var at && Physics.SubGridBody.IsFinite(at)) spots[d.Player] = new(Guid.TryParse(d.Body, out var id) ? id : Guid.Empty, at, d.Wet, d.Load, d.Came);
         }
 
         /// <summary>The ground or the water right below. The same place as long as the land there is not loaded: the game asks once more when it is. It loads only the one column for that, so what lies next to it need not be there.</summary>

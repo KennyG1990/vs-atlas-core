@@ -52,16 +52,58 @@ namespace AtlasCore.Runtime
             if (Named(body, Owners).Contains(player.PlayerUID) || GroupsOf(body).Any(g => player.GetGroup(g) is { Level: not EnumPlayerGroupMemberShip.None }) || Mates(api, player, Named(body, Owners))) return null;
             bool use = what == EnumBlockAccessFlags.Use;
             if (player.WorldData?.CurrentGameMode == EnumGameMode.Creative && player.HasPrivilege(use ? Privilege.useblockseverywhere : Privilege.buildblockseverywhere)) return null;
-            if (Berths.Real(api.Side, pos) is not { } at || api.World.Claims?.Get(at) is not { Length: > 0 } claims) return null;
+            if (Berths.Real(api.Side, pos) is not { } at || api.World.Claims?.Get(at) is not { Length: > 0 }) return null;
             // A door is one that people may walk through where the claim lets them pass. Its upper half only knows where the door itself is, and the game asks there.
             bool Way(BlockPos p) => api.World.BlockAccessor.GetBlock(p)?.GetInterface<IClaimTraverseable>(api.World, p) is { } way && way.AllowTraverse();
             bool door = use && (Way(pos) || api.World.BlockAccessor.GetBlock(pos) is IMultiblockOffset part && part.GetControlBlockPos(pos) is { } whole && Way(whole));
-            foreach (var c in claims)
+            // Whoever came with the ship is not locked in. Only the server knows who that is: a player's own game lets everybody aboard try.
+            if (door && (api.Side == EnumAppSide.Client ? Inside(body, player.Entity) : AtlasGridRegistry.ForSide(EnumAppSide.Server)?.Guests.Came(player.PlayerUID, body.Id) == true)) return null;
+            return Closed(api, player, at, what, door);
+        }
+
+        /// <summary>Are they within the ship, as far as she reaches? On a ladder or in the middle of a jump they stand on nothing, and still are aboard.</summary>
+        internal static bool Inside(SubGridBody body, Vintagestory.API.Common.Entities.Entity who)
+        {
+            if (who == null || body.BlockCount == 0) return false; var l = body.WorldToLocal(Berths.Real(who).XYZ);
+            return l.X > body.LocalMin.X - .5 && l.X < body.LocalMax.X + .5 && l.Z > body.LocalMin.Z - .5 && l.Z < body.LocalMax.Z + .5 && l.Y > body.LocalMin.Y - .5 && l.Y < body.LocalMax.Y + 2.5;
+        }
+
+        /// <summary>The claim that keeps this player from doing that at this place in the world.</summary>
+        internal static LandClaim Closed(ICoreAPI api, IPlayer player, BlockPos at, EnumBlockAccessFlags what, bool door = false)
+        {
+            bool use = what == EnumBlockAccessFlags.Use;
+            foreach (var c in api.World.Claims?.Get(at) ?? Array.Empty<LandClaim>())
             {
                 if (use && c.AllowUseEveryone || door && (c.AllowTraverseEveryone || c.TestPlayerAccess(player, EnumBlockAccessFlags.Traverse) != EnumPlayerAccessResult.Denied)) continue;
                 if (c.TestPlayerAccess(player, what) == EnumPlayerAccessResult.Denied) return c;
             }
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Who came with a ship: whoever is aboard, and was so at some place where no claim keeps them from anything. In somebody's harbour they may open the doors and hatches of this ship, and nothing else, or they would sit in a cabin that is locked.
+    /// Whoever steps aboard in that harbour did not come with her. It ends when they leave the ship, and is kept with their place on deck when they leave the game.
+    /// </summary>
+    internal sealed class Guests
+    {
+        readonly Dictionary<string, (Guid Body, bool Came)> aboard = new(); double lookedAt;
+
+        internal void Clear() { aboard.Clear(); lookedAt = 0; }
+        internal bool Came(string player, Guid body) => player != null && aboard.TryGetValue(player, out var g) && g.Came && g.Body == body;
+
+        /// <summary>They stand on this body, or are back on it with what was known of them when they left the game.</summary>
+        internal void On(string player, Guid body, bool came = false) { if (player != null && (!aboard.TryGetValue(player, out var g) || g.Body != body || came && !g.Came)) aboard[player] = (body, came); }
+
+        /// <summary>Once a second: who has left the ship, and who is at a place by now where nobody minds them.</summary>
+        internal void Look(ICoreAPI api, SideRegistry reg, double time)
+        {
+            if (time - lookedAt < 1 && time >= lookedAt) return; lookedAt = time;
+            foreach (var (who, g) in aboard.ToArray())
+            {
+                if (api.World.PlayerByUid(who) is not { Entity: { } e } p || !reg.Bodies.TryGetValue(g.Body, out var body) || !Rights.Inside(body, e)) { aboard.Remove(who); continue; }
+                if (!g.Came && Rights.Closed(api, p, Berths.Real(e).AsBlockPos, EnumBlockAccessFlags.Use) == null) aboard[who] = (g.Body, true);
+            }
         }
     }
 }

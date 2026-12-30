@@ -70,6 +70,10 @@ public sealed partial class FieldChecks
             BlockPos lower=physics.LivePos(ship.Id,0,1,0),upper=physics.LivePos(ship.Id,0,2,0);string Doors()=>string.Join(" ",new[]{lower,upper,block}.Select(p=>p!=null && claims.TestAccess(Person.Called("stranger"),p,EnumBlockAccessFlags.Use)==EnumWorldAccessResponse.Granted));
             string shut=Doors();harbour.AllowTraverseEveryone=true;string pass=Doors();harbour.AllowTraverseEveryone=false;Log($"a stranger at the door below, above and the deck: {shut}, where they may pass {pass}");
             Check(shut=="False False False" && pass=="True True False","both halves of a cabin door open where a claim lets everybody pass");
+            // Whoever came with this ship gets out of her cabin in anybody's harbour, and gets at nothing else. Who came with another one does not.
+            var guests=typeof(AtlasCore.Runtime.SideRegistry).GetProperty("Guests",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(AtlasCore.Runtime.AtlasGridRegistry.ForSide(EnumAppSide.Server));void Guest(System.Guid on,bool came)=>guests.GetType().GetMethod("On",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(guests,new object[]{"stranger",on,came});
+            Guest(ship.Id,false);string stepped=Doors();Guest(ship.Id,true);string came=Doors();Guest(System.Guid.NewGuid(),true);string other=Doors();Log($"stepped aboard in the harbour {stepped}, came with her {came}, with another {other}");
+            Check(stepped=="False False False" && came=="True True False" && other=="False False False","whoever came with a ship gets out of her cabin in a foreign harbour, and gets at nothing else");
             harbour.AllowUseEveryone=true;use=Who(EnumBlockAccessFlags.Use);hack=Who(EnumBlockAccessFlags.BuildOrBreak);
             Check(use==all && hack=="owner mate harbour","what a claim allows everybody it allows aboard too");harbour.AllowUseEveryone=false;
             ship.SetPose(ship.Position.AddCopy(0,40,0),new AtlasQuatD(0,0,0,1));Check(Who(EnumBlockAccessFlags.Use)==all,"outside the claim everybody can use it");

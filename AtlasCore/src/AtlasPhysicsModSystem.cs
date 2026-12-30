@@ -1322,17 +1322,17 @@ namespace AtlasCore
             var l = new Vec3d(m.X, m.Y, m.Z);
             // A player can say where on the deck they stand, not teleport: it has to be near where the server has them.
             if (!SubGridBody.IsFinite(l) || body.LocalToWorld(l).SquareDistanceTo(from.Entity.Pos.XYZ) > 12 * 12) return;
-            players[from.Entity.EntityId] = (id, l, sapi.World.ElapsedMilliseconds);
+            players[from.Entity.EntityId] = (id, l, sapi.World.ElapsedMilliseconds); AtlasGridRegistry.ForSide(EnumAppSide.Server)?.Guests.On(from.PlayerUID, id);
         }
 
         /// <summary>For this save: where on a ship everybody stands who is in the game. After a crash she comes back from it and may sail on, while her crew is still joining one by one.</summary>
-        void KeepAboard(SideRegistry reg, IEnumerable<IServerPlayer> who) { foreach (var p in who) if (p?.Entity is { } e) { var (stood, wet, load) = Stood(reg, e); reg.Away.Aboard(p.PlayerUID, stood, wet, load); } }
+        void KeepAboard(SideRegistry reg, IEnumerable<IServerPlayer> who) { foreach (var p in who) if (p?.Entity is { } e) { var (stood, wet, load) = Stood(reg, e); reg.Away.Aboard(p.PlayerUID, stood, wet, load, stood is { } s && reg.Guests.Came(p.PlayerUID, s.Item1)); } }
 
         /// <summary>Somebody leaves the game. Where they stood on a ship is kept for when they come back.</summary>
         void Leaves(IServerPlayer who)
         {
             if (who?.Entity is not { } e || AtlasGridRegistry.ForSide(EnumAppSide.Server) is not { } reg) return;
-            var (stood, wet, load) = Stood(reg, e); reg.Away.Leaves(who.PlayerUID, stood, wet, load);
+            var (stood, wet, load) = Stood(reg, e); reg.Away.Leaves(who.PlayerUID, stood, wet, load, stood is { } s && reg.Guests.Came(who.PlayerUID, s.Item1));
         }
 
         /// <summary>Where on a body somebody is right now, whether their head is under water there, and whether the body is a mere load.</summary>
@@ -1359,7 +1359,7 @@ namespace AtlasCore
             if (reg.Away.Swims(who?.PlayerUID)) who.SendMessage(Vintagestory.API.Config.GlobalConstants.GeneralChatGroup, Vintagestory.API.Config.Lang.GetL(who.LanguageCode, "atlasphysics:away-sunk"), EnumChatType.Notification);
             if (reg.Away.Returns(who?.PlayerUID ?? "") is not { } s || who.Entity is not { Alive: true } e || !reg.Bodies.TryGetValue(s.Body, out var body)) return;
             var w = body.LocalToWorld(s.At); e.Pos.SetPos(w.X, w.Y, w.Z); e.PositionBeforeFalling.Set(w.X, w.Y, w.Z);
-            players[e.EntityId] = (s.Body, s.At, sapi.World.ElapsedMilliseconds);
+            players[e.EntityId] = (s.Body, s.At, sapi.World.ElapsedMilliseconds); reg.Guests.On(who.PlayerUID, s.Body, s.Came);
             serverNet?.SendPacket(new AtlasAboardPacket { BodyId = s.Body.ToString("N"), X = (float)s.At.X, Y = (float)s.At.Y, Z = (float)s.At.Z }, who);
         }
 
@@ -1397,7 +1397,7 @@ namespace AtlasCore
 
         void CarryRiders(SideRegistry reg)
         {
-            CollisionPatches.ApplyEntityCarry(reg, sapi.World);
+            CollisionPatches.ApplyEntityCarry(reg, sapi.World); reg.Guests.Look(sapi, reg, simTime);
             ridersOf.Clear();
             void Add(Guid body, long entity, Vec3d l)
             {
