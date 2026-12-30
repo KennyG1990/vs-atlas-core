@@ -70,12 +70,12 @@ namespace AtlasCore.Physics
             Contact strike = default;
             (int X, int Y, int Z) cell = default;
             double speedIn = 0;
-            bool hasLandStrike = false, landWetBand = false;
+            bool hasLandStrike = false, landWetBand = false, landHung = false;
             double landSpeed = 0;
             V3 landPos = default, landNormal = default;
             (int X, int Y, int Z) landCorner = default;
             EnumBlockMaterial landMat = EnumBlockMaterial.Air;
-            void RecordLand(V3 worldPt, (int X, int Y, int Z) corner, V3 normal, double approach, EnumBlockMaterial mat)
+            void RecordLand(V3 worldPt, (int X, int Y, int Z) corner, V3 normal, double approach, EnumBlockMaterial mat, bool hung = false)
             {
                 if (approach < 0.5) return;
                 bool wet = body.SubmergedBlocks > 0 && double.IsFinite(body.WaterSurfaceY) && worldPt.Y <= body.WaterSurfaceY + 0.85;
@@ -88,6 +88,7 @@ namespace AtlasCore.Physics
                     landNormal = normal;
                     landCorner = corner;
                     landMat = mat;
+                    landHung = hung;
                 }
             }
             void MovingContact(Contact hit, int x, int y, int z)
@@ -210,7 +211,7 @@ namespace AtlasCore.Physics
                             if (n.Y > .5) ClassifySurface(b, ba, snowProbe, bx, by1, bz, out rimMu, out rimKind);
                             (hits ??= new()).Add(new Contact { R = r, N = n, Depth = d + v.Dot(n) * dt, SurfaceId = b.Id, SurfaceKind = rimKind, SurfaceMu = rimMu });
                             double approach = -v.Dot(n);
-                            if (approach >= 0.5) RecordLand(p, f, n, approach, b.BlockMaterial);
+                            if (approach >= 0.5) RecordLand(p, f, n, approach, b.BlockMaterial, hangs);
                         }
                     }
                 }
@@ -230,19 +231,21 @@ namespace AtlasCore.Physics
             }
             for (int i = 0; i < map.Hung.Length; i++)
             {
-                var r = turn.Out(map.Hung[i] - com); var mid = (map.Hung[i & ~7] + map.Hung[i | 7]) * .5; Side(((int)System.Math.Floor(mid.X), (int)System.Math.Floor(mid.Y), (int)System.Math.Floor(mid.Z)), r, true, near, true);
+                var r = turn.Out(map.Hung[i] - com); var mid = (map.Hung[i & ~7] + map.Hung[i | 7]) * .5; var own = ((int)System.Math.Floor(mid.X), (int)System.Math.Floor(mid.Y), (int)System.Math.Floor(mid.Z)); Side(own, r, true, near, true);
                 if (!over && (i & 7) > 3) continue;
-                var p = at + r; int wx = (int)System.Math.Floor(p.X), wz = (int)System.Math.Floor(p.Z), y0 = (int)System.Math.Floor(p.Y - .02), onY = 0; double top = double.NegativeInfinity; Block on = null;
+                // Like the feet it looks a little inwards, here towards its own middle. Else what only touches the side of a ledge would stand on it, and lift its body up there.
+                var p = at + r; var inner = turn.Out(mid - map.Hung[i]); double qx = p.X + System.Math.Clamp(inner.X, -.1, .1), qz = p.Z + System.Math.Clamp(inner.Z, -.1, .1); int wx = (int)System.Math.Floor(qx), wz = (int)System.Math.Floor(qz), y0 = (int)System.Math.Floor(p.Y - .02), onY = 0; double top = double.NegativeInfinity; Block on = null;
                 for (int y = y0; y <= y0 + 1 && land.Solid(wx, y, wz); y++)
                 {
                     bp.Set(wx, y, wz); var b = ba.GetBlock(bp, BlockLayersAccess.MostSolid); double was = top; if (b == null || b.Id == 0 || b.IsLiquid() || brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) break;
                     foreach (var x in b.GetCollisionBoxes(ba, bp) ?? System.Array.Empty<Cuboidf>())
-                        if (x != null && p.X - wx >= x.X1 && p.X - wx <= x.X2 && p.Z - wz >= x.Z1 && p.Z - wz <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01) && y + x.Y2 > top) (top, on, onY) = (y + x.Y2, b, y);
+                        if (x != null && qx - wx >= x.X1 && qx - wx <= x.X2 && qz - wz >= x.Z1 && qz - wz <= x.Z2 && (y == y0 ? y + x.Y1 <= p.Y + .02 : x.Y1 < .01 && top > y - .01) && y + x.Y2 > top) (top, on, onY) = (y + x.Y2, b, y);
                     if (top == was) break;
                 }
                 // Deeper than half a block it is beside a wall, not on the ground.
                 if (top - p.Y is <= -.02 or > .5) continue;
                 ClassifySurface(on, ba, snowProbe, wx, onY, wz, out double mu, out byte kind); (hits ??= new()).Add(new Contact { R = r, N = new V3(0, 1, 0), Depth = top - p.Y, SurfaceId = on.Id, SurfaceKind = kind, SurfaceMu = mu });
+                double falls = -(lin + ang.Cross(r)).Y; if (falls >= .5) RecordLand(p, own, new V3(0, 1, 0), falls, on.BlockMaterial, true);
             }
             if (hits == null) return false;
             if (hasLandStrike)
@@ -257,8 +260,9 @@ namespace AtlasCore.Physics
                 bool horiz = ay < 0.35;
                 var hitCell = new BlockPos(landCorner.X, landCorner.Y, landCorner.Z, 0);
                 double bestScore = double.NegativeInfinity;
-                bool foundCell = false;
-                for (int dy = -1; dy <= 0; dy++)
+                // What hangs is one block, and that is known. A corner of the hull lies between up to eight of them.
+                bool foundCell = landHung;
+                for (int dy = landHung ? 1 : -1; dy <= 0; dy++)
                     for (int dx = -1; dx <= 0; dx++)
                         for (int dz = -1; dz <= 0; dz++)
                         {
