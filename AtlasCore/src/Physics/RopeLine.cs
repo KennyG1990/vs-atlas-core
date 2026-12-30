@@ -171,7 +171,7 @@ namespace AtlasCore.Physics
             int n = System.Math.Max(minPieces, PiecesFor(length, Straight, coarse));
             double old = Length; Length = length; Asleep = false; Rest = 0;
             if (n == Pieces) return;
-            var (p, v, load) = (P, V, Load); double had = 0; foreach (double g in give) had += g;
+            var (p, v, load) = (P, V, Load); double had = carry; foreach (double g in give) had += g;
             var q = new V3[n + 1]; var u = new V3[n + 1];
             for (int i = 0; i <= n; i++) { double s = (double)i / n * (p.Length - 1); int k = System.Math.Min((int)s, p.Length - 2); q[i] = p[k] + (p[k + 1] - p[k]) * (s - k); u[i] = v[k] + (v[k + 1] - v[k]) * (s - k); }
             Lay(q); V = u; carry = had; System.Array.Fill(was, -2);
@@ -399,6 +399,7 @@ namespace AtlasCore.Physics
                     dl[i] = c > 0 ? stiff * c / (stiff * h + damp) : c / h;
                     push[i] = System.Math.Max(0, push[i]);
                 }
+                carry = 0;
                 if (Turns) V[n] = EndV;
                 for (int i = 0; i <= n; i++) { mask[i] = Touching(i); Bite(i, h); if (mask[i] != 0) Lean(i); }
                 // Begin with what was needed a moment ago.

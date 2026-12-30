@@ -61,6 +61,9 @@ namespace AtlasCore.Runtime
             placed.Add(player); return at;
         }
 
+        /// <summary>Have they come up over a deck that lies under water now?</summary>
+        internal bool Swims(string player) => player != null && swim.Contains(player);
+
         /// <summary>Their game has loaded. From here on they ride along like everybody aboard.</summary>
         internal (Guid Body, Vec3d At)? Returns(string player)
         {
