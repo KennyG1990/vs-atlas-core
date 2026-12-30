@@ -44,6 +44,12 @@ namespace AtlasCore.Physics
         public V3[] OverheadL, OverheadR;
         public double[] HangerRestL, HangerRestR;
         double towerSpanL, towerSpanR, overSagL, overSagR, towerSlopeL, towerSlopeR;
+        /// <summary>The shortest hanger, in the middle of the bridge, in blocks.</summary>
+        public const double ShortHanger = 1.3;
+        /// <summary>A bridge from before the towers counted. It never hangs flatter than it did, a tenth of its span, or it would bear less than on the day it was built.</summary>
+        public bool TenthAtLeast;
+        /// <summary>How deep the main cables hang below the line between the tower tops, in blocks. Nothing without towers.</summary>
+        public double MainSag => HasTowers ? (overSagL + overSagR) * .5 : 0;
         public bool HasTowers => OverheadL != null && OverheadL.Length == N + 1;
 
         // Rider point loads queued for the next step (cleared after Step)
@@ -163,8 +169,8 @@ namespace AtlasCore.Physics
             double horizR = System.Math.Sqrt(dR.X * dR.X + dR.Z * dR.Z);
             towerSlopeL = dL.Y / System.Math.Max(0.5, horizL);
             towerSlopeR = dR.Y / System.Math.Max(0.5, horizR);
-            overSagL = System.Math.Clamp(towerSpanL * 0.10, 0.4, 8.0);
-            overSagR = System.Math.Clamp(towerSpanR * 0.10, 0.4, 8.0);
+            overSagL = SagUnder(tAL, tBL, AtAL, AtBL, towerSpanL);
+            overSagR = SagUnder(tAR, tBR, AtAR, AtBR, towerSpanR);
             OverheadL = new V3[N + 1]; OverheadR = new V3[N + 1];
             HangerRestL = new double[N + 1]; HangerRestR = new double[N + 1];
             for (int i = 0; i <= N; i++)
@@ -180,6 +186,17 @@ namespace AtlasCore.Physics
                 HangerRestL[i] = System.Math.Max(0.25, (OverheadL[i] - deckL).Length);
                 HangerRestR[i] = System.Math.Max(0.25, (OverheadR[i] - deckR).Length);
             }
+        }
+
+        /// <summary>
+        /// From the tower tops down to the shortest hanger over the middle of the deck, but no deeper than a third of the span. The pull in the cable is the moment of the load divided by this, so tall
+        /// towers are what makes a suspension bridge strong.
+        /// </summary>
+        double SagUnder(V3 topA, V3 topB, V3 deckA, V3 deckB, double spanLen)
+        {
+            double sag = System.Math.Min(((topA.Y + topB.Y) - (deckA.Y + deckB.Y)) * .5 - ShortHanger, spanLen / 3);
+            if (TenthAtLeast) sag = System.Math.Max(sag, System.Math.Min(spanLen * .1, 8));
+            return System.Math.Max(.4, sag);
         }
 
         public void SetPlanks(bool[] planks)
