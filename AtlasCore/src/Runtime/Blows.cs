@@ -12,8 +12,8 @@ namespace AtlasCore.Runtime
 {
     /// <summary>
     /// Whoever is struck by something heavy and fast gets hurt: under a load that comes down, a drawbridge whose chain is cut, the bow of a ship. Only the speed counts at which the thing itself comes
-    /// at them, and how heavy it is next to them. Let down slowly on a brake it hurts nobody, and nobody is hurt by what they stand on, or by what rides along beside them. Nor is a team by the sled or the
-    /// cart that it pulls: when an animal misses a step, that runs up on it.
+    /// at them, and how heavy it is next to them. Let down slowly on a brake it hurts nobody, and nobody is hurt by what they stand on, or by what rides along beside them. Nor is an animal in harness by the
+    /// sled or the cart that its own rope is tied to: when it misses a step, that runs up on it.
     /// </summary>
     static class Blows
     {
@@ -28,7 +28,19 @@ namespace AtlasCore.Runtime
 
         internal static double Damage(double speed, double kg, double weight) => System.Math.Max(0, speed * kg / (kg + weight) - Harmless) * Hurts;
 
-        internal static void Deal(SideRegistry reg, ICoreServerAPI api, double now, double dt, IEnumerable<KeyValuePair<long, Guid>> aboard)
+        /// <summary>Who is around every fast body in this tick. Asked for once, however many steps the tick has.</summary>
+        static readonly Dictionary<Guid, List<Entity>> around = new();
+        static readonly Stack<List<Entity>> spare = new();
+
+        /// <summary>A new tick begins.</summary>
+        internal static void Begin()
+        {
+            foreach (var l in around.Values) { l.Clear(); if (spare.Count < 64) spare.Push(l); }
+            around.Clear();
+        }
+
+        /// <param name="ahead">How long the steps take that this tick still has to go.</param>
+        internal static void Deal(SideRegistry reg, ICoreServerAPI api, double now, double dt, double ahead, IEnumerable<KeyValuePair<long, Guid>> aboard)
         {
             foreach (var (id, on) in aboard) rode[id] = (on, now);
             if (rode.Count > 0) foreach (var id in rode.Where(r => now - r.Value.At > 2).Select(r => r.Key).ToList()) rode.Remove(id);
@@ -37,12 +49,13 @@ namespace AtlasCore.Runtime
             {
                 if (body.IsSleeping || body.BlockCount == 0) continue;
                 double reach = body.BoundingRadius; if (body.LinearVelocity.Length() + body.AngularVelocity.Length() * reach < Harmless) continue;
-                float near = (float)reach + 2;
-                api.World.GetEntitiesAround(body.Position, near, near, e =>
+                if (!around.TryGetValue(body.Id, out var who))
                 {
-                    if (e is EntityAgent { Alive: true } && !struck.ContainsKey(e.EntityId) && !(rode.TryGetValue(e.EntityId, out var r) && r.On == body.Id)) Meet(reg, api, body, e, now, dt);
-                    return false;
-                });
+                    // Everybody it can come to until the tick is over, also when it falls faster and faster.
+                    var list = around[body.Id] = who = spare.Count > 0 ? spare.Pop() : new List<Entity>(); float near = (float)(reach + 2 + body.LinearVelocity.Length() * ahead + 5 * ahead * ahead);
+                    api.World.GetEntitiesAround(body.Position, near, near, e => { if (e is EntityAgent { Alive: true }) list.Add(e); return false; });
+                }
+                foreach (var e in who) if (e.Alive && !struck.ContainsKey(e.EntityId) && !(rode.TryGetValue(e.EntityId, out var r) && r.On == body.Id)) Meet(reg, api, body, e, now, dt);
             }
         }
 
