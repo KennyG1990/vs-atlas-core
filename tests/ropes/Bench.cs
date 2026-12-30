@@ -151,6 +151,22 @@ static class Bench
         }
     }
 
+    /// <summary>All of the rope is out. Then what hangs on it hangs as deep as the rope is long, whether the brake holds or is open. A short fall that ends there tears nothing, and a long one never pulls harder than the same fall on a rope that is tied fast.</summary>
+    internal static void Emptied()
+    {
+        foreach (var (kg, drag, breaks) in new[] { (600.0, 60.0, 39240.0), (2500, 60, 98100), (7000, 58860, 196200), (7000, 58860, 137340) }) foreach (double left in new[] { .5, 3 })
+        {
+            const double all = 9; double start = all - left; var knot = new V3(.08, .56, 0); var w = new Thing { Kg = kg, W = Block(kg, .5), At = new V3(.08, .06 - start, 0) }; w.Force = t => new V3(0, -G * kg, 0) - t.W.V * (kg * .05);
+            var r = Rope(new V3(.08, .56 - start, 0), knot, start, breaks, 2.4); r.Stretch = .02; r.A = new RopeHold { On = w.W, Arm = new V3(0, .5, 0) }; r.B = new RopeHold { From = knot }; r.Drum = new RopeDrum { Drag = drag, Most = all }; double top = 0, low = 0, fast = 0;
+            for (int k = 0; k < 20 / Dt; k++)
+            {
+                w.Before(); r.A.From = w.At + r.A.Arm; if (RopeLine.PiecesFor(r.Length, false) != r.Pieces) r.Resize(r.Length); RopeLine.Step(new[] { r }, new[] { w.W }, Dt, null, null, null); w.After();
+                top = Math.Max(top, r.Hardest); low = Math.Max(low, .56 - (w.At.Y + .5) - r.Length); fast = Math.Max(fast, -w.W.V.Y);
+            }
+            double below = .56 - (w.At.Y + .5) - all, gives = all * .02 * kg * G / breaks, tied = kg * G + Math.Sqrt(kg * G * kg * G + breaks / (all * .02) * kg * fast * fast); Check($"{kg:0} kg on a drum with nothing left on it, brake of {drag / G:0} kg, {left:0.0} blocks were left", Math.Abs(r.Length - all) < .01 && Math.Abs(below - gives) < .02 && top < (left < 1 ? breaks : tied), $"hangs {below:0.000} below the end, the rope stretches by {gives:0.000}, {low:0.00} at the lowest, hardest pull {top / 1000:0} kN of {breaks / 1000:0}, tied fast {tied / 1000:0} after {fast:0.0} m/s");
+        }
+    }
+
     /// <summary>The same brake with a load that swings, and with the chain run over a pulley. Only what pulls harder than six tons, at the lowest point of a swing too, takes chain out.</summary>
     static void BrakesMore()
     {
@@ -212,7 +228,7 @@ static class Bench
         if (only.Length > 0 && only[0] == "down") { LetDown(); return; }
         if (only.Length > 0 && only[0] == "wound") { Wound(); return; }
         if (only.Length > 0 && only[0] == "drawn") { Drawn(); return; }
-        if (only.Length > 0 && only[0] == "brakes") { Brakes(); BrakesMore(); return; }
+        if (only.Length > 0 && only[0] == "brakes") { Brakes(); BrakesMore(); Emptied(); return; }
         if (only.Length > 0 && only[0] == "edges") { Edges(only.Length > 1); return; }
         if (only.Length > 0 && only[0] == "freed") { Freed(); return; }
         if (only.Length > 0) { Legs(); Console.WriteLine($"failures {bad}"); return; }
@@ -309,7 +325,7 @@ static class Bench
             string first = null; Run(20, new() { r }, new() { w }, t => { hull.Middle = w.At; if (first == null && w.At.Y < -1) first = $"passed at {t:0.00} s: {Say()}"; }); double each = r.Load[0], book = kg * G / 2 / (high / Math.Sqrt(high * high + side * side));
             Check($"{kg / 1000:0.0} t, {wide} wide, on one rope that goes under it", w.At.Y > -.6 && Math.Abs(each / book - 1) < .1, $"sunk {-w.At.Y:0.00}, each side pulls {each:0} N, books say {book:0}"); if (first != null || Environment.GetEnvironmentVariable("SAY") != null) Console.WriteLine("     " + first + "\n     " + Say());
         }
-        Legs(); Freed(); Edges(false); Drawn(); Brakes(); BrakesMore(); Wound(); LetDown();
+        Legs(); Freed(); Edges(false); Drawn(); Brakes(); BrakesMore(); Emptied(); Wound(); LetDown();
         {   // a drum: a block of stone on iron chain falls with it, a brake catches it, somebody winds it up again
             (Thing, RopeLine) Drop(double kg, double chain, RopeDrum drum, double breaks = 98100, double weight = 2.4) { var w = new Thing { Kg = kg, W = Block(kg, .5), At = new V3(0, 50 - chain, 0), Force = t => new V3(0, -G * t.Kg, 0) }; var r = Rope(w.At, new V3(0, 50, 0), chain, breaks, weight); r.Stretch = .02; r.A = new RopeHold { On = w.W }; r.B = Fix(0, 50, 0); r.Drum = drum; return (w, r); }
             void Go(double sec, Thing w, RopeLine r, Func<bool> until = null) { for (int k = 0; k < sec / Dt && until?.Invoke() != true; k++) { w.Before(); r.A.From = w.At; if (RopeLine.PiecesFor(r.Length, false) != r.Pieces) r.Resize(r.Length); RopeLine.Step(new List<RopeLine> { r }, new[] { w.W }, Dt, null, null, null); w.After(); } }

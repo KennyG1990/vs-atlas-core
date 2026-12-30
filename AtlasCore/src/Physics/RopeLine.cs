@@ -62,7 +62,9 @@ namespace AtlasCore.Physics
         /// Were it loose in between, a heavy load would drag it along by fits and starts, and every tremor of a tight rope would take it one tooth further.</summary>
         public bool Fast;
         /// <summary>What it takes to turn it with this much rope out.</summary>
-        public double Holds(double length) => Drag + Each * length;
+        public double Holds(double length) => length >= Most ? System.Math.Max(End, Drag + Each * length) : Drag + Each * length;
+        /// <summary>With all of its rope out it holds at least this much, brake or no brake. Only a harder jolt still makes it give a little, so that a fall which ends there does not tear every rope.</summary>
+        public double End;
         public bool Stands => Fast || Stuck;
         /// <summary>The brake stands like a rock, and nothing that the rope does moves the drum.</summary>
         public bool Stuck;
@@ -287,12 +289,12 @@ namespace AtlasCore.Physics
         {
             if (IsReeved)
             {
-                if (Turns) { if (Drum.Fast = Drum.Out <= RopeDrum.Slow) Pace(h); Drum.Grip(Length, h); }
+                if (Turns) { Drum.End = .6 * Breaks; if (Drum.Fast = Drum.Out <= RopeDrum.Slow) Pace(h); Drum.Grip(Length, h); }
                 known = false;
                 rLambda = 0;
                 return;
             }
-            if (Turns) { if (Drum.Fast = Drum.Out <= RopeDrum.Slow) Pace(h); Drum.Grip(Length, h); }
+            if (Turns) { Drum.End = .6 * Breaks; if (Drum.Fast = Drum.Out <= RopeDrum.Slow) Pace(h); Drum.Grip(Length, h); }
             for (int i = 0; i < P.Length; i++)
             {
                 if (i == 0 && A != null || i == Pieces && B != null) continue;
