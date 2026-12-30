@@ -309,6 +309,8 @@ namespace AtlasCore.Net
         /// <summary>For each of the four tower tops: how much of its strength is used, and the pull it feels.</summary>
         [ProtoMember(16, IsPacked = true)] public float[] TowerUse;
         [ProtoMember(17, IsPacked = true)] public float[] TowerPull;
+        /// <summary>Where the four tower tops are, if one of them is on a ship.</summary>
+        [ProtoMember(18)] public double[] TowerTops;
     }
 
     [ProtoContract]
@@ -342,6 +344,9 @@ namespace AtlasCore.Net
         [ProtoMember(24)] public int TopsGone;
         /// <summary>Its towers have to bear what hangs on them. Bridges saved before that do not say so.</summary>
         [ProtoMember(25)] public bool TowersBear;
+        /// <summary>How high each tower was over its end of the deck when the bridge was built, and the block each cable lies on.</summary>
+        [ProtoMember(26)] public double[] TopsOver;
+        [ProtoMember(27)] public List<AtlasRopeEndDto> TopEnds;
     }
 
     [ProtoContract]

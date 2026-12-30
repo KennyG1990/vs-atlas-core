@@ -32,10 +32,20 @@ public sealed partial class FieldChecks
         }
         var names=new[]{"oak","hay","hay with stays","cobble","cobble two thick","oak, a top taken away","oak, a block out of the middle"};
         var all=new[]{Bridge(-36,oak,100),Bridge(-28,hay,100),Bridge(-20,hay,100,stays:true),Bridge(-12,brick,400),Bridge(-4,brick,400,2),Bridge(4,oak,100),Bridge(12,oak,100)};
+        // A bridge to a ship: at the far end the towers and the ends of the deck stand on a raft of 3 by 5.
+        for(int x=20;x<23;x++)for(int z=-45;z<-40;z++)ba.SetBlock(oak,P(x,19,z));
+        var afloat=Bridge(-44,oak,100);
+        foreach(int side in new[]{0,2})ba.SetBlock(oak,P(20,19,-44+side));
+        if(!physics.TryScanBuild(P(21,19,-43),12,out var raft,out string whyNot))throw new Exception("no raft: "+whyNot);
+        var ship=physics.Assemble("Raft",raft,new Dictionary<string,string>());ship.IsAnchored=true;
+        var berth=ship.Position.Clone();double calm=0,low=0;
         double Middle(ISpan s)=>s.LeftPoints[s.Stations/2].Y-o.Y;
         double time=0,before=0;bool cut=false;long id=0;var use=new double[all.Length];
         id=api.Event.RegisterGameTickListener(dt=>Guard(()=>{
             time+=Math.Min(.05,dt);
+            // From the third second on it sinks two blocks and moves half a block to the side.
+            double way=Math.Clamp((time-3)/3,0,1);if(way==0)calm=afloat.Tension;
+            ship.SetPose(berth.AddCopy(0,-2*way,.5*way),ship.Rotation);if(way==1)low=Math.Max(low,afloat.Tension);
             if(!cut)
             {
                 if(time<6)return;
@@ -47,6 +57,8 @@ public sealed partial class FieldChecks
             api.Event.UnregisterGameTickListener(id);
             string Holds(ISpan s)=>string.Concat(Enumerable.Range(0,4).Select(k=>s.TowerHolds(k)?"1":"0"));
             for(int i=0;i<all.Length;i++)Log($"{names[i]}: used {use[i]:F2}, holds {Holds(all[i])}, state {all[i].State}, middle {Middle(all[i]):F2}, pull on a top {all[i].TowerPulls[0].Length()/9.81:F0} kg, gave way at {string.Join(" ",lost.Where(l=>l.Span.Id==all[i].Id).Select(l=>l.Top+":"+(l.Where==null?"gone":""+(l.Where.Y-o.Y))))}");
+            Log($"to a ship of {ship.BlockCount} blocks: tension {calm:F0} N, two blocks lower {low:F0}, holds {Holds(afloat)}, state {afloat.State}, tower tops at {string.Join(" ",afloat.TowerTops.Select(t=>$"{t.Y-o.Y:F1}"))}");
+            Check(Holds(afloat)=="1111" && afloat.State==SpanState.Intact && low<245250*.1 && Math.Abs(afloat.TowerTops[2].Y-afloat.TowerTops[0].Y+2)<.05 && Math.Abs(afloat.RightPoints[^1].Y-afloat.RightPoints[0].Y+2)<.05,"towers on a ship go down with it, and the bridge holds");
             Check(Holds(all[0])=="1111" && use[0]>.05 && use[0]<1,"towers of oak bear two tons of deck");
             Check(!(all[1].TowerHolds(0) && all[1].TowerHolds(2)) && !(all[1].TowerHolds(1) && all[1].TowerHolds(3)) && Middle(all[1])<before-.5,"towers of hay do not, and the deck comes down");
             Check(Holds(all[2])=="1111","towers of hay with a stay to the ground do");

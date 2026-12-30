@@ -396,6 +396,21 @@ static class SpanBench
             Check("a cut bridge hangs down and does not land on its bank, " + what, stuck == 0 && high < 2 && apart < 1.1, $"{stuck} of {all} stuck, thrown up to {high:0.0} above the bank, longest link in the end {apart:0.00} of its length");
         }
 
+        // A suspension bridge to a ship. The towers stand on land, the far end of the deck goes down and up with the ship, and off to the side.
+        {
+            Ribbon To(double kg) { var r = new Ribbon(2, 1.4, 30 * 1.015, 2, kg, 245250, .02); r.Lay(new V3(0, 0, 0), new V3(0, 0, 1.4), new V3(30, 0, 0), new V3(30, 0, 1.4), null, new[] { new V3(0, 4, 0), new V3(0, 4, 1.4), new V3(30, 4, 0), new V3(30, 4, 1.4) }); for (int i = 0; i < 300; i++) r.Step(Dt, default); return r; }
+            void Go(Ribbon r, V3 by) { for (int i = 0; i < 100; i++) { r.AtBL += by * .01; r.AtBR += by * .01; r.Wake(); r.Step(Dt, default); } for (int i = 0; i < 300; i++) { r.Wake(); r.Step(Dt, default); } }
+            double Most(Ribbon r) => Math.Max(r.Pull.Max(p => p.Length), r.Tension) / 9.81;
+            var ship = To(27); double level = Most(ship), was = ship.L[15].Y; Go(ship, new V3(0, -1, 0)); double one = Most(ship); Go(ship, new V3(0, -3, 0)); double four = Most(ship), sunk = ship.L[^2].Y; Go(ship, new V3(0, 4, 0)); double back = Most(ship), again = ship.L[15].Y; Go(ship, new V3(0, 2, 0)); double up = Most(ship);
+            // Saved while the ship is low: when it comes up again the hangers are as they were built.
+            RopeEnd On(double x, double y, double z) => RopeEnd.ToWorld(new Vec3d(x, y, z), new BlockPos((int)x, (int)y, (int)z, 0));
+            var kept = new Span(new SpanSpec { Style = SpanStyle.Suspension, Width = 1.4, SlatKgPerBlock = 27, Cable = new RopeSpec { Breaks = 245250, KgPerBlock = 2, Stretch = .02 } }, On(0, 0, 0), On(0, 0, 1.4), On(30, 0, 0), On(30, 0, 1.4), 30 * 1.015, null, new[] { new V3(0, 4, 0), new V3(0, 4, 1.4), new V3(30, 4, 0), new V3(30, 4, 1.4) });
+            kept.Sim.Lay(new V3(0, 0, 0), new V3(0, 0, 1.4), new V3(30, 0, 0), new V3(30, 0, 1.4), null, kept.Towers); Go(kept.Sim, default); double before = kept.Sim.L[15].Y; Go(kept.Sim, new V3(0, -3, 0));
+            var loaded = Span.Unpack(kept.Pack()); Go(loaded.Sim, new V3(0, 3, 0)); double after = loaded.Sim.L[15].Y;
+            Check("saved while the ship is low, it is as built when the ship comes up again", loaded.State == SpanState.Intact && Math.Abs(after - before) < .05, $"middle at {before:0.00}, after saving, loading and coming up {after:0.00}");
+            Check("a suspension bridge to a ship goes down and up with it", new[] { one, four, back, up }.All(k => k < level * 1.6) && Math.Abs(again - was) < .05 && sunk < -3, $"{level:0} kg when level, {one:0} one block lower, {four:0} four lower, {back:0} back again, {up:0} two higher; middle at {was:0.00}, afterwards {again:0.00}, deck beside the ship at {sunk:0.0} when it is four lower");
+        }
+
         Console.WriteLine(bad == 0 ? "SPAN_BENCH ALL PASS" : $"SPAN_BENCH {bad} FAILED");
         return bad;
     }
