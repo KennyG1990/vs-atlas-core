@@ -157,41 +157,56 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>Configures overhead suspension cables and vertical hangers from 4 tower saddle points (AL, AR, BL, BR).</summary>
-        public void SetupTowers(IReadOnlyList<V3> towers, double[] sags = null)
+        public void SetupTowers(IReadOnlyList<V3> towers, double[] sags = null, double[] overs = null)
         {
             if (Style != 2 || towers == null || towers.Count < 4)
             {
-                OverheadL = OverheadR = null; HangerRestL = HangerRestR = null;
+                OverheadL = OverheadR = null; HangerRestL = HangerRestR = null; TopsOver = null;
                 towerSpanL = towerSpanR = overSagL = overSagR = towerSlopeL = towerSlopeR = 0;
                 return;
             }
-            V3 tAL = towers[0], tAR = towers[1], tBL = towers[2], tBR = towers[3];
-            V3 dL = tBL - tAL, dR = tBR - tAR;
-            towerSpanL = dL.Length;
-            towerSpanR = dR.Length;
-            double horizL = System.Math.Sqrt(dL.X * dL.X + dL.Z * dL.Z);
-            double horizR = System.Math.Sqrt(dR.X * dR.X + dR.Z * dR.Z);
-            towerSlopeL = dL.Y / System.Math.Max(0.5, horizL);
-            towerSlopeR = dR.Y / System.Math.Max(0.5, horizR);
+            for (int k = 0; k < 4; k++) Tops[k] = towers[k];
+            TopsOver = overs is { Length: 4 } && System.Array.TrueForAll(overs, double.IsFinite) ? (double[])overs.Clone() : new[] { Tops[0].Y - AtAL.Y, Tops[1].Y - AtAR.Y, Tops[2].Y - AtBL.Y, Tops[3].Y - AtBR.Y };
             bool known = sags is { Length: 2 } && System.Array.TrueForAll(sags, s => double.IsFinite(s) && s >= .4);
-            overSagL = known ? sags[0] : SagUnder(tAL.Y - AtAL.Y, tBL.Y - AtBL.Y, towerSpanL);
-            overSagR = known ? sags[1] : SagUnder(tAR.Y - AtAR.Y, tBR.Y - AtBR.Y, towerSpanR);
+            overSagL = known ? sags[0] : SagUnder(TopsOver[0], TopsOver[2], (Tops[2] - Tops[0]).Length);
+            overSagR = known ? sags[1] : SagUnder(TopsOver[1], TopsOver[3], (Tops[3] - Tops[1]).Length);
             OverheadL = new V3[N + 1]; OverheadR = new V3[N + 1];
             HangerRestL = new double[N + 1]; HangerRestR = new double[N + 1];
-            for (int i = 0; i <= N; i++)
+            Hang();
+        }
+
+        /// <summary>The four tower tops as they are now, and how high each was over its end of the deck when the bridge was built.</summary>
+        public readonly V3[] Tops = new V3[4]; public double[] TopsOver;
+        readonly V3[] hungTops = new V3[4], hungEnds = new V3[4];
+
+        /// <summary>
+        /// Lays the main cables from tower to tower, and gives every hanger the length it needs. When an end of the deck sinks below its place, with a ship, the hangers give so far. When it comes
+        /// up again they are as they were. Else the last of them would hold the deck up against the ship, with tons.
+        /// </summary>
+        void Hang()
+        {
+            hungEnds[0] = AtAL; hungEnds[1] = AtAR; hungEnds[2] = AtBL; hungEnds[3] = AtBR; Array.Copy(Tops, hungTops, 4);
+            for (int side = 0; side < 2; side++)
             {
-                double s = (double)i / N;
-                double dipL = 4 * s * (1 - s) * overSagL;
-                double dipR = 4 * s * (1 - s) * overSagR;
-                OverheadL[i] = tAL + dL * s - new V3(0, dipL, 0);
-                OverheadR[i] = tAR + dR * s - new V3(0, dipR, 0);
-                // Desired flatter deck elevation between anchors
-                V3 deckL = AtAL + (AtBL - AtAL) * s - new V3(0, 4 * s * (1 - s) * System.Math.Min(0.6, towerSpanL * 0.015), 0);
-                V3 deckR = AtAR + (AtBR - AtAR) * s - new V3(0, 4 * s * (1 - s) * System.Math.Min(0.6, towerSpanR * 0.015), 0);
-                HangerRestL[i] = System.Math.Max(0.25, (OverheadL[i] - deckL).Length);
-                HangerRestR[i] = System.Math.Max(0.25, (OverheadR[i] - deckR).Length);
+                V3 a = Tops[side], d = Tops[side + 2] - a, from = hungEnds[side], to = hungEnds[side + 2]; double span = d.Length, slope = d.Y / System.Math.Max(0.5, System.Math.Sqrt(d.X * d.X + d.Z * d.Z)), sag = side == 0 ? overSagL : overSagR;
+                if (side == 0) (towerSpanL, towerSlopeL) = (span, slope); else (towerSpanR, towerSlopeR) = (span, slope);
+                from.Y = System.Math.Min(from.Y, a.Y - TopsOver[side]); to.Y = System.Math.Min(to.Y, Tops[side + 2].Y - TopsOver[side + 2]);
+                var over = side == 0 ? OverheadL : OverheadR; var rest = side == 0 ? HangerRestL : HangerRestR; double flat = System.Math.Min(0.6, span * 0.015);
+                for (int i = 0; i <= N; i++)
+                {
+                    double s = (double)i / N, dip = 4 * s * (1 - s);
+                    over[i] = a + d * s - new V3(0, dip * sag, 0);
+                    rest[i] = System.Math.Max(0.25, (over[i] - (from + (to - from) * s - new V3(0, dip * flat, 0))).Length);
+                }
             }
             Unhang();
+        }
+
+        /// <summary>An end of the deck or a tower has moved since the hangers were measured.</summary>
+        bool Moved()
+        {
+            bool Far(V3 a, V3 b) => (a - b).Dot(a - b) > 1e-4;
+            return Far(AtAL, hungEnds[0]) || Far(AtAR, hungEnds[1]) || Far(AtBL, hungEnds[2]) || Far(AtBR, hungEnds[3]) || Far(Tops[0], hungTops[0]) || Far(Tops[1], hungTops[1]) || Far(Tops[2], hungTops[2]) || Far(Tops[3], hungTops[3]);
         }
 
         /// <summary>The cable has come off one of its towers, or the tower is gone. From now on the deck hangs on its own ropes on that side.</summary>
@@ -252,7 +267,7 @@ namespace AtlasCore.Physics
             int targetN = StationsFor(newLength);
             if (targetN == N) { Length = newLength; RebuildMasses(); Wake(); return; }
             var sags = MainSags;
-            V3[] savedTowers = HasTowers ? new[] { OverheadL[0], OverheadR[0], OverheadL[^1], OverheadR[^1] } : null;
+            double[] overs = TopsOver; V3[] savedTowers = HasTowers ? new[] { OverheadL[0], OverheadR[0], OverheadL[^1], OverheadR[^1] } : null;
             var (oldL, oldR, oldVL, oldVR, oldPlanks) = (L, R, VL, VR, Planks);
             int oldN = N;
             Length = newLength;
@@ -267,7 +282,7 @@ namespace AtlasCore.Physics
                 VL[i] = oldVL[k] + (oldVL[k + 1] - oldVL[k]) * t;
                 VR[i] = oldVR[k] + (oldVR[k + 1] - oldVR[k]) * t;
             }
-            if (savedTowers != null) SetupTowers(savedTowers, sags);
+            if (savedTowers != null) SetupTowers(savedTowers, sags, overs);
             SetPlanks(oldPlanks);
             UpdateBounds();
             Wake();
@@ -468,6 +483,7 @@ namespace AtlasCore.Physics
         public bool Step(double dt, V3 wind, double airDensity = 1.225, Action<V3, V3, List<RopeWall>> solids = null)
         {
             if (Asleep && loads.Count == 0) return false;
+            if (HasTowers && State == 0 && Moved()) Hang();
             if (solids != null && State is 3 or 4 or 5) RefreshWalls(solids, dt);
 
             double h = dt / Parts, hh = h * h;

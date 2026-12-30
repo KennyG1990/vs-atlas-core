@@ -170,6 +170,8 @@ namespace AtlasCore.Api
         double MainSag { get; }
         /// <summary>How much of its strength each tower of a suspension bridge uses, from 0 to 1, where it gives way: left and right at A, left and right at B. Empty for other bridges.</summary>
         IReadOnlyList<double> TowerUse { get; }
+        /// <summary>Where the main cables lie on the towers now, in the world. A tower on a ship moves with it.</summary>
+        IReadOnlyList<Vec3d> TowerTops { get; }
         /// <summary>What the main cable pulls each tower top with, in newtons, in the same order.</summary>
         IReadOnlyList<Vec3d> TowerPulls { get; }
         /// <summary>Whether that tower still holds its cable. If one of the two under a cable does not, the deck hangs on its own ropes on that side.</summary>

@@ -48,6 +48,7 @@ namespace AtlasCore.Runtime
             V3[] tw = towers is { Count: >= 4 } ? towers.Select(Rope.Of).ToArray() : null;
             var span = new Span(spec, aL, single ? aL : aR, bL, single ? bL : bR, length, planks, tw);
             span.Sim.Lay(pAL, pAR, pBL, pBR, planks, tw);
+            if (span.Sim.HasTowers) for (int k = 0; k < 4; k++) span.Tops[k] = Top(span.Sim.Tops[k]);
 
             // Spawn unified backing IRopes so RopeWerks cutting, tension readout, and rope rendering stay synced natively
             AttachBackingRopes(span);
@@ -234,6 +235,7 @@ namespace AtlasCore.Runtime
                         s.Changed = true;
                         s.Sim.Wake();
                     }
+                    if (s.Sim.HasTowers && s.Tops[k] is { Tie: RopeTie.World, Cell: { } under } top && set.Contains(under)) { s.Tops[k] = RopeEnd.ToBody(body.Id, toLocal(top.At), toCell(under)); s.Pillars[k] = null; s.Changed = true; s.Sim.Wake(); }
                 }
             }
         }
@@ -251,6 +253,7 @@ namespace AtlasCore.Runtime
                         s.Changed = true;
                         s.Sim.Wake();
                     }
+                    if (s.Tops[k] is { Tie: RopeTie.Body } top && top.BodyId == bodyId) { var at = knot(top.At); s.Tops[k] = RopeEnd.ToWorld(at, top.Cell == null ? null : block(top.Cell)); s.Sim.Tops[k] = Rope.Of(at); s.FirstMark[k] = 0; s.Changed = true; s.Sim.Wake(); }
                 }
             }
         }
@@ -289,6 +292,7 @@ namespace AtlasCore.Runtime
                 // Update anchor positions & velocities from world / moving SubGridBodies
                 bool anchorMoved = UpdateAnchors(span, dt);
                 if (anchorMoved) span.Sim.Wake();
+                if (span.Sim.HasTowers) MoveTowers(span);
 
                 if (span.Sim.Asleep)
                 {
@@ -349,17 +353,11 @@ namespace AtlasCore.Runtime
             for (int k = 0; k < 4; k++)
             {
                 if (!span.TowerHolds(k) || span.Sim.SingleCable && k is 1 or 3) continue;
-                var cell = span.TopCell[k];
-                if (cell == null)
-                {
-                    var at = k switch { 0 => span.Sim.OverheadL[0], 1 => span.Sim.OverheadR[0], 2 => span.Sim.OverheadL[^1], _ => span.Sim.OverheadR[^1] };
-                    var in_ = new BlockPos((int)System.Math.Floor(at.X), (int)System.Math.Floor(at.Y), (int)System.Math.Floor(at.Z), 0); if (ba.GetChunkAtBlockPos(in_) == null) continue;
-                    // The point is in the block that holds the cable, or right on top of one.
-                    if (Part(ba, in_) == null) { in_.Y--; if (Part(ba, in_) == null) continue; }
-                    cell = span.TopCell[k] = in_;
-                }
-                if (ba.GetChunkAtBlockPos(cell) == null) continue;
-                if (Part(ba, cell) == null) { Lose(span, k, null); continue; }
+                if ((span.Tops[k] ??= Top(span.Sim.Tops[k])) is not { } top) continue;
+                if (!ropes.There(top)) { Lose(span, k, null); continue; }
+                // A mast on a ship is held by the ship. What that bears is not asked here.
+                if (top.Tie == RopeTie.Body) { span.Used[k] = 0; continue; }
+                var cell = top.Cell; if (ba.GetChunkAtBlockPos(cell) == null) continue;
                 double pull = span.Sim.TopPull[k].Length; var p = span.Pillars[k];
                 if (p != null && !look && System.Math.Abs(pull - span.Asked[k]) < System.Math.Max(200, span.Asked[k] * .1) && span.TooWeak[k] == 0) continue;
                 if (p == null || look) { p = span.Pillars[k] = Pillar.Under(cell.X, cell.Y, cell.Z, (x, y, z) => Part(ba, probe.Set(x, y, z))); if (span.FirstMark[k] == 0) span.FirstMark[k] = p.Mark; else if (p.Mark != span.FirstMark[k]) span.Trusted = false; }
@@ -371,6 +369,33 @@ namespace AtlasCore.Runtime
         }
 
         readonly BlockPos probe = new(0);
+
+        /// <summary>The block a main cable lies on: the one the point is in, or the one it is right on top of, on land or aboard. Nothing if that land is not loaded, or nothing is there.</summary>
+        RopeEnd Top(V3 at)
+        {
+            var ba = sapi.World.BlockAccessor; var point = Rope.Of(at);
+            foreach (double down in new[] { 0, .5, 1 })
+            {
+                var cell = new BlockPos((int)System.Math.Floor(at.X), (int)System.Math.Floor(at.Y - down), (int)System.Math.Floor(at.Z), 0); if (ba.GetChunkAtBlockPos(cell) == null) return null;
+                if (Part(ba, cell) != null) return RopeEnd.ToWorld(point, cell);
+                foreach (var b in reg.Bodies.Values)
+                {
+                    var l = b.WorldToLocal(new Vec3d(at.X, at.Y - down, at.Z)); int x = (int)System.Math.Floor(l.X), y = (int)System.Math.Floor(l.Y), z = (int)System.Math.Floor(l.Z);
+                    if (b.GetBlockCode(x, y, z) != null) return RopeEnd.ToBody(b.Id, b.WorldToLocal(point), new BlockPos(x, y, z, 0));
+                }
+            }
+            return null;
+        }
+
+        /// <summary>The towers that stand on a ship go where it goes, and pull at it.</summary>
+        void MoveTowers(Span span)
+        {
+            for (int k = 0; k < 4; k++)
+            {
+                if (span.Tops[k] is not { Tie: RopeTie.Body } top || !span.TowerHolds(k) || !reg.Bodies.TryGetValue(top.BodyId, out var b)) continue;
+                var now = Rope.Of(b.LocalToWorld(top.At)); if (!now.Sound) continue; if ((now - span.Sim.Tops[k]).Length > .002) span.Sim.Wake(); span.Sim.Tops[k] = now;
+            }
+        }
 
         void Lose(Span span, int k, BlockPos weakest)
         {
@@ -399,7 +424,7 @@ namespace AtlasCore.Runtime
             var pulls = new List<PillarPull>();
             foreach (var s in reg.Spans.Values)
             {
-                if (s.Sim.HasTowers) for (int k = 0; k < 4; k++) if (s.TopCell[k] is { } c && p.Has(c.X, c.Y, c.Z)) pulls.Add(new PillarPull(k switch { 0 => s.Sim.OverheadL[0], 1 => s.Sim.OverheadR[0], 2 => s.Sim.OverheadL[^1], _ => s.Sim.OverheadR[^1] }, s.Sim.TopPull[k]));
+                if (s.Sim.HasTowers) for (int k = 0; k < 4; k++) if (s.Tops[k] is { Tie: RopeTie.World, Cell: { } c } && p.Has(c.X, c.Y, c.Z)) pulls.Add(new PillarPull(s.Sim.Tops[k], s.Sim.TopPull[k]));
                 for (int k = 0; k < 4; k++) if (s.Ends[k] is { Tie: RopeTie.World, Cell: { } e } && p.Has(e.X, e.Y, e.Z) && s.Sim.Pull[k].Sound) pulls.Add(new PillarPull(Rope.Of(s.Ends[k].At), s.Sim.Pull[k]));
             }
             foreach (var r in reg.Ropes.Values)
@@ -436,17 +461,22 @@ namespace AtlasCore.Runtime
 
         void ApplyBodyPulls(Span span)
         {
+            if (span.Sim.HasTowers) for (int k = 0; k < 4; k++) if (span.TowerHolds(k) && span.Tops[k] is { Tie: RopeTie.Body } top && reg.Bodies.TryGetValue(top.BodyId, out var ship) && !ship.IsAnchored) Tug(ship, span.Sim.TopPull[k], ship.LocalToWorld(top.At));
             for (int k = 0; k < 4; k++)
             {
                 if (span.Sim.SingleCable && k is 1 or 3) continue;
                 var e = span.Ends[k];
                 if (e.Tie != RopeTie.Body || !reg.Bodies.TryGetValue(e.BodyId, out var b) || b.IsAnchored) continue;
-                var f = span.Sim.Pull[k];
-                if (!f.Sound || f.Length < 1.0) continue;
+                Tug(b, span.Sim.Pull[k], b.LocalToWorld(e.At));
+            }
+
+            static void Tug(SubGridBody b, V3 f, Vec3d at)
+            {
+                if (!f.Sound || f.Length < 1.0) return;
                 double most = b.Mass * 30;
                 if (f.Length > most) f *= most / f.Length;
                 if (b.IsSleeping && f.Length >= b.Mass * 0.05) b.Wake();
-                if (!b.IsSleeping) b.AddAmbientForce(Rope.Of(f), b.LocalToWorld(e.At));
+                if (!b.IsSleeping) b.AddAmbientForce(Rope.Of(f), at);
             }
         }
 
