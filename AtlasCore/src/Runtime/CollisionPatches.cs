@@ -200,7 +200,8 @@ namespace AtlasCore.Runtime
             if (bestBody != null) bestTop = System.Math.Max(bestTop, Shore(entity.World.BlockAccessor, endW.X, bestTop, endW.Z, hw, hd));
 
             newPosition.X = endW.X;
-            newPosition.Y = endW.Y;
+            // Pushed back by the wall of a body that lies a little askew, they also come down by a hair. Below the top of the land the game no longer finds it, and they would fall through.
+            newPosition.Y = System.Math.Max(endW.Y, land);
             newPosition.Z = endW.Z;
             if (bestTop < land - 1e-4) bestBody = null;
             // Wide creature disembarking onto flush/slightly-lower land: once its center has left the deck and land already holds it up, release the body so rear-hitbox overlap does not pin it to the rail.
