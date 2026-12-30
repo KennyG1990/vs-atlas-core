@@ -20,6 +20,10 @@ namespace AtlasCore.Physics
         double age;
         /// <summary>How many bodies are between it and the ground: nought on the land, one on somebody who stands there. Two bodies that only hold on to each other never get a small number.</summary>
         public int Level = Far;
+        /// <summary>Water, gas or a rope holds it, and nothing below it. Whoever stands on something aboard stands on something firm, and it feels itself what lies on it.</summary>
+        public bool Afloat;
+        /// <summary>It has lain on that one lately.</summary>
+        public bool LiesOn(Guid other) => on != null && on.ContainsKey(other);
 
         /// <summary>It presses down on the land with so many newton seconds.</summary>
         public void OnLand(double push) { land += push; all += push; }
@@ -41,7 +45,7 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>For what is held otherwise, at anchor or on an axle. Nothing is counted there, and afterwards it begins anew.</summary>
-        public void Clear() { others?.Clear(); (on, seats, under) = (null, null, null); land = all = taken = overLand = overAll = overTaken = age = 0; Level = Far; }
+        public void Clear() { others?.Clear(); (on, seats, under) = (null, null, null); land = all = taken = overLand = overAll = overTaken = age = 0; Level = Far; Afloat = false; }
 
         /// <summary>From the ground up: whoever lies on somebody comes after them, and meets them with the speed that they really have, not with what has just pulled at them.</summary>
         public static void FromBelow(List<SubGridBody> all, List<SubGridBody> into)
@@ -69,7 +73,7 @@ namespace AtlasCore.Physics
         /// <summary>It falls asleep. It keeps in mind how it lies on others, and which blocks are at its feet.</summary>
         public void Rest(SubGridBody body, IReadOnlyDictionary<Guid, SubGridBody> bodies, IBlockAccessor ba)
         {
-            (seats, under) = (null, null);
+            (seats, under) = (null, null); bears = -1;
             if (on != null) foreach (var id in on.Keys) if (bodies.TryGetValue(id, out var o)) (seats ??= new()).Add((id, o.WorldToLocal(body.Position)));
             // A little inwards from its corners. They often lie just between two blocks.
             if (stands && ba != null) foreach (var end in ends) for (int k = 0; k < 2; k++)
@@ -86,15 +90,27 @@ namespace AtlasCore.Physics
             return true;
         }
 
+        int bears = -1, now;
+        /// <summary>Wakes who has fallen asleep with somebody on top who is gone now: it would go on pressing with their weight, too.</summary>
+        public static void Relieve(List<SubGridBody> all, Dictionary<Guid, SubGridBody> known)
+        {
+            known.Clear(); foreach (var b in all) { known[b.Id] = b; b.Footing.now = 0; }
+            foreach (var b in all) if (b.Footing.on is { } its) foreach (var id in its.Keys) if (known.TryGetValue(id, out var o)) o.Footing.now++;
+            foreach (var b in all) if (b.IsSleeping && b.Footing.seats != null) { if (b.Footing.bears < 0) b.Footing.bears = b.Footing.now; else if (b.Footing.now < b.Footing.bears) b.Wake(); }
+        }
+
         /// <summary>Asleep it presses on whatever it lies on, as long as that is awake. False when that has gone, or has moved away under it: then it is time to wake.</summary>
-        public bool Lies(SubGridBody body, IReadOnlyDictionary<Guid, SubGridBody> bodies, double dt)
+        /// <param name="paused">Who is left alone in this step. Nobody presses on them, or it would pile up until they go on.</param>
+        public bool Lies(SubGridBody body, IReadOnlyDictionary<Guid, SubGridBody> bodies, double dt, HashSet<Guid> paused = null)
         {
             if (seats == null) return true;
             foreach (var (id, seat) in seats)
             {
                 if (!bodies.TryGetValue(id, out var o) || o.WorldToLocal(body.Position).DistanceTo(seat) > .01) return false;
-                if (o.IsSleeping || o.IsAnchored || o.Axle != null || o.Sprung || !on.TryGetValue(id, out var its) || !(its.Kg > 0)) continue;
-                double push = its.Kg * Air.Gravity * dt; o.Press(new V3(0, -push, 0), o.Turn.Out(its.At * (1 / its.Kg) - Rope.Of(o.LocalCenterOfMass))); o.Footing.Bears(push);
+                if (o.IsSleeping || paused != null && paused.Contains(id) || o.IsAnchored || o.Axle != null || !on.TryGetValue(id, out var its) || !(its.Kg > 0)) continue;
+                double push = its.Kg * Air.Gravity * dt; var at = o.Turn.Out(its.At * (1 / its.Kg) - Rope.Of(o.LocalCenterOfMass)); o.Footing.Bears(push);
+                // Springs feel a push like any other, there is no ground that would have to know of it first.
+                if (o.Sprung) { o.LinearVelocity = o.LinearVelocity + new Vec3d(0, -push / o.Moves, 0); o.AngularVelocity = o.AngularVelocity + o.Spin(Rope.Of(at.Cross(new V3(0, -push, 0)))); } else o.Press(new V3(0, -push, 0), at);
             }
             return true;
         }

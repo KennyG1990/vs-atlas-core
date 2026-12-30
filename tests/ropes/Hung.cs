@@ -65,7 +65,7 @@ static class HungBench
     public static int All()
     {
         bad = 0; bool Floor(int x, int y, int z) => y == 9; bool Ledge(int x, int y, int z) => y == 9 || y == 10 && x == 13; bool Rails(int x, int y, int z) => y == 10 && (x == 7 || x == 11);
-        foreach (float low in new[] { .2f, .5f, .55f, .7f }) { var r = Run(low, Ledge, .5, 0, false, true); Check($"a body pulled against a ledge with what hangs in front, its lower edge {low:0.00} up", r.Lifted < .01 && Math.Abs(r.Ran - .5) < .02, $"lifted by {r.Lifted:0.000}, went {r.Ran:0.00} of .50 up to the ledge"); }
+        foreach (float low in new[] { .2f, .5f, .55f, .7f, .75f, .8f, .9f }) { var r = Run(low, Ledge, .5, 0, false, true); Check($"a body pulled against a ledge with what hangs in front, its lower edge {low:0.00} up", r.Lifted < .01 && Math.Abs(r.Ran - .5) < .02, $"lifted by {r.Lifted:0.000}, went {r.Ran:0.00} of .50 up to the ledge"); }
         var flat = Run(.5f, Floor, 0, 0, false, true); Check("over flat ground it runs on", flat.Lifted < .01 && flat.Ran > 20, $"{flat.Ran:0.0} blocks, lifted by {flat.Lifted:0.000}");
         // Held up by what hangs alone, and with less and less of it on the rails.
         foreach (double on in new[] { 1, .5, .2, .12 }) { var r = Run(.5f, Rails, 1 - on, .9, true); Check($"it comes down on two rails with {on:0.00} of what hangs on them", Math.Abs(r.Ends - .5) < .15, $"stands {r.Ends - .5:0.000} above"); }

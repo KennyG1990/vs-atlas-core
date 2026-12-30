@@ -14,12 +14,12 @@ using Vintagestory.API.MathTools;
 static class StackBench
 {
     const double Dt = .025;
-    static IWorldAccessor world; static Land land; static readonly List<SubGridBody> all = new(), order = new(); static readonly Dictionary<SubGridBody, double> riders = new(), pulls = new();
+    static IWorldAccessor world; static Land land; static readonly List<SubGridBody> all = new(), order = new(); static readonly Dictionary<SubGridBody, double> riders = new(), pulls = new(), floats = new(); static readonly HashSet<Guid> paused = new(); static double dozed;
     static double Aboard(SubGridBody b) => riders.GetValueOrDefault(b); static double Ground(SubGridBody b) => Footing.OnGround(b, all, Aboard);
 
     static void Start()
     {
-        all.Clear(); riders.Clear(); pulls.Clear(); HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear(); HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>(); world = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>();
+        all.Clear(); riders.Clear(); pulls.Clear(); floats.Clear(); paused.Clear(); HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear(); HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>(); world = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>();
         void Weighs(string code, int id, double kg) => HungBench.Make(id, code, 0, EnumBlockMaterial.Wood, false).Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse(FormattableString.Invariant($"{{\"atlasMass\":{kg}}}"))); Weighs("sled", 2, 200 / 9.0); Weighs("stone", 3, 2600); Weighs("crate", 4, 300); Weighs("hull", 5, 60); Weighs("wheel", 6, 40);
         land = HungBench.Ground(world, HungBench.Make(1, "rock", 0, EnumBlockMaterial.Stone, false), (_, y, _) => y == 9);
     }
@@ -32,17 +32,26 @@ static class StackBench
         var b = new SubGridBody(Guid.NewGuid(), code, new Vec3d(), world); foreach (var c in cells) b.SetBlock(c.X, c.Y, 0, "game:" + code); _ = b.Map; b.TakeAir(); b.SetPose(b.Position + (new Vec3d(x, y, z) - b.LocalToWorld(new Vec3d())), new AtlasQuatD(0, 0, 0, 1)); all.Add(b); return b;
     }
     static void Sleep(SubGridBody b) { b.IsSleeping = true; b.LinearVelocity = new Vec3d(); b.AngularVelocity = new Vec3d(); b.Footing.Rest(b, all.ToDictionary(o => o.Id), world.BlockAccessor); }
+    static readonly Dictionary<Guid, SubGridBody> known = new(); static void Doze() => Footing.Relieve(all, known);
+    /// <summary>Water, as far as it matters here: every corner is lifted by how deep it is in, and that swings out within a second or two.</summary>
+    static void Float(SubGridBody b, double level)
+    {
+        double x1 = b.LocalMax.X + 1, z1 = b.LocalMax.Z + 1; Vec3d lift = new(), turn = new(); foreach (double x in new[] { 0, x1 }) foreach (double z in new[] { 0, z1 }) { var p = b.LocalToWorld(new Vec3d(x, 0, z)); double f = Math.Max(0, level - p.Y) * x1 * z1 / 4 * 1000 * Air.Gravity - b.VelocityAt(p).Y * x1 * z1 / 4 * 400; lift.Y += f; var r = p - b.Position; turn.Add(new Vec3d(-r.Z * f, 0, r.X * f)); }
+        b.LinearVelocity = b.LinearVelocity + lift * (Dt / b.Moves); b.AngularVelocity = b.AngularVelocity + b.Spin(turn) * Dt;
+    }
     /// <summary>The same order as on the server: weight, contacts, a step on, and what it has pressed with.</summary>
     static void Run(double seconds, SideRegistry joined = null)
     {
         for (int k = 0; k < seconds / Dt; k++)
         {
             joined?.Joints.SolveStep(Dt, world, id => all.Find(b => b.Id == id), all, new HashSet<Guid>()); Footing.FromBelow(all, order);
+            if ((dozed += Dt) >= .2) { dozed = 0; Doze(); }
             foreach (var b in order)
             {
-                if (b.IsAnchored) { b.Footing.Clear(); continue; } if (b.IsSleeping) { if (!b.Footing.Lies(b, all.ToDictionary(o => o.Id), Dt)) b.Wake(); continue; } b.LinearVelocity = b.LinearVelocity + b.AccumulatedForce * (Dt / b.Moves); b.AngularVelocity = b.AngularVelocity + b.Spin(b.AccumulatedTorque) * Dt; b.AccumulatedForce.Set(0, 0, 0); b.AccumulatedTorque.Set(0, 0, 0);
-                b.LinearVelocity.Y += (pulls.GetValueOrDefault(b) - (b.Mass + Aboard(b)) * Air.Gravity) * Dt / b.Moves; var near = all.Where(o => o != b).ToList();
-                if (joined == null) b.Grounded = GroundContacts.Solve(b, world, land, near, Dt); else b.Pressed(out _, out _); var (from, turned) = (b.Position.Clone(), b.RotationQuat); HungBench.Move(b, Dt); if (joined == null) BodyContacts.Resolve(b, from, turned, world, land, near); if (joined != null) AtlasCore.AtlasPhysicsModSystem.ApplyBodyTerrainFloor(b, world, joined, out _); b.Footing.Step(Dt);
+                if (paused.Contains(b.Id)) continue;
+                if (b.IsAnchored) { b.Footing.Clear(); continue; } if (b.IsSleeping) { if (!b.Footing.Lies(b, all.ToDictionary(o => o.Id), Dt, paused)) b.Wake(); continue; } b.LinearVelocity = b.LinearVelocity + b.AccumulatedForce * (Dt / b.Moves); b.AngularVelocity = b.AngularVelocity + b.Spin(b.AccumulatedTorque) * Dt; b.AccumulatedForce.Set(0, 0, 0); b.AccumulatedTorque.Set(0, 0, 0);
+                b.LinearVelocity.Y += (pulls.GetValueOrDefault(b) - (b.Mass + Aboard(b)) * Air.Gravity) * Dt / b.Moves; var near = all.Where(o => o != b).ToList(); if (floats.TryGetValue(b, out double level)) Float(b, level);
+                if (joined == null && !b.Sprung) b.Grounded = GroundContacts.Solve(b, world, land, near, Dt); else { b.Pressed(out _, out _); b.Footing.Level = Footing.Far; } var (from, turned) = (b.Position.Clone(), b.RotationQuat); HungBench.Move(b, Dt); if (joined == null) BodyContacts.Resolve(b, from, turned, world, land, near); if (joined != null) AtlasCore.AtlasPhysicsModSystem.ApplyBodyTerrainFloor(b, world, joined, out _); b.Footing.Step(Dt);
             }
         }
     }
@@ -95,6 +104,22 @@ static class StackBench
             }
             Check($"an edge of {high.ToString(System.Globalization.CultureInfo.InvariantCulture)} at 12 " + (passes ? "lets a sled pass" : "stops a sled") + (thick ? ", on solid ground" : ", on a jetty"), ok, $"{told}");
         }
+        // A sled on a bridge never sleeps, the stone on it does. When their land is not loaded for five minutes the sled is left alone, and the stone may not go on pressing.
+        Start(); sled = Put("sled", 10, 10, 10, 3, 3); stone = Put("stone", 11, 11, 11); Run(1); Sleep(stone); paused.Add(sled.Id); Run(300); paused.Clear(); double jolt = 0; for (int k = 0; k < 40; k++) { Run(Dt); jolt = Math.Max(jolt, sled.LinearVelocity.Length() + sled.AngularVelocity.Length() + stone.LinearVelocity.Length()); } Check("what sleeps on a body that is left alone does not pile up weight on it", jolt < .1 && Near(Ground(sled), 2800), $"after five minutes it moves with {jolt:0.00} at most, {Ground(sled):0} kg on the ground");
+        // Aboard a ship that floats: a stone on a sled, and one that sleeps on the deck.
+        Start(); ship = Put("hull", 10, 20, 10, 7, 7); floats[ship] = 20.1; sled = Put("sled", 12, 21, 12, 3, 3); stone = Put("stone", 13, 22, 13); Run(4); double sinks = 0; for (int k = 0; k < 80; k++) { Run(Dt); sinks = Math.Max(sinks, 1 - (stone.LocalToWorld(new Vec3d()).Y - sled.LocalToWorld(new Vec3d()).Y)); } double into = 1 - (sled.LocalToWorld(new Vec3d(1.5, 0, 1.5)).Y - ship.LocalToWorld(new Vec3d(3.5, 0, 3.5)).Y);
+        Check("on a ship a heavy stone stands on a light sled, too", sinks < .01 && into < .04, $"it is {sinks:0.000} deep in the sled at most, the sled {into:0.000} in the deck, the ship at {ship.LocalToWorld(new Vec3d()).Y - 20:0.00}");
+        Start(); ship = Put("hull", 10, 20, 10, 7, 7); floats[ship] = 20.1; stone = Put("stone", 13, 21, 13); Run(5); double swims = ship.LocalToWorld(new Vec3d()).Y, up = 0; int woke = 0; double since = 0; Sleep(stone); for (int k = 0; k < 30 / Dt; k++) { Run(Dt); up = Math.Max(up, Math.Abs(ship.LocalToWorld(new Vec3d()).Y - swims)); if (stone.IsSleeping) continue; if (since == 0) woke++; if ((since += Dt) > 2) { Sleep(stone); since = 0; } }
+        Check("cargo that sleeps on a ship weighs on it as before", woke == 0 && up < .01, $"it woke {woke} times in half a minute, the ship moved by {up:0.000}");
+        // On wheels it is the springs that bear it. Here they are the water, and the carrier says that it is sprung.
+        Start(); ship = Put("hull", 10, 20, 10, 7, 7); floats[ship] = 20.1; ship.Sprung = true; stone = Put("stone", 13, 21, 13); Run(5); swims = ship.LocalToWorld(new Vec3d()).Y; Sleep(stone); up = 0; bool slept = true; for (int k = 0; k < 10 / Dt; k++) { Run(Dt); up = Math.Max(up, Math.Abs(ship.LocalToWorld(new Vec3d()).Y - swims)); slept &= stone.IsSleeping; } Check("and on a carrier with springs", slept && up < .01, $"asleep all the time {slept}, the carrier moved by {up:0.000}");
+        // Three on top of each other on a sled that is awake. The one at the top is taken away.
+        Start(); sled = Put("sled", 10, 10, 10, 3, 3); stone = Put("stone", 11, 11, 11); crate = Put("stone", 11, 12, 11); Run(1.5); Sleep(stone); Sleep(crate); Run(1); double three = Ground(sled); all.Remove(crate); Run(3); double felt = sled.Footing.Borne; Check("a sleeper in the middle of a pile does not press with what has gone", Near(three, 5400) && Near(felt, 2600), $"{three:0} kg with both, afterwards it presses with {felt:0} instead of 2600");
+        // One end on a ledge of two blocks, the other on two light crates. The end on the ledge touches first.
+        Start(); foreach (int z in Enumerable.Range(8, 6)) for (int y = 10; y < 12; y++) HungBench.Yard.At[(13, y, z)] = HungBench.Yard.Known["game:rock"]; land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, z) => y == 9 || x == 13 && y is 10 or 11 && z is >= 8 and < 14); var foot = Put("crate", 10, 10, 10); var mid = Put("crate", 10, 11, 10); var beam = Put("stone", 10, 12.02, 10, 4); beam.SetPose(beam.Position, new AtlasQuatD(0, 0, -.003, 1)); double sank = 0, away = 0; for (int k = 0; k < 160; k++) { Run(Dt); sank = Math.Max(sank, 12 - beam.LocalToWorld(new Vec3d()).Y); away = Math.Max(away, Math.Max(mid.LocalToWorld(new Vec3d()).DistanceTo(new Vec3d(10, 11, 10)), foot.LocalToWorld(new Vec3d()).DistanceTo(new Vec3d(10, 10, 10)))); }
+        Check("a heavy beam on a ledge and on two light crates", sank < .03 && away < .03, $"it sinks in by {sank:0.000}, a crate is pushed away by {away:0.000}");
+        // A board of a fifth of a block below the rock of a ceiling. A crate comes up from below.
+        string through = ""; bool stopped = true; foreach (double fast in new[] { 3.0, 4, 5, 6 }) { Start(); var board = HungBench.Make(7, "board", .8f, EnumBlockMaterial.Wood, false); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, z) => y is 9 or 15 or 16); foreach (var c in HungBench.Yard.At.Keys.Where(k => k.Item2 == 15).ToList()) HungBench.Yard.At[c] = board; crate = Put("crate", 10, 12, 10, 2, 2); double high = 0; for (int k = 0; k < 80; k++) { crate.LinearVelocity.Y = Math.Max(crate.LinearVelocity.Y, k < 60 ? fast + Air.Gravity * Dt : -9); Run(Dt); high = Math.Max(high, crate.LocalToWorld(new Vec3d(0, 1, 0)).Y); } stopped &= high < 15.9; through += FormattableString.Invariant($"{(through == "" ? "" : ", ")}{high - 15.8:0.00} at {fast:0}"); } Check("a thin board under a ceiling stops what comes up", stopped, $"it goes in by {through} blocks a second");
         // A joint to somebody who is not there.
         Start(); var lone = new SideRegistry(EnumAppSide.Server); var alone = Put("crate", 10, 10, 10); lone.Joints.TryAdd(new JointSpec { Type = JointType.RevoluteHinge, BodyAId = alone.Id, BodyBId = Guid.NewGuid(), LocalAnchorA = new Vec3d(.5, .5, .5), LocalAnchorB = new Vec3d(), Stiffness = 1 }, id => all.Find(b => b.Id == id), out _, out _); var stood = alone.Position.Clone(); Run(1, lone); Check("a joint to a body that is not there holds on to nothing", alone.Position.DistanceTo(stood) < .1, $"moved by {alone.Position.DistanceTo(stood):0.0} blocks");
 

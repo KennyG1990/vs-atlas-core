@@ -106,6 +106,19 @@ namespace AtlasCore.Physics
                 strike = hit;
                 cell = (x, y, z);
             }
+            // What has pushed it since the last step was reckoned for it alone, and has to move the load as well. Only its own fall is the same for both. How much of the weight of both that holds is what water, gas and ropes bear:
+            // all of it on a ship that floats, nothing of a sled that has just lost the ground. What pressed on that was the weight on something that stood, and is no push any more.
+            bool laden = body.Pressed(out var load, out var tips); double g = Air.Gravity * dt, fall = body.HeldV.Y - g, times = laden ? System.Math.Clamp(1 - load.Y / (body.Moves * g), 1, 100) : 1, borne = System.Math.Clamp((lin.Y - fall) / (g * times), 0, 1);
+            Moving Laden()
+            {
+                var m = new Moving(body, times); if (!laden) return m;
+                m.V = new V3(m.V.X, fall + (m.V.Y - fall) / times, m.V.Z); m.W = body.HeldW + (m.W - body.HeldW) * (1 / times); return m;
+            }
+            bool Nothing()
+            {
+                if (body.Decks != null) Bear(null); if (laden) { var m = Laden(); m.Kick(default, new V3(load.X, 0, load.Z) * borne); m.W += m.Spun(tips) * borne; m.Tell(); }
+                (body.HeldV, body.HeldW) = (Rope.Of(body.LinearVelocity), Rope.Of(body.AngularVelocity)); body.Footing.Afloat = borne > .5; body.Footing.Level = borne > .5 ? 0 : Footing.Far; return false;
+            }
             // High in the air one look at the room around the whole of it is enough.
             if (near == null && decks == null) { var mid = turn.Out(map.Mid - com); var room = turn.Room(map.Half); double far = lin.Length * dt + ang.Length * (mid.Length + 2 * map.Half.Length) * dt + .15; if (!land.Any(at + mid - room - new V3(far, far + 1.1, far), at + mid + room + new V3(far, far + 1.1, far))) return Nothing(); }
             foreach (var chunk in map.Chunks)
@@ -210,8 +223,8 @@ namespace AtlasCore.Physics
                     if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                     {
                         // A layer of snow or a sill of a quarter block is a step up for what slides along on the ground, not a wall. From a deck that hangs down onto the bank a little more.
-                        if (!over && (body.Decks != null || body.Footing.Level == 0) && Sill(boxes, q.Y - by1, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 1, bz)) goto beside;
-                        if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d))
+                        if (!over && (body.Decks != null || !hangs && f.Y == body.LocalMin.Y && body.Footing.Level == 0) && Sill(boxes, q.Y - by1, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 1, bz)) goto beside;
+                        if (WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d, v.Y > .5))
                         {
                             double rimMu = 1.0; byte rimKind = SurfGround;
                             if (n.Y > .5) ClassifySurface(b, ba, snowProbe, bx, by1, bz, out rimMu, out rimKind);
@@ -231,7 +244,7 @@ namespace AtlasCore.Physics
                     int cx = (int)System.Math.Floor(l.X), cy = (int)System.Math.Floor(l.Y), cz = (int)System.Math.Floor(l.Z);
                     if (!o.Map.HasHard(cx, cy, cz)) continue;
                     var boxes = o.Boxes(cx, cy, cz); if (boxes.Length == 0) continue;
-                    if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz), hangs || over || o.Turn.Out(0, 1, 0).Y < .85, out var n, out double d)) continue;
+                    if (!WayOut(boxes, l.X - cx, l.Y - cy, l.Z - cz, new Beside(o, cx, cy, cz), hangs || over || o.Turn.Out(0, 1, 0).Y < .85, out var n, out double d, v.Y - o.LinearVelocity.Y > .5)) continue;
                     n = o.Turn.Out(n);
                     MovingContact(new Contact { R = r, Ro = ro, N = n, Depth = d + rel.Dot(n) * dt, On = o }, cx, cy, cz);
                 }
@@ -255,9 +268,7 @@ namespace AtlasCore.Physics
                 double falls = -(lin + ang.Cross(r)).Y; if (falls >= .5) RecordLand(p, own, new V3(0, 1, 0), falls, on.BlockMaterial, true);
             }
             if (decks != null) foreach (var s in decks) Deck(s);
-            if (hits == null) { if (body.Decks != null) Bear(null); return Nothing(); }
-            // Nothing holds it. Whoever lay on it falls beside it from here on, and what they pressed with in the last step was their weight on something that stands.
-            bool Nothing() { body.Pressed(out _, out _); (body.HeldV, body.HeldW) = (Rope.Of(body.LinearVelocity), Rope.Of(body.AngularVelocity)); body.Footing.Level = Footing.Far; return false; }
+            if (hits == null) return Nothing();
             if (hasLandStrike)
             {
                 // Map the struck grid corner to the outermost solid cell facing the terrain along -nLocal (never bypassing outer armor/sheathing to an inner backing cell).
@@ -307,7 +318,7 @@ namespace AtlasCore.Physics
                     if ((top.X - p.X) * (top.X - p.X) + (top.Z - p.Z) * (top.Z - p.Z) > .02) continue;
                     double deep = (top.Y - p.Y) * n.Y, closing = (goes - lin - ang.Cross(r)).Dot(n);
                     // Whoever comes from above or from the bank stands on it. What comes up from far below does not get lifted onto it.
-                    if (deep > .6 || deep > .35 && !known && deep - closing * dt > .1 || deep > .03 && closing < -.1) continue; bool on = deep >= -.02 - System.Math.Max(0, closing) * dt;
+                    if (deep > .6 || !known && (closing < -.001 || (deep > .35 || body.Footing.Afloat) && deep - closing * dt > .1) || deep > .03 && closing < -.1) continue; bool on = deep >= -.02 - System.Math.Max(0, closing) * dt;
                     if (deep > -.2 || on) { near++; low += p.Y; (u0, u1, v0, v1) = (System.Math.Min(u0, u), System.Math.Max(u1, u), System.Math.Min(v0, v), System.Math.Max(v1, v)); }
                     if (!on) continue;
                     stands = true; (hits ??= new()).Add(new Contact { R = r, N = n, Depth = deep, RollAxis = map.FootRoll != null && !over && hung < 0 ? map.FootRoll[i] : (byte)0, SurfaceMu = 1, Goes = goes, Deck = s, U = u, Side = v });
@@ -356,10 +367,10 @@ namespace AtlasCore.Physics
                 world.Api.ModLoader.GetModSystem<Impact.KineticImpacts>()?.PredictedPair(
                     body, strike.On, strike.R, strike.N, cell, at + (count == 0 ? strike.R : centre * (1.0 / count)));
             }
-            var me = new Moving(body); var others = new Moving[c.Length];
+            var me = Laden(); var others = new Moving[c.Length];
             // What stands on something itself is firm for whoever rests on it, however light it is, and hands the weight on to what is below. Else a stone would push the sled below it out of the way
-            // before the ground can hold it, and sink in. A blow is shared as ever.
-            bool Rests(in Contact h, Moving o) => o is { Fixed: false } && h.N.Y > .5 && o.Body.Footing.Level < Footing.Far && o.Body.Footing.Level <= body.Footing.Level && !o.Body.Sprung && (o.At(h.Ro) - me.At(h.R)).Dot(h.N) < .6;
+            // before the ground can hold it, and sink in. A blow is shared as ever, but only in the step in which it comes: after that a light one would give way in every step, and never bear it.
+            bool Rests(in Contact h, Moving o) => o is { Fixed: false } && h.N.Y > .5 && o.Body.Footing.Level < Footing.Far && (o.Body.Footing.Level <= body.Footing.Level || !o.Body.Footing.LiesOn(body.Id)) && !o.Body.Sprung && ((o.At(h.Ro) - me.At(h.R)).Dot(h.N) < .6 || body.Footing.LiesOn(o.Body.Id));
             var standing = new bool[c.Length];
             for (int i = 0; i < c.Length; i++)
             {
@@ -367,13 +378,7 @@ namespace AtlasCore.Physics
                 if (h.On != null) { for (int k = 0; k < i && others[i] == null; k++) if (ReferenceEquals(c[k].On, h.On)) others[i] = others[k]; others[i] ??= new Moving(h.On); }
                 standing[i] = Rests(h, others[i]);
             }
-            bool laden = body.Pressed(out var load, out var tips);
-            if (laden)
-            {
-                // What has pushed it since the last step was reckoned for it alone, and has to move the load as well. Only its own fall is the same for both.
-                double times = System.Math.Clamp(1 - load.Y / (body.Moves * Air.Gravity * dt), 1, 100), fall = body.HeldV.Y - Air.Gravity * dt; me = new Moving(body, times);
-                me.V = new V3(me.V.X, fall + (me.V.Y - fall) / times, me.V.Z); me.W = body.HeldW + (me.W - body.HeldW) * (1 / times); me.Kick(default, new V3(load.X, 0, load.Z)); me.W += me.Spun(tips);
-            }
+            if (laden) { me.Kick(default, new V3(load.X, 0, load.Z)); me.W += me.Spun(tips); }
             for (int i = 0; i < c.Length; i++)
             {
                 ref var h = ref c[i];
@@ -501,11 +506,18 @@ namespace AtlasCore.Physics
                 if (c[i].On is { } its) { if (down > 0) { body.Footing.On(its, down, c[i].Ro); its.Footing.Bears(down); } else if (down < 0) { its.Footing.On(body, -down, c[i].R); body.Footing.Bears(-down); } }
                 else if (down > 0) { if (c[i].Deck != null) body.Footing.OnDeck(down); else body.Footing.OnLand(down); }
                 if (support && c[i].On == null) onWorld = true;
-                if (support) { if (c[i].On == null || others[i].Fixed) level = System.Math.Max(level, 0); else if (standing[i]) level = System.Math.Max(level, c[i].On.Footing.Level + 1); if (c[i].On == null && c[i].Deck == null) body.Footing.Stands(at + c[i].R); }
+                if (support)
+                {
+                    // One end on a ledge and the other on somebody who stands on somebody: then it comes after both. Two who lie on each other do not raise each other for ever.
+                    if (c[i].On == null || others[i].Fixed) level = System.Math.Max(level, 0); else if (c[i].On.Footing is { Level: < Footing.Far } below && !c[i].On.Sprung && (standing[i] || !below.LiesOn(body.Id))) level = System.Math.Max(level, below.Level + 1);
+                    if (c[i].On == null && c[i].Deck == null) body.Footing.Stands(at + c[i].R);
+                }
                 if (others[i] is not { Fixed: false } o) continue;
+                // A deck that moves by a hair touches the side of what sleeps on it with its own corners. That is far less than what friction holds, and no reason to wake.
+                if (o.Body.IsSleeping && System.Math.Abs(c[i].N.Y) < .5 && c[i].Push < .02 * o.Body.Moves * g) continue;
                 o.Tell(); if (c[i].Push > 0 && o.Body.IsSleeping) o.Body.Wake(); if (standing[i] && c[i].Push > 0) o.Body.Press(c[i].N * -c[i].Push, c[i].Ro);
             }
-            body.Footing.Level = level < 0 ? Footing.Far : System.Math.Min(level, Footing.Far);
+            body.Footing.Afloat = level < 0 && borne > .5; body.Footing.Level = level >= 0 ? System.Math.Min(level, Footing.Far) : borne > .5 ? 0 : Footing.Far;
             if (onWorld && Impact.TreeLanding.Pending(body))
             {
                 double best = 0;
@@ -570,7 +582,7 @@ namespace AtlasCore.Physics
         /// The shortest way out of a solid block for a point inside it, sideways or down, through a side with nothing behind it.
         /// False when the point is outside, or when up is shorter: then it stands on the block, which is the feet's business. Unless it lies on its side and has none.
         /// </summary>
-        static bool WayOut<T>(Cuboidf[] boxes, double x, double y, double z, T room, bool up, out V3 normal, out double depth) where T : struct, IRoom
+        static bool WayOut<T>(Cuboidf[] boxes, double x, double y, double z, T room, bool up, out V3 normal, out double depth, bool rises = false) where T : struct, IRoom
         {
             normal = default; depth = double.MaxValue;
             foreach (var b in boxes)
@@ -580,8 +592,8 @@ namespace AtlasCore.Physics
                 Try(b.Y2 - y, b.Y2 > .99, 0, 1, 0, ref normal, ref depth);
                 Try(x - b.X1, b.X1 < .01, -1, 0, 0, ref normal, ref depth); Try(b.X2 - x, b.X2 > .99, 1, 0, 0, ref normal, ref depth);
                 Try(z - b.Z1, b.Z1 < .01, 0, 0, -1, ref normal, ref depth); Try(b.Z2 - z, b.Z2 > .99, 0, 0, 1, ref normal, ref depth);
-                // Down only for what has come in from below. A corner a hair under the top of a jetty, with a slab on top of it, would be pulled through the planks.
-                if (up || y - b.Y1 <= b.Y2 - y) Try(y - b.Y1, b.Y1 < .01, 0, -1, 0, ref normal, ref depth);
+                // Down only for what has come in from below or is on its way up. A corner a hair under the top of a jetty, with a slab on top of it, would be pulled through the planks.
+                if (up || rises || y - b.Y1 <= b.Y2 - y) Try(y - b.Y1, b.Y1 < .01, 0, -1, 0, ref normal, ref depth);
             }
             return depth < double.MaxValue && (up || normal.Y < .5);
         }

@@ -280,6 +280,7 @@ namespace AtlasCore
         ulong stepSeq;
         Land land;
         readonly Dictionary<Guid, (Vec3d Pos, QuaternionD Rot)> stepFromBuf = new();
+        readonly Dictionary<Guid, SubGridBody> relieveBuf = new();
         readonly HashSet<Guid> jointedBuf = new(), tiedBodiesBuf = new(), deferredBuf = new();
         readonly List<SubGridBody> orderBuf = new();
         readonly Dictionary<Guid, double> bodyStepDtBuf = new();
@@ -563,7 +564,7 @@ namespace AtlasCore
                 {
                     body.AccumulatedForce.Set(0, 0, 0);
                     body.AccumulatedTorque.Set(0, 0, 0);
-                    if (!body.Footing.Lies(body, reg.Bodies, bDt)) body.Wake();
+                    if (!body.Footing.Lies(body, reg.Bodies, bDt, deferredBuf)) body.Wake();
                     continue;
                 }
                 if (body.Axle != null) { Turn(body, reg, list, bDt); body.Footing.Clear(); body.Decks = null; continue; }
@@ -578,7 +579,7 @@ namespace AtlasCore
                     body.LinearVelocity = new Vec3d(body.LinearVelocity.X * System.Math.Pow(0.997, part), body.LinearVelocity.Y * System.Math.Pow(0.988, part), body.LinearVelocity.Z * System.Math.Pow(0.997, part));
                     body.AngularVelocity = new Vec3d(body.AngularVelocity.X * spin, body.AngularVelocity.Y * System.Math.Pow(0.98, part), body.AngularVelocity.Z * spin);
                 }
-                var near = Near(body, list); if (body.Sprung = Wheeled(body)) { body.Pressed(out _, out _); body.Decks = null; body.Footing.Level = Footing.Far; }
+                var near = Near(body, list); if (body.Sprung = Wheeled(body)) { body.Pressed(out _, out _); body.Decks = null; body.Footing.Level = Footing.Far; body.Footing.Afloat = false; }
                 bool heldWorld = false;
                 bool held = !Wheeled(body) && GroundContacts.Solve(body, sapi.World, land, near, bDt, out heldWorld, spans?.Near(body));
 
@@ -937,7 +938,7 @@ namespace AtlasCore
         /// <summary>A sleeping deck wakes when somebody steps on it or off it who could move it, and when what it lies on has gone.</summary>
         void Doze(SideRegistry reg, List<SubGridBody> list, double dt)
         {
-            if ((dozed += dt) < .2) return; dozed = 0;
+            if ((dozed += dt) < .2) return; dozed = 0; Footing.Relieve(list, relieveBuf);
             foreach (var body in list)
             {
                 if (!body.IsSleeping) continue;
