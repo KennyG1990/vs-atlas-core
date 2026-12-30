@@ -47,6 +47,21 @@ static class SpanBench
                 }
     }
 
+    // A bridge is hauled in or let out a quarter of a block at a time, so far that it gets another number of bays. What is cut stays cut where it was, nothing is laid across the gap, and nothing jerks.
+    internal static void Hauled()
+    {
+        foreach (double by in new[] { -1.25, 1.25, 4 }) foreach (var (what, left, right) in new[] { ("whole", -1.0, -1.0), ("cut on the left at 70 %", .7, -1), ("cut on the right by its post", -1, .02), ("cut on both sides", .3, .6) })
+        {
+            var r = new Ribbon(0, 1.4, 12.87, .35, 18, 39240, .08); r.Lay(new V3(0, 0, 0), new V3(0, 0, 1.4), new V3(12, 0, 0), new V3(12, 0, 1.4)); double fast = 0, most = 0; bool watch = false;
+            void Run(double s) { for (double t = 0; t < s; t += Dt) { r.Step(Dt, default); if (!watch) continue; fast = Math.Max(fast, Math.Max(r.VL.Max(p => p.Length), r.VR.Max(p => p.Length))); most = Math.Max(most, r.Strain); } }
+            Run(6); if (left >= 0) r.SeverCable(false, (int)(r.N * left)); if (right >= 0) r.SeverCable(true, (int)(r.N * right)); Run(12); int was = r.State, bays = r.N; double Longest() => Enumerable.Range(0, r.N).Max(i => Math.Max(r.IntactL[i] ? (r.L[i + 1] - r.L[i]).Length : 0, r.IntactR[i] ? (r.R[i + 1] - r.R[i]).Length : 0));
+            double stretched = 0; watch = true; for (int i = 1; i <= Math.Round(Math.Abs(by) / .25); i++) { r.SetLength(12.87 + i * .25 * Math.Sign(by)); stretched = Math.Max(stretched, Longest() / (r.Length / r.N)); Run(.5); } Run(6);
+            bool Kept(bool[] whole, double at) { var cuts = Enumerable.Range(0, r.N).Where(i => !whole[i]).ToList(); return at < 0 || was > 2 ? cuts.Count == 0 : cuts.Count == 1 && Math.Abs((cuts[0] + .5) / r.N - at) < 1.5 / r.N; }
+            double slack = Enumerable.Range(0, r.N).Where(i => left >= 0).Select(i => r.LoadL[i]).DefaultIfEmpty(0).Max();
+            Check($"a bridge that is {what} and gets {Math.Abs(by):0.0} blocks {(by < 0 ? "shorter" : "longer")} stays so", r.N != bays && r.State == was && Kept(r.IntactL, left) && Kept(r.IntactR, right) && stretched < 1.2 && fast < 14 && most < .7, $"{bays} bays, then {r.N}, state {was} then {r.State}, longest bay {stretched:0.00} of its length, fastest {fast:0.0} blocks a second, pull {most:P0} at most, on the left {slack:0} N at most in the end");
+        }
+    }
+
     /// <summary>What becomes of a bridge that loses its first post, whose posts stand back from the edge, or whose end is turned by its ship.</summary>
     internal static int Posts()
     {
@@ -497,7 +512,7 @@ static class SpanBench
             Check("past its end the deck holds whoever has a foot on it, and nobody else", wrong.Count == 0, $"{wrong.Count} of {asked} places wrong: {string.Join("; ", wrong.Take(4))}");
         }
 
-        Posts();
+        Posts(); Hauled();
 
         // Banks seldom face each other exactly. A deck between posts that stand askew bears what the square one does, and is as stiff when somebody walks at its edge.
         {
