@@ -569,7 +569,7 @@ namespace AtlasCore.Physics
                 }
                 if (area > 0)
                 {
-                    // The force holds for a whole step. On a hull of a few kilograms it would take more than the speed there is, and throw it out of still water. So it takes half of that at the most: from 33 kg on a square block on it is what it always was.
+                    // The force holds for a whole step. On a hull of a few kilograms it would take more than the speed there is, and throw it out of still water. So it takes half of that at the most: from 65 kg on a square block on it is what it always was.
                     double ripples = System.Math.Min(1300.0, body.Moves / (2 * area * dt));
                     fy -= ripples * slow; lmx -= ripples * smx; lmy -= ripples * smy; lmz -= ripples * smz; tx -= ripples * stx; tz -= ripples * stz;
                 }
