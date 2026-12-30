@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using AtlasCore;
 using AtlasCore.Api;
+using AtlasCore.Runtime;
 using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
 using Vintagestory.API.MathTools;
@@ -136,6 +137,52 @@ public sealed partial class FieldChecks
                 Log($"hang, {(lane<ahead.Length?$"wolf {ahead[lane]} ahead":"wolf under a load")}: {before[lane]:F1} -> {wolves[lane].GetBehavior<EntityBehaviorHealth>().Health:F1}, body at {bodies[lane].Position.X-o.X:F1}, {bodies[lane].Position.Y-o.Y:F1}");
             for(int lane=0;lane<wolves.Count;lane++)
                 Check(wolves[lane].GetBehavior<EntityBehaviorHealth>().Health<before[lane]-1,lane<ahead.Length?$"a sled that passes a wolf {ahead[lane]} ahead while the server hangs strikes it":"a load that lands on a wolf while the server hangs strikes it");
+            Cargo();
+        }),33);
+    }
+
+    // On a moving ship: a crate that travels with it hurts nobody beside it, one that slides at them does.
+    void Cargo()
+    {
+        var physics=api.ModLoader.GetModSystem<AtlasPhysicsModSystem>().Api;
+        int wood=Id("planks-oak-ud");
+        var riders=AtlasGridRegistry.ForSide(EnumAppSide.Server).EntityCarriers;
+        var lanes=new List<(string Name,double Ship,double Slides,ISubGridBody Deck,ISubGridBody Crate,Entity Goat,float Before)>();
+        foreach(var (name,ship,slides,gap) in new[]{("a crate that rides along at 4",4.0,0.0,.2),("a crate that rides along at 8",8,0,.2),("a crate that slides at 6 on a ship that lies still",0,6,1),("a crate that slides at 6 on a ship at 8",8,6,1)})
+        {
+            int z=lanes.Count*8-12;
+            var cells=new List<BlockPos>();for(int x=0;x<8;x++)for(int w=-1;w<=1;w++){var p=P(x,60,z+w);ba.SetBlock(wood,p);cells.Add(p);}
+            var deck=physics.Assemble("Ship",cells,new Dictionary<string,string>());
+            ba.SetBlock(wood,P(2,62,z));var crate=physics.Assemble("Crate",new[]{P(2,62,z)},new Dictionary<string,string>());
+            var goat=api.World.ClassRegistry.CreateEntity(api.World.GetEntityType(new AssetLocation("game:wolf-eurasian-adult-male")));
+            goat.Pos.SetPos(P(3,61,z).ToVec3d().Add(1,.001,.5));api.World.SpawnEntity(goat);
+            goat.Pos.SetPos(P(3,61,z).ToVec3d().Add(gap+goat.CollisionBox.X2,.001,.5));
+            // Half a finger over the deck, so that it is not the deck that moves it.
+            crate.SetPose(crate.Position.AddCopy(0,-.95,0),crate.Rotation);
+            lanes.Add((name,ship,slides,deck,crate,goat,0));
+        }
+        double time=0;bool begun=false;long id=0;
+        id=api.Event.RegisterGameTickListener(dt=>Guard(()=>{
+            time+=Math.Min(.05,dt);
+            for(int i=0;i<lanes.Count;i++)
+            {
+                var l=lanes[i];
+                l.Deck.LinearVelocity=new Vec3d(l.Ship,0,0);l.Deck.AngularVelocity=new Vec3d();
+                l.Crate.LinearVelocity=new Vec3d(l.Ship+l.Slides,0,0);l.Crate.AngularVelocity=new Vec3d();
+                if(!begun)
+                {
+                    lanes[i]=(l.Name,l.Ship,l.Slides,l.Deck,l.Crate,l.Goat,l.Goat.GetBehavior<EntityBehaviorHealth>().Health);
+                    riders[l.Goat.EntityId]=new CarrierState{BodyId=l.Deck.Id,LastLocalPos=l.Deck.WorldToLocal(l.Goat.Pos.XYZ),LastContactMs=api.World.ElapsedMilliseconds};
+                }
+            }
+            begun=true;if(time<1.2)return;
+            api.Event.UnregisterGameTickListener(id);
+            foreach(var l in lanes)
+            {
+                float now=l.Goat.GetBehavior<EntityBehaviorHealth>().Health;
+                Log($"{l.Name}: {l.Before:F1} -> {now:F1} health, ship went {l.Deck.Position.X-o.X-4:F1}, aboard {riders.ContainsKey(l.Goat.EntityId)}, at {l.Deck.WorldToLocal(l.Goat.Pos.XYZ).X:F2}, crate {l.Deck.WorldToLocal(l.Crate.Position).X:F2}");
+            }
+            foreach(var l in lanes)Check(l.Goat.GetBehavior<EntityBehaviorHealth>().Health<l.Before-.5==l.Slides>0,l.Name+(l.Slides>0?" hurts the animal in its way":" leaves the animal beside it whole"));
             Done();
         }),33);
     }

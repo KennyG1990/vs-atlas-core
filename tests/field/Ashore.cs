@@ -84,6 +84,17 @@ public sealed partial class FieldChecks
             Log($"{walks} walks off the deck, through the ground: {fell[0]} smooth, {fell[1]} on a body that settles, {fell[2]} with hitches, {fell[3]} with both. Deepest {worst:F3}. {string.Join("; ",where)}");
             Check(people.All(p=>{var l=lanes[p.Lane].Body.WorldToLocal(p.Who.Pos.XYZ);return l.X<-.3||l.X>3.3||l.Z<-.3||l.Z>3.3;}),"everybody has left the deck");
             Check(fell.Sum()==0,"nobody who steps off a low deck goes through the ground");
+            // The game moves the box of a dead animal to where its death throes put it, up to a block beside its middle. Beside an edge it falls past it, as it does where no body is near.
+            for(int x=6;x<=9;x++)for(int z=-1;z<=3;z++)for(int y=23;y<=24;y++)ba.SetBlock(0,P(x,y,30+z));
+            var carcass=people[0].Who;var usual=carcass.CollisionBox;carcass.CollisionBox=new Cuboidf(.4f,0,-.3f,1.6f,.5f,.3f);
+            foreach(double from in new[]{0,.31,.77})
+            {
+                riders.TryRemove(carcass.EntityId,out var _);var at=carcass.Pos;at.SetPos(o.X+5.8,lanes[1].Land+from,lanes[1].At.Z);at.Motion.Set(0,0,0);
+                for(int i=0;i<40;i++){at.Motion.Y-=GlobalConstants.GravityPerSecond/60*2;out_.Set(at.X,at.Y,at.Z);test.ApplyTerrainCollision(carcass,at,2,ref out_,.6f);at.SetPos(out_);if(carcass.CollidedVertically)at.Motion.Y=0;}
+                Log($"a carcass beside an edge, let go {from} above it, is {lanes[1].Land-at.Y:F2} below it after 1.3 s");
+                Check(at.Y<lanes[1].Land-1.5,$"a carcass beside an edge falls, from {from}");
+            }
+            carcass.CollisionBox=usual;
             Done();
         }),25);
     }
