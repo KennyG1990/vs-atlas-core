@@ -129,7 +129,7 @@ namespace AtlasCore.Physics
             }
             // What has pushed it since the last step was reckoned for it alone, and has to move the load as well. Only its own fall is the same for both. How much of the weight of both that holds is what water, gas and ropes bear:
             // all of it on a ship that floats, nothing of a sled that has just lost the ground. What pressed on that was the weight on something that stood, and is no push any more.
-            bool laden = body.Pressed(out var load, out var tips); double g = Air.Gravity * dt, fall = body.HeldV.Y - g, times = laden ? System.Math.Clamp(1 - load.Y / (body.Moves * g), 1, 100) : 1, borne = System.Math.Clamp((lin.Y - fall) / (g * times), 0, 1);
+            bool laden = body.Pressed(out var load, out var tips); double g = Air.Gravity * dt, fall = body.HeldV.Y - g, drop = g * System.Math.Max(1e-3, (body.Moves - body.AirAlong) / body.Moves), times = laden ? System.Math.Clamp(1 - load.Y / (body.Moves * g), 1, 100) : 1, borne = System.Math.Clamp((lin.Y - (body.HeldV.Y - drop)) / (drop + (times - 1) * g), 0, 1);
             Moving Laden()
             {
                 var m = new Moving(body, times); if (!laden) return m;
@@ -310,8 +310,11 @@ namespace AtlasCore.Physics
                     if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                     {
                         // A layer of snow or a sill of a quarter block is a step up for what slides along on the ground, not a wall. From a deck that hangs down onto the bank a little more.
-                        if (!over && (body.Decks != null || !hangs && f.Y == body.LocalMin.Y && body.Footing.Level == 0) && Sill(boxes, q.Y - by1, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 1, bz)) goto beside;
+                        // Floating bodies and edges above water or a drop (no solid ground on the approach side) stay walls so hulls stop at the shore and ledges hold.
+                        bool sill = !over && (body.Decks != null || !hangs && f.Y == body.LocalMin.Y && body.Footing.Level == 0 && !body.Footing.Afloat);
+                        if (sill && body.Decks != null && Sill(boxes, q.Y - by1, .35) && !land.Solid(bx, by1 + 1, bz)) goto beside;
                         bool met = WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d, v.Y > .5);
+                        if (met && sill && Sill(boxes, q.Y - by1, .3) && !land.Solid(bx, by1 + 1, bz) && (land.Solid(bx + (int)n.X, by1, bz + (int)n.Z) || land.Solid(bx + (int)n.X, by1 - 1, bz + (int)n.Z))) goto beside;
                         // What slides along lies a hair deep in its ground. Where something stands on that, the ground has no way up, and its nearest side may be a whole block off. So what stands there is asked as well, and the shorter way counts.
                         if (Covered(boxes, q.X - bx, q.Y - by1, q.Z - bz) && land.Solid(bx, by1 + 1, bz))
                         {
@@ -321,7 +324,7 @@ namespace AtlasCore.Physics
                                 double under = by1 + 1 - q.Y; bool also = WayOut(above, q.X - bx, .001, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1 + 1, bz, new V3(q.X, by1 + 1.001, q.Z)), over && !hangs, out var n2, out double d2, false, under);
                                 if (Shorter(n2, d2, under, d))
                                 {
-                                    if (!over && (body.Decks != null || !hangs && f.Y == body.LocalMin.Y && body.Footing.Level == 0) && Sill(above, -under, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 2, bz)) goto beside;
+                                    if (sill && Sill(above, -under, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 2, bz) && (body.Decks != null || land.Solid(bx + (int)n2.X, by1 + 1, bz + (int)n2.Z) || land.Solid(bx + (int)n2.X, by1, bz + (int)n2.Z))) goto beside;
                                     (met, n, d, b, by1) = (also, n2, d2, next, by1 + 1);
                                 }
                             }

@@ -1545,7 +1545,7 @@ namespace AtlasCore
         public IReadOnlyList<ISubGridBody> GetAllBodies()
         {
             var reg = AtlasGridRegistry.ForSide(coreApi?.Side ?? EnumAppSide.Server);
-            return reg == null ? Array.Empty<ISubGridBody>() : reg.Bodies.Values.Cast<ISubGridBody>().ToList();
+            return reg == null || reg.Bodies.IsEmpty ? Array.Empty<ISubGridBody>() : reg.Bodies.Values.Cast<ISubGridBody>().ToList();
         }
 
         public ISubGridBody CreateBody(string name, Vec3d worldOrigin)

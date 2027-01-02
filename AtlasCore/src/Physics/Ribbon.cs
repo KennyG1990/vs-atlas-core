@@ -608,6 +608,7 @@ namespace AtlasCore.Physics
         internal void Skip() { loads.Clear(); Array.Clear(VL); Array.Clear(VR); }          // it stands still, and whoever stands on it does not go along with its last speed
 
         /// <summary>Advances the span by dt seconds. Returns true if an overload cable snap occurred this step.</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public bool Step(double dt, V3 wind, double airDensity = 1.225, Action<V3, V3, List<RopeWall>> solids = null)
         {
             if (Asleep && loads.Count == 0) return false;
@@ -666,7 +667,14 @@ namespace AtlasCore.Physics
             {
                 wEffL[i] = (i == 0 && PinAL) || (i == N && PinBL) ? 0 : giveL[i];
                 if (!SingleCable) wEffR[i] = (i == 0 && PinAR) || (i == N && PinBR) ? 0 : giveR[i];
-                if (heavy) { if (wEffL[i] > 0) wEffL[i] = 1 / (1 / wEffL[i] + moreL[i]); if (!SingleCable && wEffR[i] > 0) wEffR[i] = 1 / (1 / wEffR[i] + moreR[i]); }
+            }
+            if (heavy)
+            {
+                for (int i = 0; i <= N; i++)
+                {
+                    if (wEffL[i] > 0) wEffL[i] = 1 / (1 / wEffL[i] + moreL[i]);
+                    if (!SingleCable && wEffR[i] > 0) wEffR[i] = 1 / (1 / wEffR[i] + moreR[i]);
+                }
             }
             // While a new cable is hauled in, the deck still hangs askew. Held square at once it would snap up.
             bool allowShear = !SingleCable && State == 0 && !open;

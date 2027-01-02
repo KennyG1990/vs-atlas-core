@@ -113,6 +113,8 @@ namespace AtlasCore.Physics
         public double Mass { get; private set; } = 1000.0;
         /// <summary>Kilograms that have to go wherever it goes, besides its blocks: the air of its balloons and the water in its hull. What they weigh is reckoned where they are.</summary>
         internal double Along { get; private set; }
+        /// <summary>Portion of <see cref="Along"/> from balloon air (moves with the body without net downward weight).</summary>
+        internal double AirAlong { get; private set; }
         public double Moves => Mass + Along;
         public Vec3d Inertia => InertiaDiag;
         public Vec3d WeightAt { get; private set; } = new(0.5, 0.5, 0.5);
@@ -120,10 +122,10 @@ namespace AtlasCore.Physics
         /// <summary>Counts in what goes along with its blocks and has changed since the last step: the air in and around its balloons, the water in its hull, and what somebody has set with <see cref="Carry"/>. The ship stays where it is, only the point it turns about moves, for a balloon weighs more than the ship below it.</summary>
         internal void TakeAir()
         {
-            var now = Map; bool any = carriedNew;
-            if (!ReferenceEquals(now, airOf)) { any |= now.Bags.Count > 0 || Along > 0; airOf = now; }
+            var now = Map; bool any = carriedNew, mapChanged = !ReferenceEquals(now, airOf);
+            if (mapChanged) { any |= now.Bags.Count > 0 || Along > 0; airOf = now; }
             if (!any) { double news = 0; foreach (var b in now.Basins) news += System.Math.Abs(b.Water - b.Counted); if (news * Air.Water < System.Math.Max(1, Mass * 1e-4)) return; }
-            var from = LocalToWorld(new Vec3d()); var prev = PrevLocalToWorld(new Vec3d()); lock (gate) AddUpLocked(); StayAt(from, prev);
+            var from = LocalToWorld(new Vec3d()); var prev = PrevLocalToWorld(new Vec3d()); lock (gate) AddUpLocked(mapChanged); StayAt(from, prev);
         }
 
         /// <summary>What lies in single blocks on top of what they weigh, and which block it was meant for.</summary>
@@ -829,7 +831,7 @@ namespace AtlasCore.Physics
             own = default; reach = default; carriedNew = false;
             if (voxels.Count == 0)
             {
-                Mass = 500.0; Along = 0; cellGrip = 0; carried = null;
+                Mass = 500.0; Along = 0; AirAlong = 0; cellGrip = 0; carried = null;
                 LocalCenterOfMass = WeightAt = new Vec3d(0.5, 0.5, 0.5);
                 InertiaDiag = new Vec3d(500.0, 500.0, 500.0);
                 LocalMin = new Vec3d(0, 0, 0);
@@ -895,17 +897,17 @@ namespace AtlasCore.Physics
         }
 
         /// <summary>The blocks, and what goes along with them: loads that weigh on the body, and air and water that only have to be set going, for their weight is reckoned where they are.</summary>
-        void AddUpLocked()
+        void AddUpLocked(bool refreshReach = false)
         {
             carriedNew = false; if (own.Kg <= 0) return;
             double kg = own.Kg, sx = own.X * own.Kg, sy = own.Y * own.Kg, sz = own.Z * own.Kg;
             if (carried != null) foreach (var (at, load) in carried) { kg += load.Kg; sx += (at.X + .5) * load.Kg; sy += (at.Y + .5) * load.Kg; sz += (at.Z + .5) * load.Kg; }
             Mass = System.Math.Max(kg, 5.0);
-            var com = WeightAt = new Vec3d(sx / kg, sy / kg, sz / kg); Along = 0;
+            var com = WeightAt = new Vec3d(sx / kg, sy / kg, sz / kg); Along = 0; AirAlong = 0;
             if (airOf != null)
             {
                 double ax = 0, ay = 0, az = 0;
-                foreach (var g in airOf.Bags) { double m = g.Volume * Air.Along; Along += m; ax += g.LocalCentre.X * m; ay += g.LocalCentre.Y * m; az += g.LocalCentre.Z * m; }
+                foreach (var g in airOf.Bags) { double m = g.Volume * Air.Along; Along += m; AirAlong += m; ax += g.LocalCentre.X * m; ay += g.LocalCentre.Y * m; az += g.LocalCentre.Z * m; }
                 foreach (var b in airOf.Basins)
                 {
                     b.Counted = b.Water; if (b.Water <= 0) continue;
@@ -933,7 +935,17 @@ namespace AtlasCore.Physics
                 foreach (var b in airOf.Basins) if (b.Counted > 0) Add(b.Counted * Air.Water, b.Centre.X, b.CountedY, b.Centre.Z);
             }
             InertiaDiag = new Vec3d(System.Math.Max(ix, Mass * 0.4), System.Math.Max(iy, Mass * 0.4), System.Math.Max(iz, Mass * 0.4));
-            if (reach.R > 0) BoundingRadius = reach.R + System.Math.Sqrt((com.X - reach.X) * (com.X - reach.X) + (com.Y - reach.Y) * (com.Y - reach.Y) + (com.Z - reach.Z) * (com.Z - reach.Z));
+            if (refreshReach)
+            {
+                double maxR = 1.0;
+                foreach (var c in voxels.Values)
+                {
+                    double dx = c.WeightX - com.X, dy = c.WeightY - com.Y, dz = c.WeightZ - com.Z, r = System.Math.Sqrt(dx * dx + dy * dy + dz * dz) + 0.9;
+                    if (r > maxR) maxR = r;
+                }
+                reach = (maxR, com.X, com.Y, com.Z); BoundingRadius = maxR;
+            }
+            else if (reach.R > 0) BoundingRadius = reach.R + System.Math.Sqrt((com.X - reach.X) * (com.X - reach.X) + (com.Y - reach.Y) * (com.Y - reach.Y) + (com.Z - reach.Z) * (com.Z - reach.Z));
             // The full inertia tensor, inverted once.
             double a = InertiaDiag.X, h = InertiaDiag.Y, e = InertiaDiag.Z;
             (about, aboutCross) = (InertiaDiag, new Vec3d(xy, xz, yz)); LoadVersion++;

@@ -183,6 +183,8 @@ static class LoadBench
         bad = 0; var world = World(); SubGridBody dry = Hull(world), wet = Hull(world), full = Hull(world), up = Hull(world, true); double kg = dry.Mass;
         Check("the hull holds water and the balloon air", dry.Map.Basins.Count == 1 && dry.Map.Basins[0].Volume >= 21 && up.Map.Bags.Count == 1 && up.Along > 50, $"{dry.Map.Basins.Count} hull of {dry.Map.Basins.FirstOrDefault()?.Volume:0} cubic metres, {kg:0} kg, {up.Map.Bags.Count} balloon with {up.Along:0} kg of air");
         Check("a hull without water weighs and turns as before", Off(dry, Sum(dry)) < 1e-9, $"off by {Off(dry, Sum(dry)):0.0e0}"); Check("and so does one under a balloon", Off(up, Sum(up)) < 1e-9, $"off by {Off(up, Sum(up)):0.0e0}");
+        double exactReach = up.LiveCells().Max(c => new Vec3d(c.X + .5, c.Y + .5, c.Z + .5).DistanceTo(up.LocalCenterOfMass)) + .9;
+        Check("a balloon keeps a tight bounding radius around its shifted middle", Math.Abs(up.BoundingRadius - exactReach) < .05, $"reaches {up.BoundingRadius:0.00}, exact {exactReach:0.00}");
 
         // The same push on an empty hull, on one with eight tonnes of water in it, and on one with eight tonnes in tanks.
         ((IHullCavity)wet.Map.Basins[0]).Water = 8; foreach (var (x, z) in tanks) Carry(full, x, 0, z, 1000); wet.TakeAir(); full.TakeAir(); double a = Pushed(dry), b = Pushed(wet), c = Pushed(full), want = kg / (kg + 8000);
