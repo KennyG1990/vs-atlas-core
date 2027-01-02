@@ -21,6 +21,8 @@ namespace AtlasCore.Runtime
         public double V { get; set; }
         public Vec3d LastSurfacePos { get; set; } = new();
         public long LastContactMs { get; set; }
+        internal long SeenContactMs = long.MinValue;
+        internal double StaleSec;
     }
 
     /// <summary>

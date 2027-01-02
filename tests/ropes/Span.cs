@@ -4,10 +4,15 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using AtlasCore.Api;
 using AtlasCore.Physics;
+using AtlasCore.Runtime;
 using Vintagestory.API.Common;
+using Vintagestory.API.Common.Entities;
 using Vintagestory.API.MathTools;
+using Vintagestory.API.Server;
 
 static class SpanBench
 {
@@ -631,6 +636,145 @@ static class SpanBench
             var loaded = Span.Unpack(kept.Pack()); Go(loaded.Sim, new V3(0, 3, 0)); double after = loaded.Sim.L[15].Y;
             Check("saved while the ship is low, it is as built when the ship comes up again", loaded.State == SpanState.Intact && Math.Abs(after - before) < .05, $"middle at {before:0.00}, after saving, loading and coming up {after:0.00}");
             Check("a suspension bridge to a ship goes down and up with it", new[] { one, four, back, up }.All(k => k < level * 1.6) && Math.Abs(again - was) < .05 && sunk < -3, $"{level:0} kg when level, {one:0} one block lower, {four:0} four lower, {back:0} back again, {up:0} two higher; middle at {was:0.00}, afterwards {again:0.00}, deck beside the ship at {sunk:0.0} when it is four lower");
+        }
+
+        // Server tick stall immunity for SpanCarriers: a single >250 ms server tick stall (10 sub-steps) must never evict standing riders or snap a near-limit bridge, while genuine departure still expires cleanly.
+        {
+            long nowMs = 10000;
+            HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear();
+            HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>();
+            var world = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>();
+            EntityAgent MakeRider(long id, float kg)
+            {
+                var e = (EntityAgent)RuntimeHelpers.GetUninitializedObject(typeof(EntityAgent));
+                e.EntityId = id;
+                e.World = world;
+                foreach (var f in typeof(Entity).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).Where(f => f.FieldType == typeof(bool) && f.Name.Contains("alive", StringComparison.OrdinalIgnoreCase))) f.SetValue(e, true);
+                typeof(Entity).GetProperty("Properties", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).SetValue(e, new EntityProperties { Weight = kg, Server = new EntityServerProperties(Array.Empty<Vintagestory.API.Datastructures.JsonObject>(), new Dictionary<string, Vintagestory.API.Datastructures.JsonObject>()) });
+                return e;
+            }
+            var entities = new Dictionary<long, Entity> { [101] = MakeRider(101, 800f), [102] = MakeRider(102, 346f) };
+            var rand = new Random(42);
+            var savedTells = new Dictionary<string, System.Func<object[], object>>(HandsBench.Any.Tells);
+            try
+            {
+                HungBench.Make(1, "rock", 0, EnumBlockMaterial.Stone, false);
+                HandsBench.Any.Tells["GetEntityById"] = a => entities.GetValueOrDefault((long)a[0]);
+                HandsBench.Any.Tells["get_ElapsedMilliseconds"] = _ => nowMs;
+                HandsBench.Any.Tells["get_AllOnlinePlayers"] = _ => Array.Empty<IPlayer>();
+                HandsBench.Any.Tells["get_Rand"] = _ => rand;
+                HandsBench.Any.Tells["get_BlockAccessor"] = _ => HungBench.Yard.Blocks;
+                HandsBench.Any.Tells["get_SeaLevel"] = _ => 110;
+                HandsBench.Any.Tells["GetWindSpeedAt"] = _ => new Vec3d();
+                HandsBench.Any.Tells["GetBlock"] = a => a[0] is BlockPos bp ? HungBench.Yard.At.GetValueOrDefault((bp.X, bp.Y, bp.Z), HungBench.Yard.None) : HungBench.Yard.None;
+                HandsBench.Any.Tells["GetChunkAtBlockPos"] = _ => HandsBench.Any.Of(typeof(IWorldChunk));
+
+                var sapi = (ICoreServerAPI)HandsBench.Any.Of(typeof(ICoreServerAPI));
+                var reg = new SideRegistry(EnumAppSide.Server);
+                var ropeYard = new RopeYard(sapi, reg);
+                var spanYard = new SpanYard(sapi, reg, ropeYard);
+
+                var postA = new BlockPos(0, 120, 0, 0);
+                var postB30 = new BlockPos(30, 120, 0, 0);
+                var postB10 = new BlockPos(10, 120, 10, 0);
+                foreach (var p in new[] { postA, postA.AddCopy(0, 0, 2), postB30, postB30.AddCopy(0, 0, 2), postA.AddCopy(0, 0, 10), postA.AddCopy(0, 0, 12), postB10, postB10.AddCopy(0, 0, 2) })
+                    HungBench.Yard.At[(p.X, p.Y, p.Z)] = HungBench.Yard.Known["game:rock"];
+
+                var flaxSpec = new SpanSpec { Style = SpanStyle.Deck, Width = 2.0, SlatKgPerBlock = 25.714, MaxSlopeCos = 0.68, Cable = new RopeSpec { Kind = "flax", KgPerBlock = 0.35, Breaks = 39240 * 0.65, Stretch = 0.08 } };
+                var reedSpec = new SpanSpec { Style = SpanStyle.Deck, Width = 2.0, SlatKgPerBlock = 25.714, MaxSlopeCos = 0.68, Cable = new RopeSpec { Kind = "reed", KgPerBlock = 0.25, Breaks = 4905 * 0.65, Stretch = 0.07 } };
+                var sp30 = spanYard.Add(flaxSpec, RopeEnd.ToWorld(new Vec3d(0.5, 120.78, 0.5), postA), RopeEnd.ToWorld(new Vec3d(0.5, 120.78, 2.5), postA.AddCopy(0, 0, 2)), RopeEnd.ToWorld(new Vec3d(30.5, 120.78, 0.5), postB30), RopeEnd.ToWorld(new Vec3d(30.5, 120.78, 2.5), postB30.AddCopy(0, 0, 2)), 30 * 1.06 + 0.07, Enumerable.Repeat(true, 40).ToArray(), (IReadOnlyList<Vec3d>)null);
+                var sp10 = spanYard.Add(reedSpec, RopeEnd.ToWorld(new Vec3d(0.5, 120.78, 10.5), postA.AddCopy(0, 0, 10)), RopeEnd.ToWorld(new Vec3d(0.5, 120.78, 12.5), postA.AddCopy(0, 0, 12)), RopeEnd.ToWorld(new Vec3d(10.5, 120.78, 10.5), postB10), RopeEnd.ToWorld(new Vec3d(10.5, 120.78, 12.5), postB10.AddCopy(0, 0, 2)), 10 * 1.06 + 0.07, Enumerable.Repeat(true, 20).ToArray(), (IReadOnlyList<Vec3d>)null);
+                sp30.Sim.SetPlanks(Enumerable.Repeat(true, sp30.Sim.N).ToArray());
+                sp10.Sim.SetPlanks(Enumerable.Repeat(true, sp10.Sim.N).ToArray());
+
+                void Refresh()
+                {
+                    reg.SpanCarriers[101] = new SpanCarrierState { SpanId = sp30.Id, U = 0.5, V = 0, LastContactMs = nowMs };
+                    reg.SpanCarriers[102] = new SpanCarrierState { SpanId = sp10.Id, U = 0.5, V = 0, LastContactMs = nowMs };
+                }
+
+                // Settle under normal 50 ms ticks (ramping reed load smoothly up to 346 kg / ~90% static limit, refreshing after OnServerTick)
+                Refresh();
+                for (int tick = 0; tick < 300; tick++)
+                {
+                    entities[102].Properties.Weight = (float)(40.0 + (346.0 - 40.0) * Math.Min(1.0, tick / 160.0));
+                    nowMs += 50;
+                    spanYard.BeginTick(0.05);
+                    spanYard.Step(Dt); spanYard.Step(Dt);
+                    Refresh();
+                }
+                double baseT30 = sp30.Tension, baseStrain10 = sp10.Strain;
+
+                // Inject two consecutive 450 ms server stalls (10 fixed sub-steps per tick BEFORE riders refresh)
+                bool evictedDuringStall = false;
+                double maxDrift30 = 0, peakStrain10 = 0;
+                for (int stall = 0; stall < 2; stall++)
+                {
+                    nowMs += 450;
+                    spanYard.BeginTick(0.45);
+                    for (int sub = 0; sub < 10; sub++)
+                    {
+                        spanYard.Step(Dt);
+                        if (!reg.SpanCarriers.ContainsKey(101) || !reg.SpanCarriers.ContainsKey(102)) evictedDuringStall = true;
+                        maxDrift30 = Math.Max(maxDrift30, Math.Abs(sp30.Tension / baseT30 - 1));
+                        peakStrain10 = Math.Max(peakStrain10, sp10.Strain);
+                    }
+                    Refresh();
+                }
+                for (int tick = 0; tick < 40; tick++)
+                {
+                    nowMs += 50;
+                    spanYard.BeginTick(0.05);
+                    spanYard.Step(Dt); spanYard.Step(Dt);
+                    maxDrift30 = Math.Max(maxDrift30, Math.Abs(sp30.Tension / baseT30 - 1));
+                    peakStrain10 = Math.Max(peakStrain10, sp10.Strain);
+                    Refresh();
+                }
+                Check("a >250 ms server tick stall never evicts standing span riders or snaps a near-limit bridge",
+                    !evictedDuringStall && sp10.State == SpanState.Intact && sp30.State == SpanState.Intact && maxDrift30 < 0.02 && peakStrain10 < 1.0,
+                    $"evicted={evictedDuringStall}, 30b drift={maxDrift30 * 100:0.00}% (base {baseT30 / 9.81:0} kg), 10b reed state={sp10.State} base={baseStrain10 * 100:0}% peak={peakStrain10 * 100:0}%");
+
+                // Stop refreshing: riders must stay through 200 ms (4 normal ticks) and expire cleanly by 300 ms (6 ticks)
+                bool keptAt200 = true;
+                for (int tick = 1; tick <= 4; tick++)
+                {
+                    nowMs += 50;
+                    spanYard.BeginTick(0.05);
+                    spanYard.Step(Dt); spanYard.Step(Dt);
+                    keptAt200 &= reg.SpanCarriers.ContainsKey(101);
+                }
+                for (int tick = 5; tick <= 6; tick++)
+                {
+                    nowMs += 50;
+                    spanYard.BeginTick(0.05);
+                    spanYard.Step(Dt); spanYard.Step(Dt);
+                }
+                bool goneAt300 = !reg.SpanCarriers.ContainsKey(101) && !reg.SpanCarriers.ContainsKey(102);
+                for (int tick = 0; tick < 80; tick++) { nowMs += 50; spanYard.BeginTick(0.05); spanYard.Step(Dt); spanYard.Step(Dt); }
+                Check("riders who step off a bridge still expire within ~300 ms of normal ticks",
+                    keptAt200 && goneAt300 && sp30.Tension < baseT30 * 0.65,
+                    $"keptAt200={keptAt200}, goneAt300={goneAt300}, unloaded tension {sp30.Tension / 9.81:0} kg vs loaded {baseT30 / 9.81:0} kg");
+
+                // Direct SpanYard.Step fallback (without BeginTick): single 500 ms clock jump does not evict, 6 normal ticks do
+                var directReg = new SideRegistry(EnumAppSide.Server);
+                var directRopes = new RopeYard(sapi, directReg);
+                var directSpans = new SpanYard(sapi, directReg, directRopes);
+                var spDirect = directSpans.Add(flaxSpec, RopeEnd.ToWorld(new Vec3d(0.5, 120.78, 0.5), postA), RopeEnd.ToWorld(new Vec3d(0.5, 120.78, 2.5), postA.AddCopy(0, 0, 2)), RopeEnd.ToWorld(new Vec3d(30.5, 120.78, 0.5), postB30), RopeEnd.ToWorld(new Vec3d(30.5, 120.78, 2.5), postB30.AddCopy(0, 0, 2)), 30 * 1.06 + 0.07, Enumerable.Repeat(true, 40).ToArray(), (IReadOnlyList<Vec3d>)null);
+                directReg.SpanCarriers[101] = new SpanCarrierState { SpanId = spDirect.Id, U = 0.5, V = 0, LastContactMs = nowMs };
+                directSpans.Step(Dt);
+                nowMs += 500;
+                bool keptOnDirectJump = true;
+                for (int sub = 0; sub < 10; sub++) { directSpans.Step(Dt); keptOnDirectJump &= directReg.SpanCarriers.ContainsKey(101); }
+                for (int tick = 0; tick < 6; tick++) { nowMs += 50; directSpans.Step(Dt); }
+                Check("direct SpanYard.Step fallback also tolerates a single 500 ms jump and expires after normal ticks",
+                    keptOnDirectJump && !directReg.SpanCarriers.ContainsKey(101),
+                    $"keptOnJump={keptOnDirectJump}, expiredAfterNormal={!directReg.SpanCarriers.ContainsKey(101)}");
+            }
+            finally
+            {
+                HandsBench.Any.Tells.Clear();
+                foreach (var kv in savedTells) HandsBench.Any.Tells[kv.Key] = kv.Value;
+            }
         }
 
         Console.WriteLine(bad == 0 ? "SPAN_BENCH ALL PASS" : $"SPAN_BENCH {bad} FAILED");

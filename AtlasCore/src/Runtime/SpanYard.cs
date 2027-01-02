@@ -22,6 +22,8 @@ namespace AtlasCore.Runtime
         readonly RopeYard ropes;
         readonly List<string> gone = new();
         bool syncingLength;
+        bool tickDriven;
+        long lastDirectMs = long.MinValue;
 
         public event Action<AtlasSpansPacket> News;
         public event Action<ISpan> Broke;
@@ -313,20 +315,53 @@ namespace AtlasCore.Runtime
             return decks.Count == 0 ? null : decks;
         }
 
+        /// <summary>Advances span-carrier staleness once per server tick, capped to a normal 50 ms tick so a single server stall never drops standing riders mid-substep.</summary>
+        public void BeginTick(double tickDt)
+        {
+            tickDriven = true;
+            if (reg.SpanCarriers.IsEmpty) return;
+            long nowMs = sapi.World.ElapsedMilliseconds;
+            double step = System.Math.Clamp(tickDt, 0, 0.05);
+            AgeCarriers(nowMs, step);
+        }
+
+        void AgeCarriers(long nowMs, double step)
+        {
+            foreach (var kv in reg.SpanCarriers)
+            {
+                var sc = kv.Value;
+                if (sc.LastContactMs != sc.SeenContactMs)
+                {
+                    sc.SeenContactMs = sc.LastContactMs;
+                    sc.StaleSec = 0;
+                }
+                if (nowMs > sc.LastContactMs) sc.StaleSec += step;
+            }
+        }
+
         public void Step(double dt)
         {
             if (reg.Spans.IsEmpty) return;
             long nowMs = sapi.World.ElapsedMilliseconds;
 
             // Inject active riders' weights into their spans before stepping
-            foreach (var kv in reg.SpanCarriers.ToArray())
+            if (!reg.SpanCarriers.IsEmpty)
             {
-                if (nowMs - kv.Value.LastContactMs > 250 || !reg.Spans.TryGetValue(kv.Value.SpanId, out var sp) || sapi.World.GetEntityById(kv.Key) is not { Alive: true } e)
+                if (!tickDriven && nowMs != lastDirectMs)
                 {
-                    reg.SpanCarriers.TryRemove(kv.Key, out _);
-                    continue;
+                    double step = lastDirectMs == long.MinValue ? 0 : System.Math.Clamp((nowMs - lastDirectMs) / 1000.0, 0, 0.05);
+                    lastDirectMs = nowMs;
+                    AgeCarriers(nowMs, step);
                 }
-                sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, WithRiders(e));
+                foreach (var kv in reg.SpanCarriers.ToArray())
+                {
+                    if ((kv.Value.StaleSec > 0.25 && nowMs - kv.Value.LastContactMs > 250) || !reg.Spans.TryGetValue(kv.Value.SpanId, out var sp) || sapi.World.GetEntityById(kv.Key) is not { Alive: true } e)
+                    {
+                        reg.SpanCarriers.TryRemove(kv.Key, out _);
+                        continue;
+                    }
+                    sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, WithRiders(e));
+                }
             }
             foreach (var b in reg.Bodies.Values) if (!b.IsAnchored && b.Decks is { } on) foreach (var l in on) for (int k = 0; k < 4; k++) if (l.Kg[k] > 0) l.On.Sim.AddBodyLoad(l.U[k], l.Side[k], l.Kg[k], l.Kg[k] * l.Own);
 

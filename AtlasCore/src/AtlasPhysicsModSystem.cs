@@ -329,6 +329,7 @@ namespace AtlasCore
             WakeFloatingInWaves(list, dt);
             var aboard = players.Select(p => KeyValuePair.Create(p.Key, p.Value.Body)).Concat(reg.EntityCarriers.Select(c => KeyValuePair.Create(c.Key, c.Value.BodyId))).ToList();
             Blows.Begin();
+            spans.BeginTick(dt);
             while (owedTime >= StepSeconds)
             {
                 owedTime -= StepSeconds;
@@ -1789,19 +1790,55 @@ namespace AtlasCore
                 }
                 return false;
             }
-            (int X, int Y, int Z)? at = null;
-            if (body.Loose)
+            bool needSupport = body.Loose || !body.IsAnchored;
+            if (needSupport && !body.GroundedOnWorld && body.Footing.Level is > 0 and < Footing.Far) return false;
+            bool ClearOfBodies(int dx, int dy, int dz)
             {
-                // Prefer straight-up (0,0) before horizontal shifts, and require real ground support so loose weights never settle mid-air off a ledge.
-                for (int dy = 0; dy <= up && at == null; dy++)
-                    if (cells.All(c => c.Leafy || Room(To(c, 0, dy, 0))) && Supported(0, dy, 0)) at = (0, dy, 0);
-                for (int dy = 0; dy <= up && at == null; dy++)
+                if (dy >= 0) return true;
+                foreach (var other in reg.Bodies.Values)
+                {
+                    if (other.Id == id || other.BlockCount == 0) continue;
+                    double r = other.BoundingRadius + 1.0;
+                    for (int i = 0; i < cells.Count; i++)
+                    {
+                        if (cells[i].Leafy) continue;
+                        var p = To(cells[i], dx, dy, dz);
+                        double ox2 = p.X + .5 - other.Position.X, oy2 = p.Y + .5 - other.Position.Y, oz2 = p.Z + .5 - other.Position.Z;
+                        if (ox2 * ox2 + oy2 * oy2 + oz2 * oz2 > r * r) continue;
+                        var loc = other.WorldToLocal(new Vec3d(p.X + .5, p.Y + .5, p.Z + .5));
+                        int x0 = (int)System.Math.Floor(loc.X - .35), x1 = (int)System.Math.Floor(loc.X + .35);
+                        int y0 = (int)System.Math.Floor(loc.Y - .35), y1 = (int)System.Math.Floor(loc.Y + .35);
+                        int z0 = (int)System.Math.Floor(loc.Z - .35), z1 = (int)System.Math.Floor(loc.Z + .35);
+                        for (int bx = x0; bx <= x1; bx++)
+                            for (int by = y0; by <= y1; by++)
+                                for (int bz = z0; bz <= z1; bz++)
+                                    if (other.GetBlockCode(bx, by, bz) != null) return false;
+                    }
+                }
+                return true;
+            }
+            if (needSupport && !Supported(0, 0, 0) && !ClearOfBodies(0, -1, 0)) return false;
+            int upMax = System.Math.Max(0, up);
+            (int X, int Y, int Z)? at = null;
+            if (needSupport)
+            {
+                // Prefer straight-vertical (0,0) before horizontal shifts, and require real ground support so unanchored or loose bodies never settle mid-air.
+                // Order: exact height (0), one block down (-1, over grass/snow or tilted overhang rounding when clear of other bodies), then upward (1..up).
+                for (int k = 0; k <= upMax + 1 && at == null; k++)
+                {
+                    int dy = k == 0 ? 0 : k == 1 ? -1 : k - 1;
+                    if (cells.All(c => c.Leafy || Room(To(c, 0, dy, 0))) && Supported(0, dy, 0) && ClearOfBodies(0, dy, 0)) at = (0, dy, 0);
+                }
+                for (int k = 0; k <= upMax + 1 && at == null; k++)
+                {
+                    int dy = k == 0 ? 0 : k == 1 ? -1 : k - 1;
                     foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1) })
-                        if (cells.All(c => c.Leafy || Room(To(c, dx, dy, dz))) && Supported(dx, dy, dz)) { at = (dx, dy, dz); break; }
+                        if (cells.All(c => c.Leafy || Room(To(c, dx, dy, dz))) && Supported(dx, dy, dz) && ClearOfBodies(dx, dy, dz)) { at = (dx, dy, dz); break; }
+                }
             }
             else
             {
-                for (int dy = 0; dy <= up && at == null; dy++) foreach (var (dx, dz) in new[] { (0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1) })
+                for (int dy = 0; dy <= upMax && at == null; dy++) foreach (var (dx, dz) in new[] { (0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1) })
                     if (cells.All(c => c.Leafy || Room(To(c, dx, dy, dz)))) { at = (dx, dy, dz); break; }
             }
             if (at is not { } o) return false;

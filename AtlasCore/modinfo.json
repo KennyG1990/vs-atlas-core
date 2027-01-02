@@ -2,7 +2,7 @@
   "type": "code",
   "modid": "atlasphysics",
   "name": "Atlas Core",
-  "version": "0.3.0-rc.14",
+  "version": "0.3.0-rc.15",
   "description": "Real physics for things built from blocks: weight by material and size, real air, water, ropes and hinges. Needed by RopeWerks and by Horizons & Hulls. Impact sound effects by ElevenLabs (https://elevenlabs.io).",
   "authors": ["Moshine"],
   "side": "Universal",

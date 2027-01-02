@@ -52,6 +52,115 @@ static class WhoseBench
         mine.Guests.Told(new AtlasRightsPacket { Crew = new[] { one.ToString("N") }, Came = new[] { two.ToString("N") } }); sync.Invoke(mod, new object[] { new AtlasFullSyncPacket() }); Check("a new account of all ships leaves a player what they were told", mine.Guests.ToldCrew.Contains(one) && mine.Guests.ToldCame.Contains(two), $"crew {mine.Guests.ToldCrew.Count}, came with {mine.Guests.ToldCame.Count}");
         HandsBench.Any.Tells["get_AllOnlinePlayers"] = _ => new IPlayer[] { stranger }; var there = new SideRegistry(EnumAppSide.Server); int words = 0; for (int k = 1; k < 6; k++) there.Guests.Look(api, there, k * 2, (_, _) => words++); Check("whoever joins hears once how it is, and then only what changes", words == 1, $"{words} in five looks");
         foreach (var k in new[] { "get_All", "Get", "get_AllOnlinePlayers" }) HandsBench.Any.Tells.Remove(k);
+
+        // Settle ground-support guard: unanchored/simple bodies (such as Heavy World falling posts) must never freeze in mid-air or teleport down through an unsettled body beneath them,
+        // while grounded bodies (including 1-block-down overhang/snow rounding and multi-block structures) and explicitly anchored boats settle cleanly.
+        {
+            var savedTells = new Dictionary<string, System.Func<object[], object>>(HandsBench.Any.Tells);
+            var srv = AtlasGridRegistry.ForSide(EnumAppSide.Server);
+            srv.ClearAll();
+            try
+            {
+                HungBench.Yard.Known.Clear(); HungBench.Yard.At.Clear();
+                HungBench.Yard.Blocks = DispatchProxy.Create<IBlockAccessor, HungBench.Yard>();
+                var w = DispatchProxy.Create<IWorldAccessor, HungBench.Yard>();
+                var rock = HungBench.Make(1, "rock", 0, EnumBlockMaterial.Stone, false);
+                var postBlk = HungBench.Make(2, "anchor", 0, EnumBlockMaterial.Wood, false);
+                var plank = HungBench.Make(3, "planks", 0, EnumBlockMaterial.Wood, false);
+
+                var claimList = new List<LandClaim>();
+                HandsBench.Any.Tells["get_All"] = _ => claimList;
+                HandsBench.Any.Tells["Get"] = a => Array.Empty<LandClaim>();
+                HandsBench.Any.Tells["get_AllOnlinePlayers"] = _ => Array.Empty<IPlayer>();
+                HandsBench.Any.Tells["get_BlockAccessor"] = _ => HungBench.Yard.Blocks;
+                HandsBench.Any.Tells["GetBlock"] = a => a[0] switch { int id => HungBench.Yard.Known.Values.FirstOrDefault(b => b.BlockId == id) ?? HungBench.Yard.None, AssetLocation c => HungBench.Yard.Known.GetValueOrDefault(c.ToString(), HungBench.Yard.None), BlockPos p => HungBench.Yard.At.GetValueOrDefault((p.X, p.Y, p.Z), HungBench.Yard.None), _ => HungBench.Yard.None };
+                HandsBench.Any.Tells["GetChunkAtBlockPos"] = _ => HandsBench.Any.Of(typeof(IWorldChunk));
+                HandsBench.Any.Tells["GetEntityById"] = _ => null;
+
+                var sapi2 = (ICoreServerAPI)HandsBench.Any.Of(typeof(ICoreServerAPI));
+                var sys = (AtlasCore.AtlasPhysicsModSystem)RuntimeHelpers.GetUninitializedObject(typeof(AtlasCore.AtlasPhysicsModSystem));
+                const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+                typeof(AtlasCore.AtlasPhysicsModSystem).GetField("sapi", priv).SetValue(sys, sapi2);
+                var ry = new RopeYard(sapi2, srv);
+                typeof(AtlasCore.AtlasPhysicsModSystem).GetField("ropes", priv).SetValue(sys, ry);
+                typeof(AtlasCore.AtlasPhysicsModSystem).GetField("cloths", priv).SetValue(sys, new ClothYard(sapi2, srv, ry));
+                typeof(AtlasCore.AtlasPhysicsModSystem).GetField("spans", priv).SetValue(sys, new SpanYard(sapi2, srv, ry));
+                typeof(AtlasCore.AtlasPhysicsModSystem).GetField("players", priv).SetValue(sys, Activator.CreateInstance(typeof(AtlasCore.AtlasPhysicsModSystem).GetField("players", priv).FieldType));
+                typeof(AtlasCore.AtlasPhysicsModSystem).GetField("trodden", priv).SetValue(sys, Activator.CreateInstance(typeof(AtlasCore.AtlasPhysicsModSystem).GetField("trodden", priv).FieldType));
+                typeof(AtlasCore.AtlasPhysicsModSystem).GetField("chunkReqAt", priv).SetValue(sys, new Dictionary<Guid, double>());
+
+                // Flat rock floor at y = 21
+                for (int x = 0; x <= 20; x++) for (int z = 0; z <= 20; z++) HungBench.Yard.At[(x, 21, z)] = rock;
+
+                SubGridBody AddBody(string name, Vec3d pos, bool simple, bool anchored, params (int X, int Y, int Z, string Code)[] cells)
+                {
+                    var b = new SubGridBody(Guid.NewGuid(), name, new Vec3d(), w);
+                    foreach (var c in cells) b.SetBlock(c.X, c.Y, c.Z, c.Code);
+                    b.SetPose(pos, new AtlasQuatD(0, 0, 0, 1));
+                    if (simple) b.SetTag("atlasSimple", "1");
+                    b.IsAnchored = anchored;
+                    srv.Bodies[b.Id] = b;
+                    return b;
+                }
+
+                // 1. Unanchored simple post floating 3 blocks above ground (y = 25, air at 24..22, floor at 21) -> refuses to settle in mid-air
+                var airPost = AddBody("air-post", new Vec3d(2.5, 25.5, 2.5), true, false, (0, 0, 0, "game:anchor"));
+                bool airSettled = sys.Settle(airPost.Id, null, 2);
+                Check("an unanchored simple body over air refuses to settle mid-air",
+                    !airSettled && srv.Bodies.ContainsKey(airPost.Id) && !HungBench.Yard.At.ContainsKey((2, 25, 2)),
+                    $"settled={airSettled}, stillBody={srv.Bodies.ContainsKey(airPost.Id)}");
+
+                // 2. Post resting on top of an unsettled shale lump body (y = 23, lump at y = 22, floor at y = 21): Footing.Level = 1, GroundedOnWorld = false -> refuses
+                var lump = AddBody("shale-lump", new Vec3d(5.5, 22.5, 5.5), true, false, (0, 0, 0, "game:rock"));
+                lump.Grounded = lump.GroundedOnWorld = true; lump.Footing.Level = 0;
+                var stackedPost = AddBody("stacked-post", new Vec3d(5.5, 23.5, 5.5), true, false, (0, 0, 0, "game:anchor"));
+                stackedPost.Grounded = true; stackedPost.GroundedOnWorld = false; stackedPost.Footing.Level = 1;
+                bool stackedRefused = !sys.Settle(stackedPost.Id, null, 2);
+
+                // 3. Even if Footing.Level == Far (e.g. immediately after save/reload), ClearOfBodies prevents dy = -1 teleporting through the unsettled lump
+                stackedPost.Footing.Level = Footing.Far;
+                bool reloadRefused = !sys.Settle(stackedPost.Id, null, 2);
+
+                // 4. Once the lower lump settles into world rock at (5, 22, 5), the post at (5, 23, 5) settles cleanly on top of rock
+                bool lumpSettled = sys.Settle(lump.Id, null, 2);
+                stackedPost.GroundedOnWorld = true; stackedPost.Footing.Level = 0;
+                bool postOnShale = sys.Settle(stackedPost.Id, null, 2);
+                Check("a post stacked on an unsettled rubble body waits for it, then settles onto real blocks",
+                    stackedRefused && reloadRefused && lumpSettled && postOnShale && HungBench.Yard.At.GetValueOrDefault((5, 22, 5)) == rock && HungBench.Yard.At.GetValueOrDefault((5, 23, 5)) == postBlk,
+                    $"stackedRefused={stackedRefused}, reloadRefused={reloadRefused}, lumpSettled={lumpSettled}, postOnShale={postOnShale}");
+
+                // 5. Overhanging/rounded post 1 block above solid floor with NO unsettled body beneath -> drops 1 block (dy = -1) cleanly onto floor (8, 22, 8)
+                var dropPost = AddBody("drop-post", new Vec3d(8.5, 23.05, 8.5), true, false, (0, 0, 0, "game:anchor"));
+                dropPost.Grounded = dropPost.GroundedOnWorld = true; dropPost.Footing.Level = 0;
+                bool dropSettled = sys.Settle(dropPost.Id, null, 2);
+                Check("a grounded body rounded 1 block above floor settles onto dy = -1 over real ground",
+                    dropSettled && HungBench.Yard.At.GetValueOrDefault((8, 22, 8)) == postBlk && !HungBench.Yard.At.ContainsKey((8, 23, 8)),
+                    $"settled={dropSettled}, at22={HungBench.Yard.At.GetValueOrDefault((8, 22, 8))?.Code}, at23={HungBench.Yard.At.GetValueOrDefault((8, 23, 8))?.Code}");
+
+                // 6. Multi-block structure partially cantilevered over air (only x=12 supported at y=22, x=13..14 over air) -> settles cleanly
+                HungBench.Yard.At[(12, 22, 12)] = rock;
+                var beam = AddBody("beam", new Vec3d(13.5, 23.5, 12.5), true, false, (0, 0, 0, "game:planks"), (1, 0, 0, "game:planks"), (2, 0, 0, "game:planks"));
+                beam.Grounded = beam.GroundedOnWorld = true; beam.Footing.Level = 0;
+                bool beamSettled = sys.Settle(beam.Id, null, 2);
+                Check("a multi-block fallen structure with ground support under any block settles cleanly",
+                    beamSettled && HungBench.Yard.At.GetValueOrDefault((12, 23, 12)) == plank && HungBench.Yard.At.GetValueOrDefault((14, 23, 12)) == plank,
+                    $"settled={beamSettled}");
+
+                // 7. Explicitly anchored non-loose boat (Away.cs contract) 4 blocks above floor still settles cleanly
+                var boat = AddBody("anchored-boat", new Vec3d(16.5, 25.5, 16.5), false, true, (0, 0, 0, "game:planks"), (1, 0, 0, "game:planks"));
+                bool boatSettled = sys.Settle(boat.Id, null, 1);
+                Check("an anchored non-loose body preserves explicit Settle contract",
+                    boatSettled && HungBench.Yard.At.GetValueOrDefault((16, 25, 16)) == plank,
+                    $"settled={boatSettled}");
+            }
+            finally
+            {
+                srv.ClearAll();
+                HandsBench.Any.Tells.Clear();
+                foreach (var kv in savedTells) HandsBench.Any.Tells[kv.Key] = kv.Value;
+            }
+        }
+
         Console.WriteLine(bad == 0 ? "WHOSE_BENCH ALL PASS" : $"WHOSE_BENCH {bad} FAILED"); return bad;
     }
 }
