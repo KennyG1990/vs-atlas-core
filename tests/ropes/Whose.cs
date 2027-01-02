@@ -67,6 +67,7 @@ static class WhoseBench
                 var rock = HungBench.Make(1, "rock", 0, EnumBlockMaterial.Stone, false);
                 var postBlk = HungBench.Make(2, "anchor", 0, EnumBlockMaterial.Wood, false);
                 var plank = HungBench.Make(3, "planks", 0, EnumBlockMaterial.Wood, false);
+                var leafBlk = HungBench.Make(4, "leaves", 0, EnumBlockMaterial.Leaves, false);
 
                 var claimList = new List<LandClaim>();
                 HandsBench.Any.Tells["get_All"] = _ => claimList;
@@ -152,6 +153,22 @@ static class WhoseBench
                 Check("an anchored non-loose body preserves explicit Settle contract",
                     boatSettled && HungBench.Yard.At.GetValueOrDefault((16, 25, 16)) == plank,
                     $"settled={boatSettled}");
+
+                // 8. Non-anchored fallen log with an underside Leafy cell resting directly on rock floor settles cleanly (rock untouched, leaf skipped), while the same leafy log floating over air refuses
+                var leafyGrounded = AddBody("leafy-grounded", new Vec3d(10.5, 22.5, 10.5), false, false, (0, 1, 0, "game:planks"), (0, 0, 0, "game:leaves"));
+                leafyGrounded.SetPose(leafyGrounded.Position + (new Vec3d(10.5, 22.5, 10.5) - leafyGrounded.LocalToWorld(new Vec3d(0.5, 1.5, 0.5))), new AtlasQuatD(0, 0, 0, 1));
+                leafyGrounded.Grounded = leafyGrounded.GroundedOnWorld = true; leafyGrounded.Footing.Level = 0;
+                bool leafySettled = sys.Settle(leafyGrounded.Id, null, 2);
+                Check("a fallen log with an underside leafy cell on rock settles cleanly without displacing rock",
+                    leafySettled && HungBench.Yard.At.GetValueOrDefault((10, 22, 10)) == plank && HungBench.Yard.At.GetValueOrDefault((10, 21, 10)) == rock,
+                    $"settled={leafySettled}, at22={HungBench.Yard.At.GetValueOrDefault((10, 22, 10))?.Code}, at21={HungBench.Yard.At.GetValueOrDefault((10, 21, 10))?.Code}");
+
+                var leafyAir = AddBody("leafy-air", new Vec3d(14.5, 26.5, 14.5), false, false, (0, 1, 0, "game:planks"), (0, 0, 0, "game:leaves"));
+                leafyAir.SetPose(leafyAir.Position + (new Vec3d(14.5, 26.5, 14.5) - leafyAir.LocalToWorld(new Vec3d(0.5, 1.5, 0.5))), new AtlasQuatD(0, 0, 0, 1));
+                bool leafyAirSettled = sys.Settle(leafyAir.Id, null, 2);
+                Check("a fallen log with an underside leafy cell floating over air refuses to settle",
+                    !leafyAirSettled && srv.Bodies.ContainsKey(leafyAir.Id) && !HungBench.Yard.At.ContainsKey((14, 26, 14)) && !HungBench.Yard.At.ContainsKey((14, 25, 14)),
+                    $"settled={leafyAirSettled}, stillBody={srv.Bodies.ContainsKey(leafyAir.Id)}");
             }
             finally
             {

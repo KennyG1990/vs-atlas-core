@@ -1780,7 +1780,7 @@ namespace AtlasCore
             bool Supported(int dx, int dy, int dz)
             {
                 var set = new HashSet<(int, int, int)>(cells.Count);
-                for (int i = 0; i < cells.Count; i++) { var p = To(cells[i], dx, dy, dz); set.Add((p.X, p.Y, p.Z)); }
+                for (int i = 0; i < cells.Count; i++) { if (cells[i].Leafy) continue; var p = To(cells[i], dx, dy, dz); set.Add((p.X, p.Y, p.Z)); }
                 for (int i = 0; i < cells.Count; i++)
                 {
                     if (cells[i].Leafy) continue;
@@ -1798,6 +1798,8 @@ namespace AtlasCore
                 foreach (var other in reg.Bodies.Values)
                 {
                     if (other.Id == id || other.BlockCount == 0) continue;
+                    double br = body.BoundingRadius + other.BoundingRadius + 3.0;
+                    if (body.Position.SquareDistanceTo(other.Position) > br * br) continue;
                     double r = other.BoundingRadius + 1.0;
                     for (int i = 0; i < cells.Count; i++)
                     {

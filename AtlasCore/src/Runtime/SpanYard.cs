@@ -357,7 +357,7 @@ namespace AtlasCore.Runtime
                 {
                     if ((kv.Value.StaleSec > 0.25 && nowMs - kv.Value.LastContactMs > 250) || !reg.Spans.TryGetValue(kv.Value.SpanId, out var sp) || sapi.World.GetEntityById(kv.Key) is not { Alive: true } e)
                     {
-                        reg.SpanCarriers.TryRemove(kv.Key, out _);
+                        reg.SpanCarriers.TryRemove(kv);
                         continue;
                     }
                     sp.Sim.AddRiderLoad(kv.Value.U, kv.Value.V, WithRiders(e));
