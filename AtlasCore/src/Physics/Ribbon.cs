@@ -184,9 +184,10 @@ namespace AtlasCore.Physics
         /// <summary>How far apart the two ropes are at each plank, and how long the two braces of each bay are: from left to right and from right to left.</summary>
         double[] across, braceL, braceR; readonly V3[] bracedEnds = new V3[4]; double bracedSeg = -1;
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         bool Askew()
         {
-            bool Far(V3 a, V3 b) => (a - b).Dot(a - b) > 1e-4;
+            static bool Far(V3 a, V3 b) { double dx = a.X - b.X, dy = a.Y - b.Y, dz = a.Z - b.Z; return dx * dx + dy * dy + dz * dz > 1e-4; }
             return bracedSeg != SegLen || Far(AtAL, bracedEnds[0]) || Far(AtAR, bracedEnds[1]) || Far(AtBL, bracedEnds[2]) || Far(AtBR, bracedEnds[3]);
         }
 
@@ -936,7 +937,7 @@ namespace AtlasCore.Physics
             }
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         static void SolveRopeLink(ref V3 a, ref V3 b, double wa, double wb, double rest, double soft, double hh, ref double lambda)
         {
             double wSum = wa + wb;
@@ -954,7 +955,7 @@ namespace AtlasCore.Physics
             if (wb > 0) b -= corr * wb;
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         static void SolveBilateral(ref V3 a, ref V3 b, double wa, double wb, double rest, double soft, double hh, ref double lambda)
         {
             double wSum = wa + wb;
@@ -971,7 +972,7 @@ namespace AtlasCore.Physics
             if (wb > 0) b -= corr * wb;
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         static void SolveFixedTension(ref V3 node, V3 anchor, double wNode, double rest, double soft, double hh, ref double lambda)
         {
             if (wNode <= 0) return;
@@ -986,20 +987,23 @@ namespace AtlasCore.Physics
             node += d * (dl * wNode / far);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public void UpdateBounds()
         {
             V3 lo = L[0], hi = L[0];
             for (int i = 0; i <= N; i++)
             {
-                Expand(L[i], ref lo, ref hi);
-                if (!SingleCable) Expand(R[i], ref lo, ref hi);
-            }
-            Min = lo; Max = hi;
-            static void Expand(V3 p, ref V3 lo, ref V3 hi)
-            {
+                V3 p = L[i];
                 if (p.X < lo.X) lo.X = p.X; if (p.Y < lo.Y) lo.Y = p.Y; if (p.Z < lo.Z) lo.Z = p.Z;
                 if (p.X > hi.X) hi.X = p.X; if (p.Y > hi.Y) hi.Y = p.Y; if (p.Z > hi.Z) hi.Z = p.Z;
+                if (!SingleCable)
+                {
+                    V3 q = R[i];
+                    if (q.X < lo.X) lo.X = q.X; if (q.Y < lo.Y) lo.Y = q.Y; if (q.Z < lo.Z) lo.Z = q.Z;
+                    if (q.X > hi.X) hi.X = q.X; if (q.Y > hi.Y) hi.Y = q.Y; if (q.Z > hi.Z) hi.Z = q.Z;
+                }
             }
+            Min = lo; Max = hi;
         }
 
         // ------------------------------------------------------------ Surface Queries & Collision

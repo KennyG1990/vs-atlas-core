@@ -234,6 +234,29 @@ static class StackBench
         for (int k = 0; k < 4 / Dt; k++) { ship.LinearVelocity.X += Math.Clamp(3 - ship.LinearVelocity.X, 0, 10 * Dt); Run(Dt); past = Math.Max(past, ship.LocalToWorld(new Vec3d(5, 0, 2.5)).X - 13); shoreRise = Math.Max(shoreRise, ship.LocalToWorld(new Vec3d()).Y - keel0); }
         bool shoreAfloat = ship.Footing.Afloat; for (int k = 0; k < 2 / Dt; k++) { ship.LinearVelocity.X += Math.Clamp(-3 - ship.LinearVelocity.X, -10 * Dt, 0); Run(Dt); }
         double backed = 13 - ship.LocalToWorld(new Vec3d(5, 0, 2.5)).X; Check("a hull afloat stops at the shore instead of climbing it", shoreAfloat && past < .25 && shoreRise < .25 && backed > 2, $"afloat {shoreAfloat}, past shore {past:0.00}, rose {shoreRise:0.00}, backed off {backed:0.00}");
+        // Even with its stern grounded on a shoal (Level == 0, !Afloat), a hull over 1-block-deep shallow water still stops at the shore.
+        Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, _) => y == 9 || (x <= 9 || x >= 13) && y == 10);
+        var shoal = HungBench.Make(14, "shoal", 0, EnumBlockMaterial.Stone, false); shoal.CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, .75f, 1) };
+        foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 10 && k.Item1 <= 9).ToList()) HungBench.Yard.At[at] = shoal;
+        ship = Put("hull", 7.5, 10.75, 10, 5, 5); floats[ship] = 10.77; Run(.5); double shoalKeel0 = ship.LocalToWorld(new Vec3d()).Y, shoalPast = 0, shoalRise = 0; bool sawGrounded = false;
+        for (int k = 0; k < 4 / Dt; k++) { ship.LinearVelocity.X += Math.Clamp(3 - ship.LinearVelocity.X, 0, 10 * Dt); Run(Dt); double bowX = ship.LocalToWorld(new Vec3d(5, 0, 2.5)).X; if (bowX > 12.7 && ship.Footing.Level == 0 && !ship.Footing.Afloat) sawGrounded = true; shoalPast = Math.Max(shoalPast, bowX - 13); shoalRise = Math.Max(shoalRise, ship.LocalToWorld(new Vec3d()).Y - shoalKeel0); }
+        Check("a hull whose stern brushes a shoal over 1-block-deep water still stops at the shore", sawGrounded && shoalPast < .25 && shoalRise < .25, $"sawGrounded {sawGrounded}, past shore {shoalPast:0.00}, rose {shoalRise:0.00}");
+        // A sled flush with the edge of a narrow jetty passes low snow/slab layers cleanly without being shoved sideways off the jetty.
+        foreach (float flushH in new[] { .125f, .25f })
+        {
+            string flushTold = ""; bool flushOk = true;
+            foreach (double fast in new[] { 1.0, 3, 5 })
+            {
+                Start(); land = HungBench.Ground(world, HungBench.Yard.Known["game:rock"], (x, y, z) => z >= 10 && (y == 9 || y == 10 && x >= 12));
+                var layer = HungBench.Make(7, "layer", 0, EnumBlockMaterial.Ceramic, false); layer.CollisionBoxes = new[] { new Cuboidf(0, 0, 0, 1, flushH, 1) };
+                foreach (var at in HungBench.Yard.At.Keys.Where(k => k.Item2 == 10).ToList()) HungBench.Yard.At[at] = layer;
+                sled = Put("sled", 8, 10, 10.05, 4, 2); Run(.3); double aside = 0, turned = 0;
+                for (int k = 0; k < 3 / Dt; k++) { sled.LinearVelocity.X += Math.Clamp(fast - sled.LinearVelocity.X, 0, 10 * Dt); Run(Dt); if (sled.LocalToWorld(new Vec3d(4, 0, 0)).X > 19) break; aside = Math.Max(aside, Math.Abs(sled.LocalToWorld(new Vec3d(2, 0, 1)).Z - 11.05)); turned = Math.Max(turned, Math.Abs(sled.DirectionToWorld(new Vec3d(1, 0, 0)).Z) * 57.3); }
+                double got = sled.LocalToWorld(new Vec3d(4, 0, 1)).X; flushOk &= got > 13 && aside < .1 && turned < 5;
+                flushTold += FormattableString.Invariant($"{(flushTold == "" ? "" : ", ")}at {fast:0.0} to {got:0.0}, {aside:0.00} aside, turned {turned:0}");
+            }
+            Check(FormattableString.Invariant($"an edge of {flushH} flush with a narrow jetty does not shove a sled off"), flushOk, $"{flushTold}");
+        }
         // A balloon carries cold air in its inertia without extra weight: falling cold it is not afloat, hovering with cargo it is and does not drift up.
         Start(); var cloth = HungBench.Make(13, "cloth", 0, EnumBlockMaterial.Cloth, false); cloth.Attributes = new JsonObject(Newtonsoft.Json.Linq.JObject.Parse("{\"atlasCloth\":true,\"atlasMass\":2}"));
         var flyer = new SubGridBody(Guid.NewGuid(), "airship", new Vec3d(), world); for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) flyer.SetBlock(x, 0, z, "game:hull"); for (int x = -1; x < 6; x++) for (int y = 4; y < 11; y++) for (int z = -1; z < 6; z++) if (x is -1 or 5 || y is 4 or 10 || z is -1 or 5) flyer.SetBlock(x, y, z, "game:cloth");

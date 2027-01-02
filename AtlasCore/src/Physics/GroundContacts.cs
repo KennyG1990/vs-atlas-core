@@ -310,11 +310,17 @@ namespace AtlasCore.Physics
                     if (b != null && b.Id != 0 && !b.IsLiquid() && !(brushes && b.BlockMaterial == EnumBlockMaterial.Leaves) && b.GetCollisionBoxes(ba, bp) is { } boxes)
                     {
                         // A layer of snow or a sill of a quarter block is a step up for what slides along on the ground, not a wall. From a deck that hangs down onto the bank a little more.
-                        // Floating bodies and edges above water or a drop (no solid ground on the approach side) stay walls so hulls stop at the shore and ledges hold.
+                        // Floating bodies and edges without solid ground right under the approaching corner stay walls so hulls stop at shores (even in shallow water) and flush jetties do not shove sleds off the edge.
                         bool sill = !over && (body.Decks != null || !hangs && f.Y == body.LocalMin.Y && body.Footing.Level == 0 && !body.Footing.Afloat);
+                        bool UnderCorner()
+                        {
+                            if (Floor(p.X, p.Y, p.Z) > p.Y - .25) return true;
+                            double hs = System.Math.Sqrt(v.X * v.X + v.Z * v.Z);
+                            return hs > 1e-4 && Floor(p.X - v.X / hs * .15, p.Y, p.Z - v.Z / hs * .15) > p.Y - .25;
+                        }
                         if (sill && body.Decks != null && Sill(boxes, q.Y - by1, .35) && !land.Solid(bx, by1 + 1, bz)) goto beside;
                         bool met = WayOut(boxes, q.X - bx, q.Y - by1, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1, bz, q), over && !hangs, out var n, out double d, v.Y > .5);
-                        if (met && sill && Sill(boxes, q.Y - by1, .3) && !land.Solid(bx, by1 + 1, bz) && (land.Solid(bx + (int)n.X, by1, bz + (int)n.Z) || land.Solid(bx + (int)n.X, by1 - 1, bz + (int)n.Z))) goto beside;
+                        if (met && sill && n.Y > -.5 && Sill(boxes, q.Y - by1, .3) && !land.Solid(bx, by1 + 1, bz) && UnderCorner()) goto beside;
                         // What slides along lies a hair deep in its ground. Where something stands on that, the ground has no way up, and its nearest side may be a whole block off. So what stands there is asked as well, and the shorter way counts.
                         if (Covered(boxes, q.X - bx, q.Y - by1, q.Z - bz) && land.Solid(bx, by1 + 1, bz))
                         {
@@ -324,7 +330,7 @@ namespace AtlasCore.Physics
                                 double under = by1 + 1 - q.Y; bool also = WayOut(above, q.X - bx, .001, q.Z - bz, new Around(land, ba, bp, brushes, bx, by1 + 1, bz, new V3(q.X, by1 + 1.001, q.Z)), over && !hangs, out var n2, out double d2, false, under);
                                 if (Shorter(n2, d2, under, d))
                                 {
-                                    if (sill && Sill(above, -under, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 2, bz) && (body.Decks != null || land.Solid(bx + (int)n2.X, by1 + 1, bz + (int)n2.Z) || land.Solid(bx + (int)n2.X, by1, bz + (int)n2.Z))) goto beside;
+                                    if (sill && n2.Y > -.5 && Sill(above, -under, body.Decks != null ? .35 : .3) && !land.Solid(bx, by1 + 2, bz) && (body.Decks != null || UnderCorner())) goto beside;
                                     (met, n, d, b, by1) = (also, n2, d2, next, by1 + 1);
                                 }
                             }
